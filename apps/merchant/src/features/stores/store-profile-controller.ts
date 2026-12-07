@@ -1,6 +1,7 @@
 import { type MerchantStoreProfile, validMerchantStoreProfileChange } from "@bthwani/dsh";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
-import { claimProfileChange, openProfileRecovery, type ProfileRecovery, type ProfileRecoveryPort, profileRejection, settleProfileChange } from "./store-profile-recovery";
+import { createMerchantStoreViewLifetime, type MerchantStoreViewLifetime } from "../access/store-view-lifetime";
+import type { MerchantCommandRecoveryPort } from "../mutation-recovery/command-journal";
+import { executeProfileChange, openProfileRecovery, type ProfileRecovery } from "./store-command-recovery";
 import type { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 
 type ProfileView = Readonly<{
@@ -26,80 +27,35 @@ const trimmed = (value: string) => value.replace(/^\p{White_Space}+|\p{White_Spa
 export function createStoreProfileController({ actorId, storeId, recoveryPort, read, save }: {
   actorId: string;
   storeId: string;
-  recoveryPort: ProfileRecoveryPort;
+  recoveryPort: MerchantCommandRecoveryPort;
   read: typeof readStoreProfile;
   save: typeof saveStoreProfile;
 }) {
   let view = initial;
-  let binding: { source: MerchantWorkspaceAccess } | null = null;
-  let active: AbortController | null = null;
+  const lifetime = createMerchantStoreViewLifetime(actorId, storeId, { read: { load, conceal: () => { if (view !== initial) publish(initial); } } });
   const listeners = new Set<() => void>();
 
   function publish(next: ProfileView) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admitted() {
-    if (!binding) return false;
-    const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      !!parent.standing?.value.stores.some(store => store.id === storeId);
-  }
-  function current(controller: AbortController) {
-    return active === controller && !controller.signal.aborted && admitted();
-  }
-  function retire() {
-    const previous = active;
-    active = null;
-    previous?.abort();
-    if (!active && view !== initial) publish(initial);
-  }
-  async function load() {
-    if (!admitted()) return;
-    const previous = active;
-    const controller = new AbortController();
-    active = controller;
-    previous?.abort();
-    if (!current(controller)) return;
+  const current = lifetime.currentRead;
+  async function load(admitted: MerchantStoreViewLifetime, controller: AbortController) {
     publish({ ...initial, visit: {}, foreground: true, loading: true });
     if (!current(controller)) return;
     try {
-      const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal),
-        openProfileRecovery(recoveryPort, { actorId, storeId }),
-      ]);
+      const recovery = await openProfileRecovery(recoveryPort, { actorId, storeId });
+      if (!current(controller)) return;
+      const profile = await read(storeId, actorId, controller.signal, admitted.session);
       if (!current(controller)) return;
       publish({ ...view, profile, recovery, name: profile.name, description: profile.description, loading: false });
     } catch {
       if (current(controller)) publish({ ...view, loading: false, message: readFailure });
     }
   }
-  function bindWorkspace(source: MerchantWorkspaceAccess) {
-    if (binding) throw new Error("Store profile already mounted");
-    const owned = { source };
-    binding = owned;
-    let unsubscribe: (() => void) | undefined;
-    function reconcile() {
-      if (binding !== owned) return;
-      if (!admitted()) retire();
-      else if (!active) void load();
-    }
-    function stop() {
-      if (binding !== owned) return;
-      binding = null;
-      try { unsubscribe?.(); } finally { retire(); }
-    }
-    try {
-      unsubscribe = source.subscribe(reconcile);
-      reconcile();
-      return stop;
-    } catch (error) {
-      stop();
-      throw error;
-    }
-  }
+
   function editable(expected: ProfileView) {
-    return !!active && current(active) && expected.visit === view.visit && !!view.profile &&
+    return lifetime.getRead() !== null && expected.visit === view.visit && !!view.profile &&
       !view.loading && !view.saving && !!view.recovery &&
       (!view.profile.published || Boolean(view.recovery.record && !view.recovery.record.attempt.settled));
   }
@@ -108,12 +64,11 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (expected !== view || !profile || !recovery || !editable(expected)) return null;
     const pending = recovery.record && !recovery.record.attempt.settled ? recovery.record : null;
     const change = {
-      operationId: "profile-draft",
       expectedVersion: pending?.expectedVersion ?? profile.version,
       name: trimmed(expected.name), description: trimmed(expected.description),
     };
     if (!pending && change.name === profile.name && change.description === profile.description) return null;
-    return validMerchantStoreProfileChange(change) ? { change, recovery } : null;
+    return validMerchantStoreProfileChange({ operationId: "profile-draft", ...change }) ? { change, recovery } : null;
   }
   function canSave(expected: ProfileView) {
     return proposal(expected) !== null;
@@ -122,46 +77,38 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
     if (editable(expected)) publish({ ...view, [field]: value, message: "" });
   }
   async function refresh(expected: ProfileView) {
-    if (expected === view && active && current(active) && !view.saving && !view.loading) await load();
+    if (expected === view && lifetime.getRead() && !view.saving && !view.loading) await lifetime.reload();
   }
   async function commit(expected: ProfileView, onUpdated?: () => void) {
-    const controller = active;
+    const controller = lifetime.getRead();
     const proposed = proposal(expected);
-    if (!controller || !proposed) return;
+    const admitted = lifetime.getSnapshot()?.session;
+    if (!controller || !proposed || !admitted) return;
     publish({ ...view, saving: true, message: "" });
     let outcome: "saved" | "published" | "version" | null = null;
-    let claimed = false;
+    let dispatched = false;
     try {
       if (!current(controller)) return;
-      const result = await claimProfileChange(recoveryPort, proposed.recovery, proposed.change, controller.signal);
-      claimed = true;
-      if (!current(controller)) return;
-      try {
-        await save(storeId, actorId, result.command, controller.signal);
-        outcome = "saved";
-      } catch (error) {
-        outcome = profileRejection(error);
-        if (!outcome) throw error;
-      }
-      // An exact owner receipt or stale-version decision settles the existing
-      // generation even if its presentation was retired during dispatch.
-      if (outcome !== "published") await settleProfileChange(recoveryPort, result.recovery);
+      outcome = await executeProfileChange(recoveryPort, proposed.recovery, proposed.change, controller.signal, command => {
+        if (!current(controller)) throw new Error("PROFILE_VIEW_RETIRED");
+        dispatched = true;
+        return save(storeId, actorId, command, controller.signal, admitted);
+      }, decision => { outcome = decision; });
       if (!current(controller)) return;
       const message = outcome === "saved"
         ? "تم تأكيد العملية الأصلية لدى DSH وقراءة أحدث بيانات المتجر."
         : outcome === "published"
           ? "رفض DSH التعديل أثناء النشر. العملية الأصلية ما زالت معلقة؛ لا يُسمح بإنشاء عملية بديلة."
           : "رفض DSH الإصدار القديم. راجع أحدث البيانات قبل الحفظ مجددًا.";
-      const [profile, recovery] = await Promise.all([
-        read(storeId, actorId, controller.signal),
-        openProfileRecovery(recoveryPort, { actorId, storeId }),
-      ]);
+      const recovery = await openProfileRecovery(recoveryPort, { actorId, storeId });
+      if (!current(controller)) return;
+      const profile = await read(storeId, actorId, controller.signal, admitted);
       if (!current(controller)) return;
       publish({ ...view, visit: {}, profile, recovery, name: profile.name, description: profile.description, saving: false, message });
       if (current(controller)) onUpdated?.();
     } catch (error) {
       if (!current(controller)) return;
-      if (!claimed && error instanceof Error && error.message === "PROFILE_RECOVERY_MISMATCH") {
+      if (!dispatched && error instanceof Error && error.message === "PROFILE_RECOVERY_MISMATCH") {
         publish({ ...view, saving: false, message: "أدخل الاسم والوصف الأصليين للعملية المعلقة؛ لا يمكن استبدالها بعملية جديدة." });
       } else {
         publish({ ...initial, visit: {}, foreground: true, message: outcome === "saved" || outcome === "version"
@@ -172,8 +119,8 @@ export function createStoreProfileController({ actorId, storeId, recoveryPort, r
   }
 
   return {
-    getSnapshot: () => view, getServerSnapshot: () => initial,
+    getSnapshot: () => lifetime.getRead() ? view : initial, getServerSnapshot: () => initial,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, editable, canSave, edit, refresh, commit,
+    bindWorkspace: lifetime.bindWorkspace, editable, canSave, edit, refresh, commit,
   };
 }

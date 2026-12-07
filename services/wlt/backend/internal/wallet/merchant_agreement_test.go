@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync/atomic"
 	"testing"
 	"testing/synctest"
@@ -74,15 +75,12 @@ func TestMerchantAgreementStoreAuthority(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			handler, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			handler := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				proposal := validAgreementReadFixture()
 				proposal.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: proposal}, nil
-			}, nil, nil, false, owner.URL)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil)
 			req := httptest.NewRequest(http.MethodGet, "/v1/merchants/stores/store-a/commercial-agreement", nil)
 			req.Header.Set("Authorization", "Bearer "+"AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 			rec := httptest.NewRecorder()
@@ -140,7 +138,7 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 				}
 			}))
 			defer owner.Close()
-			peers, err := newAgreementPeers(owner.URL, owner.URL, false)
+			peers, err := newOwnerPeers(owner.URL, owner.URL, false)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -149,18 +147,18 @@ func TestAgreementAuthorityRetainsEarliestSessionExpiry(t *testing.T) {
 			var status int
 			switch mode {
 			case "finance-read", "merchant-read":
-				stage := merchantStage
+				operation := merchantReview
 				if role == "operator" {
-					stage = financeStage
+					operation = financeReview
 				}
-				a := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: "store-a"}}
+				a := agreementReadAuthority{scope: agreementAuthority{ownerPeers: peers, operation: operation, store: "store-a"}}
 				got, status = a.verify(t.Context(), auth)
 			default:
-				stage := merchantStage
+				operation := merchantDecision
 				if role == "operator" {
-					stage = financeStage
+					operation = financeDecision
 				}
-				a := agreementAuthority{agreementPeers: peers, stage: stage, auth: auth, store: "store-a"}
+				a := agreementAuthority{ownerPeers: peers, operation: operation, auth: auth, store: "store-a"}
 				got, _, err = a.current(t.Context())
 				if err != nil {
 					t.Fatal(err)
@@ -192,7 +190,7 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 		{name: "postcommit owner outage", after: ErrAgreementUnconfirmed, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
 		{name: "postcommit Store transfer", changeStanding: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
 		{name: "postcommit switched actor", switchActor: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
-		{name: "postcommit cancellation", cancelAfter: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 2},
+		{name: "postcommit cancellation", cancelAfter: true, want: ErrAgreementUnconfirmed, commits: 1, observations: 1},
 		{name: "precommit expired proof", shortenBefore: true, want: ErrAgreementUnauthorized, observations: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
@@ -218,13 +216,20 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 					}
 					return current, scope, tc.after
 				}
-				got, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func(context.Context) error { return nil }, func() error {
+				got, expires, err := completeAgreementCommand(ctx, observe, actor, standing, receipt, tc.outcome, func(context.Context) error { return nil }, func() error {
 					commits++
 					if tc.cancelAfter {
 						cancel()
 					}
 					return tc.commitErr
 				})
+				if tc.want == nil || tc.want == ErrAgreementConflict {
+					if !expires.Equal(actor.Expires) {
+						t.Fatalf("missing owner disclosure expiry: %v", expires)
+					}
+				} else if !expires.IsZero() {
+					t.Fatalf("unconfirmed or rejected result carries disclosure authority: %v", expires)
+				}
 				cancel()
 				wantReceipt := receipt
 				if tc.want != nil {
@@ -238,6 +243,67 @@ func TestAgreementCommandReceiptRequiresCurrentAuthority(t *testing.T) {
 	}
 }
 
+func TestAgreementStandingStopsAtSessionDeadline(t *testing.T) {
+	var sessions atomic.Int32
+	standingCancelled := make(chan struct{}, 1)
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		switch r.URL.Path {
+		case sessionPath:
+			_ = json.NewEncoder(w).Encode(principal{ActorID: "merchant-one", Role: "merchant", Expires: time.Now().Add(500 * time.Millisecond)})
+			sessions.Add(1)
+		case merchantStandingPath:
+			select {
+			case <-r.Context().Done():
+				standingCancelled <- struct{}{}
+				return
+			case <-time.After(1100 * time.Millisecond):
+			}
+			fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[{\"id\":\"store-a\",\"name\":\"Shop\",\"relation\":\"DIRECT\",\"published\":true}]}")
+		default:
+			t.Errorf("unexpected path %s", r.URL.Path)
+			w.WriteHeader(404)
+		}
+	}))
+	defer owner.Close()
+	peers := fixtureOwnerPeers(t, owner.URL)
+	a := agreementAuthority{ownerPeers: peers, auth: "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA", store: "store-a", operation: merchantReview}
+	if _, _, err := a.current(t.Context()); err == nil {
+		t.Fatal("expired standing admitted")
+	}
+	if sessions.Load() != 1 {
+		t.Errorf("expired authority contacted Identity again: %d", sessions.Load())
+	}
+	select {
+	case <-standingCancelled:
+	case <-time.After(time.Second):
+		t.Error("standing exchange not cancelled at admitted deadline")
+	}
+}
+
+func TestAgreementReceiptDoesNotObserveAfterCommitExpiry(t *testing.T) {
+	synctest.Test(t, func(t *testing.T) {
+		start := time.Now()
+		actor := principal{ActorID: "actor-one", Role: "operator", Expires: start.Add(time.Hour)}
+		standing := financialStanding{ActorID: actor.ActorID, StoreID: "store-a", Relation: "DIRECT", OwnerActorID: "merchant-one"}
+		observations, commits := 0, 0
+		got, _, err := completeAgreementCommand(t.Context(), func(ctx context.Context) (principal, financialStanding, error) {
+			observations++
+			deadline, ok := ctx.Deadline()
+			if !ok || !deadline.Equal(actor.Expires) {
+				t.Errorf("observation outside authority: %v", deadline)
+			}
+			current := actor
+			current.Expires = start.Add(time.Second)
+			return current, standing, nil
+		}, actor, standing, "RECORDED", nil, func(context.Context) error { return nil }, func() error { commits++; time.Sleep(time.Second); return nil })
+		if got != "" || err != ErrAgreementUnconfirmed || commits != 1 || observations != 1 {
+			t.Fatalf("receipt=%q err=%v commits=%d observations=%d", got, err, commits, observations)
+		}
+	})
+}
+
 func TestAgreementCommandCannotCommitAfterObservedExpiry(t *testing.T) {
 	synctest.Test(t, func(t *testing.T) {
 		actor := principal{ActorID: "actor-one", Role: "operator", Expires: time.Now().Add(time.Hour)}
@@ -245,7 +311,7 @@ func TestAgreementCommandCannotCommitAfterObservedExpiry(t *testing.T) {
 		current := actor
 		current.Expires = time.Now().Add(time.Second)
 		commits := 0
-		got, err := completeAgreementCommand(t.Context(), func(context.Context) (principal, financialStanding, error) {
+		got, _, err := completeAgreementCommand(t.Context(), func(context.Context) (principal, financialStanding, error) {
 			return current, standing, nil
 		}, actor, standing, "RECORDED", nil, func(context.Context) error {
 			time.Sleep(2 * time.Second) // final database admission delay
@@ -366,15 +432,12 @@ func TestAgreementReadAdmitsExactProjection(t *testing.T) {
 				t.Run(tc.name, func(t *testing.T) {
 					result := agreementResult{StoreID: "store-a", Proposal: validAgreementReadFixture()}
 					tc.edit(&result)
-					h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+					h := newWalletReadRoutes(fixtureOwnerPeers(t, owner.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 						if store != "store-a" {
 							t.Errorf("unexpected store %q", store)
 						}
 						return result, nil
-					}, nil, nil, false, owner.URL)
-					if err != nil {
-						t.Fatal(err)
-					}
+					}, nil, nil)
 					req := httptest.NewRequest(http.MethodGet, "/v1/"+role+"s/stores/store-a/commercial-agreement", nil)
 					req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 					rec := httptest.NewRecorder()
@@ -459,19 +522,18 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 			}))
 			defer owner.Close()
 			reads := 0
-			dsh := owner.URL
+			peers := fixtureOwnerPeers(t, owner.URL)
 			if tc.noOrigin {
-				dsh = ""
+				// Deliberately inject a missing peer after construction to
+				// verify the read boundary independently of startup refusal.
+				peers.dshOrigin = ""
 			}
-			h, err := newHandlerWithHistoryMode(owner.URL, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+			h := newWalletReadRoutes(peers, nil, nil, func(_ context.Context, store string) (agreementResult, error) {
 				reads++
 				p := validAgreementReadFixture()
 				p.Relation = tc.relation
 				return agreementResult{StoreID: store, Proposal: p}, nil
-			}, nil, nil, false, dsh)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil, nil)
 			req := httptest.NewRequest(http.MethodGet, "/v1/operators/stores/store-a/commercial-agreement", nil)
 			req.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
 			rec := httptest.NewRecorder()
@@ -486,5 +548,225 @@ func TestFinanceAgreementReadRequiresCurrentStoreStanding(t *testing.T) {
 				}
 			}
 		})
+	}
+}
+
+func TestBrowserMerchantAgreementUsesSeparateScopedDirectoryGrant(t *testing.T) {
+	const origin = "http://merchant.bthwani.localhost:8082"
+	const reviewPath = "/v1/merchants/stores/store-a/commercial-agreement"
+	for _, tc := range []struct {
+		mode                  string
+		status, reads, writes int
+	}{
+		{"review", 200, 1, 0}, {"decide", 200, 0, 1}, {"replay", 200, 0, 1},
+		{"foreign-store", 403, 0, 0}, {"revoked", 401, 0, 0}, {"wrong-operation", 401, 0, 0},
+		{"missing-peer", 503, 0, 0}, {"same-peer", 503, 0, 0},
+		{"foreign-role", 403, 0, 0}, {"native", 401, 0, 0}, {"finance-route", 403, 0, 0},
+		{"preflight", 204, 0, 0},
+	} {
+		t.Run(tc.mode, func(t *testing.T) {
+			const writeGrant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			const standingGrant = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+			var identityCalls, standingCalls atomic.Int32
+			operation := "recordIsolatedMerchantAgreementDecision"
+			if tc.mode == "review" {
+				operation = "getOwnedMerchantCommercialAgreementReview"
+			}
+			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				switch r.URL.Path {
+				case "/v1/internal/browser/owner-session":
+					call := identityCalls.Add(1)
+					if r.Header.Get("Authorization") != "Bearer "+writeGrant || r.Header.Get("X-Bthwani-Owner-Operation") != operation {
+						t.Error("operation grant changed")
+					}
+					if tc.mode == "wrong-operation" || (tc.mode == "revoked" && call > 1) {
+						writeIdentityRejectionFixture(w, 401)
+						return
+					}
+					grant := standingGrant
+					if tc.mode == "missing-peer" {
+						grant = ""
+					}
+					if tc.mode == "same-peer" {
+						grant = writeGrant
+					}
+					fmt.Fprintf(w, "{\"actorId\":\"merchant-one\",\"role\":\"merchant\",\"sessionExpiresAt\":%q,\"standingGrant\":%q}", time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano), grant)
+				case merchantStandingPath:
+					standingCalls.Add(1)
+					if r.Header.Get("Authorization") != "Bearer "+standingGrant || r.Header.Get("X-Bthwani-Owner-Operation") != "" {
+						t.Error("WLT grant or caller operation leaked to DSH")
+					}
+					if tc.mode == "foreign-store" {
+						fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[]}")
+						return
+					}
+					fmt.Fprint(w, "{\"actorId\":\"merchant-one\",\"stores\":[{\"id\":\"store-a\",\"name\":\"Shop\",\"relation\":\"DIRECT\",\"published\":true}]}")
+				default:
+					t.Error("uncontracted owner request")
+					w.WriteHeader(404)
+				}
+			}))
+			defer peer.Close()
+			reads, writes := 0, 0
+			mux := newWalletReadRoutes(fixtureOwnerPeers(t, peer.URL), nil, nil, func(_ context.Context, store string) (agreementResult, error) {
+				reads++
+				return agreementResult{StoreID: store}, nil
+			}, nil, nil)
+			peers, err := newOwnerPeers(peer.URL, peer.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			mountAgreementCommandRoutes(mux, func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
+				authority, err := agreementCommandAuthority(peers, token, d.StoreID, merchantDecision)
+				if err != nil {
+					return "", time.Time{}, err
+				}
+				actor, standing, err := authority.current(ctx)
+				if err != nil {
+					return "", time.Time{}, err
+				}
+				if actor.ActorID != "merchant-one" || standing.OwnerActorID != actor.ActorID || standing.StoreID != "store-a" || d.OperationID != "decision-001" {
+					t.Fatal("wrong owner effect")
+				}
+				writes++
+				// The synthetic executor proves the authority and receipt path,
+				// not a durable PostgreSQL mutation.
+				if tc.mode == "replay" {
+					return "REPLAYED", actor.Expires, nil
+				}
+				return "RECORDED", actor.Expires, nil
+			}, nil, nil)
+			origins, err := parseBrowserOrigins(origin + ",http://customer.bthwani.localhost:8081")
+			if err != nil {
+				t.Fatal(err)
+			}
+			var r *http.Request
+			switch tc.mode {
+			case "review":
+				r = httptest.NewRequest("GET", reviewPath, nil)
+			case "finance-route":
+				r = decisionRequest(financeDecisionPath, validDecisionBody)
+			case "preflight":
+				r = httptest.NewRequest("OPTIONS", merchantDecisionPath, nil)
+				r.Header.Set("Access-Control-Request-Method", "POST")
+				r.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
+			default:
+				r = decisionRequest(merchantDecisionPath, validDecisionBody)
+			}
+			source := origin
+			if tc.mode == "foreign-role" {
+				source = "http://customer.bthwani.localhost:8081"
+			}
+			r.Header.Set("Origin", source)
+			if r.Method != "OPTIONS" {
+				r.Header.Set("Authorization", "Bearer "+writeGrant)
+			}
+			if tc.mode == "native" {
+				r.Header.Set("Authorization", "Bearer AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA")
+			}
+			rec := httptest.NewRecorder()
+			walletTransport(mux, origins).ServeHTTP(rec, r)
+			if rec.Code != tc.status || reads != tc.reads || writes != tc.writes {
+				t.Fatalf("status=%d reads=%d writes=%d body=%s", rec.Code, reads, writes, rec.Body.String())
+			}
+			if tc.mode == "review" && (identityCalls.Load() != 4 || standingCalls.Load() != 2) {
+				t.Fatal("read lacked authority recheck")
+			}
+			if (tc.mode == "decide" || tc.mode == "replay") && (identityCalls.Load() != 2 || standingCalls.Load() != 1) {
+				t.Fatal("command lacked authority recheck")
+			}
+			if (tc.mode == "foreign-role" || tc.mode == "native" || tc.mode == "finance-route" || tc.mode == "preflight") && identityCalls.Load() != 0 {
+				t.Fatal("foreign transport reached Identity")
+			}
+			if rec.Code != 200 && (strings.Contains(rec.Body.String(), "merchant-one") || strings.Contains(rec.Body.String(), standingGrant)) {
+				t.Fatal("denial disclosed authority")
+			}
+		})
+	}
+}
+
+func TestFinanceOwnerGrantAuthority(t *testing.T) {
+	const grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	const delegated = "BAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, op := range []agreementOperation{financeReview, financeProposal, financeDecision} {
+		for _, mode := range []string{"admitted", "revoked", "permission-denied", "missing-permission", "same-grant", "foreign-store", "foreign-actor", "wrong-role"} {
+			t.Run(string(op)+"/"+mode, func(t *testing.T) {
+				var checks, standings int
+				peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					switch r.URL.Path {
+					case "/v1/internal/browser/owner-session":
+						checks++
+						if r.Header.Get("Authorization") != "Bearer "+grant || r.Header.Get("X-Bthwani-Owner-Operation") != string(op) {
+							t.Error("wrong owner operation")
+						}
+						if mode == "revoked" && checks == 2 {
+							writeIdentityRejectionFixture(w, 401)
+							return
+						}
+						if mode == "permission-denied" && checks == 2 {
+							w.WriteHeader(403)
+							fmt.Fprint(w, "{\"error\":\"FORBIDDEN\"}")
+							return
+						}
+						permission, standing, role := "finance", delegated, "operator"
+						if mode == "missing-permission" {
+							permission = ""
+						}
+						if mode == "same-grant" {
+							standing = grant
+						}
+						if mode == "wrong-role" {
+							role = "merchant"
+						}
+						fmt.Fprintf(w, "{\"actorId\":\"operator-one\",\"role\":%q,\"permission\":%q,\"sessionExpiresAt\":%q,\"standingGrant\":%q}", role, permission, time.Now().Add(20*time.Second).UTC().Format(time.RFC3339Nano), standing)
+					case "/v1/operators/stores/store-a/financial-standing":
+						standings++
+						if r.Header.Get("Authorization") != "Bearer "+delegated || r.Header.Get("X-Bthwani-Owner-Operation") != "" {
+							t.Error("WLT authority crossed into DSH")
+						}
+						store, actor := "store-a", "operator-one"
+						if mode == "foreign-store" {
+							store = "store-b"
+						}
+						if mode == "foreign-actor" {
+							actor = "operator-two"
+						}
+						fmt.Fprintf(w, "{\"actorId\":%q,\"storeId\":%q,\"relation\":\"DIRECT\",\"ownerActorId\":\"merchant-one\"}", actor, store)
+					default:
+						t.Error("uncontracted request", r.URL.Path)
+						w.WriteHeader(404)
+					}
+				}))
+				defer peer.Close()
+				peers, err := newOwnerPeers(peer.URL, peer.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				authority := agreementAuthority{ownerPeers: peers, auth: "Bearer " + grant, store: "store-a", operation: op}
+				actor, standing, err := authority.current(context.Background())
+				switch mode {
+				case "admitted":
+					if err != nil || actor.ActorID != "operator-one" || standing.StoreID != "store-a" || standing.OwnerActorID != "merchant-one" || checks != 2 || standings != 1 {
+						t.Fatalf("authority not established: %v %d %d", err, checks, standings)
+					}
+				case "revoked":
+					if err != ErrAgreementUnauthorized || checks != 2 || standings != 1 {
+						t.Fatalf("revoked authority: %v", err)
+					}
+				case "permission-denied":
+					if err != ErrAgreementForbidden || checks != 2 || standings != 1 {
+						t.Fatalf("revoked permission: %v", err)
+					}
+				default:
+					if err != ErrAgreementUnconfirmed || checks != 1 {
+						t.Fatalf("invalid owner evidence admitted: %v", err)
+					}
+				}
+			})
+		}
 	}
 }

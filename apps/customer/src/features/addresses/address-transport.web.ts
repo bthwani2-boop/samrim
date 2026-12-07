@@ -1,80 +1,75 @@
-import { type CustomerAddressChange, customerAddressPageMaxBytes, DshPublicError, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "@bthwani/dsh";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
-import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation, verifyAddressActor } from "./address-session.ts";
+import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAddressId, isPublicId, normalizeCustomerAddressChange, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { IdentityClientError, isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
+import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-operations.ts";
 
-const route = "/api/customer-auth/addresses";
-
-export function verifyAddressSession(signal: AbortSignal, actor?: string) {
-  return runAddressOperation(signal, "session", lifetime => verifyAddressActor(readCustomerAdmission, lifetime, actor));
+type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
+function identityFailure(error: unknown): never {
+  if (isIdentitySessionContextLost(error)) throw addressDenied();
+  throw error;
+}
+async function currentSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined, renew: boolean, now: OwnerOperationClock) {
+  try {
+    const state = await readCustomerBrowserAdmission(signal, actor, familyId, renew, now);
+    return state;
+  } catch (error) { return identityFailure(error); }
 }
 
-async function execute<T extends { actorId: string }>(
-  signal: AbortSignal, expected: string | undefined, kind: AddressOperation, path: string, query: URLSearchParams,
-  parse: (value: unknown, actor: string) => T, command?: CustomerAddressChange,
-) {
-  return runAddressOperation(signal, kind, async (lifetime, dispatch) => {
-    const before = await verifyAddressActor(readCustomerAdmission, lifetime, expected);
-    dispatch();
-    let value: T | undefined;
-    let rejection: DshPublicError | undefined;
-    try {
-      const reply = await fetch(path + (query.size ? "?" + query.toString() : ""), {
-        method: command ? "PUT" : "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal: lifetime,
-        headers: { "X-Customer-Context": encodeURIComponent(before.actorId),
-          ...(command ? { "Content-Type": "application/json" } : {}) },
-        ...(command ? { body: JSON.stringify(command) } : {}),
-      });
-      try {
-        lifetime.throwIfAborted();
-        if (reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          const maxBytes = kind === "list" && reply.status === 200 ? customerAddressPageMaxBytes : 32 * 1024;
-          const body = await readBoundedJSON(reply, { direction: "response", signal: lifetime, maxBytes, timeoutMs: 2000 });
-          lifetime.throwIfAborted();
-          if (reply.status === 200) {
-            value = parse(body, before.actorId);
-          } else if (body && typeof body === "object" && !Array.isArray(body) &&
-            Object.keys(body).length === 1 && "error" in body && typeof body.error === "string") {
-            const error = new DshPublicError(reply.status, body.error);
-            if (definitiveAddressRejection(error, kind)) rejection = error;
-          }
-        }
-      } finally { discardResponse(reply); }
-    } catch { lifetime.throwIfAborted(); }
-    // Neither owner rejection nor malformed/absent data proves a revoked
-    // Identity session. Recheck independently before interpreting either.
-    const after = await verifyAddressActor(readCustomerAdmission, lifetime, before.actorId);
-    const expiresAt = Math.min(Date.parse(before.sessionExpiresAt), Date.parse(after.sessionExpiresAt));
-    lifetime.throwIfAborted();
-    if (!(expiresAt > Date.now())) throw addressDenied();
-    if (rejection) throw rejection;
-    if (!value || value.actorId !== after.actorId) throw addressUnavailable();
-    return { value, expiresAt };
+export function verifyAddressSession(signal: AbortSignal, actor: string | undefined, familyId: string | undefined) {
+  return runAddressOperation(signal, "session", async (lifetime, _dispatch, now, constrain) => {
+    const before = await currentSession(lifetime, actor, familyId, false, now);
+    constrain(before.expiresAt, before.session);
+    return before.session;
   });
 }
 
-export async function readVerifiedAddresses(signal: AbortSignal, actor?: string, after?: string) {
-  if (after !== undefined && !isCustomerAddressId(after)) throw addressInvalid();
-  const result = await execute(signal, actor, "list", route, new URLSearchParams(after ? { after } : {}),
-    (value, current) => parseCustomerAddressPage(value, current, after));
-  return { page: result.value, expiresAt: result.expiresAt };
+async function execute<T extends { actorId: string }>(
+  signal: AbortSignal, actor: string | undefined, familyId: string | undefined, kind: AddressOperation,
+  operation: (owner: BrowserOwner, signal: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>,
+) {
+  return runAddressOperation<{ value: T; expiresAt: number; familyId: string }>(signal, kind, async (lifetime, dispatch, now, constrain) => {
+    const { session, expiresAt } = await currentSession(lifetime, actor, familyId, true, now);
+    constrain(expiresAt, session);
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+    try {
+      const receipt = await operation(createBrowserCustomerCommerce(identityOrigin, dshOrigin, session), lifetime, dispatch);
+      lifetime.throwIfAborted();
+      if (receipt.expiresAt <= now()) throw addressUnavailable();
+      constrain(receipt.expiresAt);
+      return { ...receipt, familyId: session.familyId };
+    } catch (error) {
+      lifetime.throwIfAborted();
+      if (definitiveAddressRejection(error, kind)) {
+        if (error.settledExpiresAt === undefined) throw addressUnavailable();
+        constrain(error.settledExpiresAt);
+        throw error;
+      }
+      if (error instanceof IdentityClientError) return identityFailure(error);
+      throw addressUnavailable();
+    }
+  });
 }
-export async function readVerifiedAddress(signal: AbortSignal, actor: string, id: string) {
+
+export async function readVerifiedAddresses(signal: AbortSignal, actor?: string, after?: string, familyId?: string) {
+  if (after !== undefined && !isCustomerAddressId(after)) throw addressInvalid();
+  const result = await execute(signal, actor, familyId, "list", (owner, lifetime) => owner.listAddresses(lifetime, after));
+  return { page: result.value, expiresAt: result.expiresAt, familyId: result.familyId };
+}
+export async function readVerifiedAddress(signal: AbortSignal, actor: string, id: string, familyId?: string) {
   if (!isCustomerAddressId(id)) throw addressInvalid();
-  const result = await execute(signal, actor, "read", route, new URLSearchParams({ addressId: id }),
-    (value, current) => parseCustomerAddress(value, current, id));
+  const result = await execute(signal, actor, familyId, "read", (owner, lifetime) => owner.getAddress(lifetime, id));
   return { address: result.value.address, expiresAt: result.expiresAt };
 }
-export async function writeVerifiedAddress(actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal) {
+export async function writeVerifiedAddress(actor: string, id: string, change: CustomerAddressChange, signal: AbortSignal, familyId?: string) {
   const command = normalizeCustomerAddressChange(change);
   if (!isCustomerAddressId(id) || !command) throw addressInvalid();
-  const result = await execute(signal, actor, "save", route, new URLSearchParams({ addressId: id }),
-    (value, current) => parseCustomerAddressResult(value, current, id, command), command);
+  const result = await execute(signal, actor, familyId, "save", (owner, lifetime, dispatch) => owner.saveAddress(lifetime, id, command, dispatch));
   return result.value;
 }
-export async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal) {
+export async function readVerifiedDeliveryServiceability(actor: string, store: string, address: string, signal: AbortSignal, familyId?: string) {
   if (!isCustomerAddressId(address) || !isPublicId(store)) throw addressInvalid();
-  const result = await execute(signal, actor, "serviceability", "/api/customer-auth/serviceability", new URLSearchParams({ storeId: store, addressId: address }),
-    (value, current) => parseDeliveryServiceability(value, current, store, address));
-  return result;
+  const result = await execute(signal, actor, familyId, "serviceability", (owner, lifetime) => owner.serviceability(lifetime, store, address));
+  return { value: result.value, expiresAt: result.expiresAt };
 }

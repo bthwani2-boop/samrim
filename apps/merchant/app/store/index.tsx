@@ -1,13 +1,7 @@
 import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
-import type { Metadata } from "expo-router/server";
-import MerchantCapabilityScreen from "../../src/components/merchant-capability-screen";
+import MerchantIdentityGate from "../../src/features/access/identity-gate";
 
-const pageTitle = "بثواني — لوحة المتجر";
-
-export function generateMetadata(): Metadata {
-  return { title: pageTitle };
-}
-
-export default function StoreOverviewRoute() {
-  return <><WebDocumentTitle title={pageTitle} /><MerchantCapabilityScreen title="لوحة المتجر" message="بيانات المتجر وحالته تعتمد على قراءة موثقة من DSH." /></>;
+const pageTitle = "بثواني — المتاجر";
+export default function MerchantRoute() {
+  return <><WebDocumentTitle title={pageTitle} /><MerchantIdentityGate section="stores" /></>;
 }

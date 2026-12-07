@@ -1,11 +1,14 @@
-import { listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicSearchInputPattern } from "@bthwani/dsh";
+"use client";
+
+import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
+import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicStoreBrowse, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { parsePublicStoreBrowse, publicStoreDetailHref, publicStorePageHref } from "../../../../src/features/stores/public-store-query";
 
-export const dynamic = "force-dynamic";
 
 const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "مفتوح تشغيليًا — إتمام الطلب غير مفعّل من هذه الصفحة",
@@ -14,17 +17,17 @@ const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPERATIONALLY_UNAVAILABLE: "غير متاح تشغيليًا",
 };
 
-export default async function PublicStoresMonitor({
+async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
+}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // The layout gate alone is not an authorization check for parallel RSC rendering.
-  const access = await currentOperatorAccess();
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
-    return <WorkspaceUnavailable title="المتاجر المنشورة" description="يتطلب هذا العرض صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="المتاجر المنشورة" description="يتطلب هذا العرض صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
   const scope = parsePublicStoreBrowse(await searchParams);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = dshDevelopmentBrowserOrigin;
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
   let error = "";
@@ -41,9 +44,9 @@ export default async function PublicStoresMonitor({
         ...(scope.vertical ? { verticalId: scope.vertical } : {}),
         ...(scope.cursor ? { cursor: scope.cursor } : {}),
         limit: 20,
-        signal: AbortSignal.timeout(5000),
+        signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
       }),
-      listPublicVerticals(owner, scope.city, { limit: 50, signal: AbortSignal.timeout(5000) }),
+      listPublicVerticals(owner, scope.city, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]) }),
     ]);
     if (storesResult.status === "fulfilled") page = storesResult.value;
     else error = "تعذّر التحقق من المتاجر لدى DSH أو تغيرت الصفحة. أعد البحث من البداية.";
@@ -65,7 +68,7 @@ export default async function PublicStoresMonitor({
           معرّف المدينة لدى DSH
           <input name="city" aria-label="معرّف المدينة" required maxLength={64}
             defaultValue={scope?.city ?? ""} placeholder="sanaa"
-            pattern="[a-z0-9\-]{1,64}" style={{ minHeight: 44 }} />
+            pattern={publicIdInputPattern} style={{ minHeight: 44 }} />
         </label>
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 12rem" }}>
           البحث باسم المتجر
@@ -77,7 +80,7 @@ export default async function PublicStoresMonitor({
           نوع النشاط لدى DSH
           <input name="vertical" aria-label="رمز نوع النشاط" maxLength={64}
             list="operator-public-vertical-options" defaultValue={scope?.vertical ?? ""}
-            placeholder="grocery" pattern="[a-z0-9\-]{1,64}" style={{ minHeight: 44 }} />
+            placeholder="grocery" pattern={publicIdInputPattern} style={{ minHeight: 44 }} />
           {verticals ? <datalist id="operator-public-vertical-options">
             {verticals.items.map(item => <option key={item.id} value={item.id}
               label={`${item.id} (${item.storeCount})`} />)}
@@ -90,9 +93,9 @@ export default async function PublicStoresMonitor({
       {!scope?.city && !error ? <p role="status">حدد مدينة لقراءة متاجرها من DSH.</p> : null}
       {verticalsError ? <p role="status">{verticalsError}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {error && scope?.cursor ? <a href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+      {error && scope?.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
         العودة إلى أول صفحة
-      </a> : null}
+      </Link> : null}
       {page && scope ? (
         <section aria-label="نتائج المتاجر المنشورة">
           <p role="status">عدد المتاجر في هذه الصفحة: {page.items.length} — مراجعة DSH: {page.revision}</p>
@@ -101,9 +104,9 @@ export default async function PublicStoresMonitor({
               {page.items.map(store => (
                 <li key={store.id} className={styles.sectionCard}>
                   <strong>{store.name}</strong>
-                  <a href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
+                  <Link prefetch={false} href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
                     عرض التفاصيل والعروض المنشورة
-                  </a>
+                  </Link>
                   <span>المدينة: {store.cityId} — القطاع: {store.verticalId}</span>
                   <span>معرّف المتجر: <code dir="ltr">{store.id}</code></span>
                   <span>{orderabilityLabels[store.orderabilityStatus]}</span>
@@ -112,15 +115,17 @@ export default async function PublicStoresMonitor({
             </ul>
           )}
           <nav aria-label="صفحات المتاجر" style={{ display: "flex", gap: "1rem", marginBlock: "1rem" }}>
-            {scope.cursor ? <a href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+            {scope.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
               العودة إلى أول صفحة
-            </a> : null}
-            {page.nextCursor ? <a href={publicStorePageHref({
+            </Link> : null}
+            {page.nextCursor ? <Link prefetch={false} href={publicStorePageHref({
               city: scope.city, query: scope.query, vertical: scope.vertical, cursor: page.nextCursor,
-            })}>عرض الصفحة التالية</a> : null}
+            })}>عرض الصفحة التالية</Link> : null}
           </nav>
         </section>
       ) : null}
     </main>
   );
 }
+
+export default function PublicStoresMonitor(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

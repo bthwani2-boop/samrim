@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
+import { prepareFinanceAgreementProposal } from "./agreement-command-input.ts";
 import { parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 
 const proposal = {
@@ -264,4 +265,44 @@ test("agreement review admits only dense JSON data arrays without executing call
     assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: { ...proposal, fulfillmentModes } }, "store-a"), { status: 502 });
   }
   assert.equal(invoked, 0);
+});
+
+test("read and proposal share exact financial terms while preserving their distinct wire profiles", () => {
+  const { version, storeRelation, currency, reviewState, ...terms } = proposal;
+  const command = { ...terms, expectedVersion: version - 1, reason: "synthetic review" };
+  const assertAccepted = (changes, readChanges = changes) => {
+    const review = { ...proposal, ...readChanges };
+    const prepared = prepareFinanceAgreementProposal({ ...command, ...changes });
+    assert.deepEqual(parseCommercialAgreementReview({ storeId: "store-a", proposal: review }, "store-a").proposal, review);
+    assert.equal(prepared.proposedEffectiveAt, (changes.proposedEffectiveAt ?? command.proposedEffectiveAt));
+    assert.ok(Object.isFrozen(prepared.fulfillmentModes));
+  };
+  for (const collector of ["PLATFORM_MANAGED", "STORE_MANAGED"]) {
+    for (const fulfillmentModes of [["CUSTOMER_PICKUP"], ["PARTNER_CAPTAIN", "BTHWANI_CAPTAIN", "CUSTOMER_PICKUP"]]) {
+      assertAccepted({ collector, fulfillmentModes, subscriptionAmountYer: "9223372036854775807", subscriptionPeriodDays: 2147483647 });
+      assertAccepted({ collector, fulfillmentModes, feeModel: "COMMISSION", commissionBasisPoints: 0, subscriptionAmountYer: null, subscriptionPeriodDays: null });
+      assertAccepted({ collector, fulfillmentModes, feeModel: "COMMISSION", commissionBasisPoints: 10000, subscriptionAmountYer: null, subscriptionPeriodDays: null });
+    }
+  }
+  for (const change of [
+    { collector: "OTHER" }, { feeModel: "HYBRID" }, { commissionBasisPoints: 0 },
+    { subscriptionAmountYer: "9223372036854775808" }, { subscriptionAmountYer: "0" },
+    { subscriptionPeriodDays: 2147483648 }, { subscriptionPeriodDays: 0 },
+    { fulfillmentModes: [] }, { fulfillmentModes: ["CUSTOMER_PICKUP", "CUSTOMER_PICKUP"] },
+    { proposedEffectiveAt: "0001-01-01T00:00:00Z" },
+    { proposedEffectiveAt: "2027-02-30T00:00:00Z" },
+    { proposedEffectiveAt: "2027-01-01T00:00:00.0000001Z" },
+  ]) {
+    assert.throws(() => prepareFinanceAgreementProposal({ ...command, ...change }), { outcome: "NOT_SENT", status: 400 });
+    assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: { ...proposal, ...change } }, "store-a"), { status: 502 });
+  }
+  assertAccepted({ proposedEffectiveAt: "2027-01-01T03:00:00.000001000+03:00" }, { proposedEffectiveAt: "2027-01-01T00:00:00.000001Z" });
+  for (const proposedEffectiveAt of ["2027-01-01T03:00:00+03:00", "2027-01-01T00:00:00.000001000Z"]) {
+    assert.equal(prepareFinanceAgreementProposal({ ...command, proposedEffectiveAt }).proposedEffectiveAt, proposedEffectiveAt);
+    assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: { ...proposal, proposedEffectiveAt } }, "store-a"), { status: 502 });
+  }
+  const { commissionBasisPoints, ...withoutInactive } = command;
+  assert.equal(commissionBasisPoints, null);
+  assert.equal(prepareFinanceAgreementProposal(withoutInactive).subscriptionAmountYer, command.subscriptionAmountYer);
+  assert.throws(() => parseCommercialAgreementReview({ storeId: "store-a", proposal: { ...proposal, commissionBasisPoints: undefined } }, "store-a"), { status: 502 });
 });

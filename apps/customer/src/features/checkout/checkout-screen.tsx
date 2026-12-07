@@ -1,24 +1,26 @@
 import { isPublicId } from "@bthwani/dsh";
+import { createIdentityExpiryClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
+import type { CartReadState, MerchandiseEstimateReadState } from "../cart/cart-operations";
 import { matchCartMerchandiseLines, previewLineSubtotalYer, summarizeCartPreview } from "../cart/cart-preview";
-import type { CartDisplayScope } from "../cart/cart-session";
-import { type CartReadState, type MerchandiseEstimateReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
-import { useCartForeground } from "../cart/use-cart-foreground";
-import { readCheckoutFunding } from "./checkout-funding";
-import type { CheckoutFundingState } from "./checkout-funding-state";
+import { readVerifiedCart, readVerifiedCartMerchandiseEstimate } from "../cart/cart-transport";
+import { readVerifiedWallet } from "../wallet/wallet-read";
+import { alignCheckoutFunding, type CheckoutFundingState } from "./checkout-funding";
 import CheckoutIntentControl from "./checkout-intent-control";
 import CheckoutReviewForm, { type CheckoutInputDraft } from "./checkout-review-form";
 import DeliveryAddressReview from "./delivery-address-review";
 
 
-type CurrentCart = Readonly<{ scope: CartDisplayScope; storeId: string; view: CartReadState }>;
-type CurrentFunding = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
-type CurrentMerchandise = Readonly<{ scope: CartDisplayScope; storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
+type CurrentCart = Readonly<{ scope: PrivatePresentationScope; storeId: string; view: CartReadState }>;
+type CurrentFunding = Readonly<{ scope: PrivatePresentationScope; storeId: string; actorId: string; proof: CheckoutFundingState }>;
+type CurrentMerchandise = Readonly<{ scope: PrivatePresentationScope; storeId: string; actorId: string; cartVersion: number; read: MerchandiseEstimateReadState }>;
 
 /**
  * Read-only review of the current DSH-owned Store Cart.
@@ -34,7 +36,7 @@ export default function CheckoutScreen() {
   const [merchandise, setMerchandise] = useState<CurrentMerchandise | null>(null);
   const [retry, setRetry] = useState(0);
   const generation = useRef(0);
-  const displayScope = useRef<CartDisplayScope | null>(null);
+  const displayScope = useRef<PrivatePresentationScope | null>(null);
   // Only unsubmitted input, never an authorization, quote or payment proof.
   const draftCache = useRef<{ scope: string; storeId: string; active: boolean; draft?: CheckoutInputDraft } | null>(null);
   const rememberDraft = useCallback((scope: string, draft: CheckoutInputDraft | null) => {
@@ -45,7 +47,7 @@ export default function CheckoutScreen() {
   }, []);
 
   // biome-ignore lint/correctness/useExhaustiveDependencies: retry deliberately refreshes the same DSH Store review.
-  useCartForeground(useCallback(scope => {
+  usePrivatePresentation(useCallback(scope => {
     displayScope.current = scope;
     const epoch = ++generation.current;
     if (draftCache.current?.storeId !== storeId) draftCache.current = null;
@@ -60,8 +62,8 @@ export default function CheckoutScreen() {
             (view.kind === "ready" && !scope.admitExpiry(view.expiresAt))) return;
         if (view.kind === "signed-out") draftCache.current = null;
         if (view.kind === "ready") {
-          const scope = JSON.stringify([view.cart.actorId, view.cart.storeId, view.cart.version]);
-          if (view.cart.storeId !== storeId || !view.cart.lines.length || !view.cart.lines.every(line => line.previewAvailable)) {
+          const scope = JSON.stringify([view.cart.actorId, view.familyId, view.cart.storeId, view.cart.version]);
+          if (view.pending || view.cart.storeId !== storeId || !view.cart.lines.length || !view.cart.lines.every(line => line.previewAvailable)) {
             draftCache.current = null;
           } else {
             const draft = draftCache.current?.scope === scope ? draftCache.current.draft : undefined;
@@ -69,12 +71,12 @@ export default function CheckoutScreen() {
           }
         }
         setResult({ scope, storeId, view });
-        if (view.kind !== "ready") return;
+        if (view.kind !== "ready" || view.pending) return;
         const actorId = view.cart.actorId;
         const cartVersion = view.cart.version;
         // This is the DSH-owned, version-bound merchandise read, not a
         // payable quote. A late response cannot survive focus/account changes.
-        void readVerifiedCartMerchandiseEstimate(storeId, cartVersion, actorId, controller.signal)
+        void readVerifiedCartMerchandiseEstimate(storeId, cartVersion, actorId, controller.signal, view.familyId)
           .then(read => {
             if (controller.signal.aborted || generation.current !== epoch) return;
             if (read.kind === "signed-out") {
@@ -98,8 +100,10 @@ export default function CheckoutScreen() {
           });
         // WLT must independently verify this exact Customer before any
         // wallet balance appears alongside the DSH Cart. No financial write.
-        void readCheckoutFunding(actorId, controller.signal).then(proof => {
+        const fundingNow = createIdentityExpiryClock();
+        void readVerifiedWallet(controller.signal, actorId, view.familyId).then(evidence => {
           if (controller.signal.aborted || generation.current !== epoch) return;
+          const proof = alignCheckoutFunding(actorId, view.familyId, evidence, fundingNow());
           if (proof.kind === "signed-out") {
             controller.abort();
             draftCache.current = null;
@@ -136,6 +140,8 @@ export default function CheckoutScreen() {
   // readVerifiedCart independently verifies Identity before and after each DSH read.
   const view = result && result.scope === displayScope.current && result.storeId === storeId ? result.view : null;
   const cart = view?.kind === "ready" && view.cart.storeId === storeId && displayScope.current?.isCurrent() ? view.cart : null;
+  const familyId = view?.kind === "ready" ? view.familyId : undefined;
+  const pending = view?.kind === "ready" && cart ? view.pending : undefined;
   const preview = cart ? summarizeCartPreview(cart.lines) : null;
   const currentFunding = cart && funding && funding.scope === displayScope.current && funding.storeId === storeId && funding.actorId === cart.actorId
     ? funding.proof : null;
@@ -181,6 +187,8 @@ export default function CheckoutScreen() {
           <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تعذر التحقق من السلة لدى Identity أو DSH. لا توجد أسعار معتمدة حاليًا.
           </Text>
+        ) : pending ? (
+          <Text accessibilityRole="alert" style={{ color: theme.warningText }}>تحقق من نتيجة آخر تعديل في سلة المتجر قبل متابعة مراجعة الطلب.</Text>
         ) : cart.lines.length === 0 ? (
           <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>
             السلة فارغة؛ أضف عروضًا من صفحة المتجر أولًا.
@@ -298,15 +306,15 @@ export default function CheckoutScreen() {
             تأكيد الطلب والدفع غير متاحين
           </Text>
           <View style={{ gap: 10 }}>
-            {cart && cart.lines.length > 0 && cart.lines.every(line => line.previewAvailable) ? (
-              <CheckoutReviewForm key={JSON.stringify([cart.actorId, storeId, cart.version])}
-                actorId={cart.actorId} storeId={storeId} cartVersion={cart.version}
-                initialDraft={draftCache.current?.scope === JSON.stringify([cart.actorId, storeId, cart.version]) ? draftCache.current.draft : undefined}
+            {cart && !pending && cart.lines.length > 0 && cart.lines.every(line => line.previewAvailable) ? (
+              <CheckoutReviewForm key={JSON.stringify([cart.actorId, familyId, storeId, cart.version])}
+                actorId={cart.actorId} storeId={storeId} cartVersion={cart.version} familyId={familyId}
+                initialDraft={draftCache.current?.scope === JSON.stringify([cart.actorId, familyId, storeId, cart.version]) ? draftCache.current.draft : undefined}
                 onDraftChange={rememberDraft} />
             ) : (
               <>
-                {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} input={null} /> : null}
-                {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={`${cart.actorId}:${storeId}:${cart.version}`} actorId={cart.actorId} storeId={storeId} /> : null}
+                {cart && displayScope.current ? <CheckoutIntentControl key={JSON.stringify([cart.actorId, familyId, storeId])} actorId={cart.actorId} storeId={storeId} scope={displayScope.current} familyId={familyId} input={null} /> : null}
+                {cart && cart.lines.length > 0 ? <DeliveryAddressReview key={JSON.stringify([cart.actorId, familyId, storeId, cart.version])} actorId={cart.actorId} storeId={storeId} familyId={familyId} /> : null}
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>المستلم: لم تصدر بعد موافقة DSH على بيانات المستلم.</Text>
                 <Text style={{ color: theme.colorSecondary, lineHeight: 24 }}>طريقة الاستلام أو التوصيل: لم تعتمد DSH أهلية أي طريقة لهذا الطلب.</Text>
               </>

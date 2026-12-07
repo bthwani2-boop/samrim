@@ -1,17 +1,20 @@
+"use client";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { loadPolicyCities } from "../../../../src/features/policies/policy-city-directory";
 import StoreRegistrationPolicyEditor from "../../../../src/features/policies/store-registration-policy-editor";
-import { currentOperatorAccess } from "../../../../src/server/current-operator-access";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
-export const dynamic = "force-dynamic";
 
-export default async function Page() {
-  const access = await currentOperatorAccess();
+async function load(_input: null, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("platform_policies")) {
     return <WorkspaceUnavailable title="سياسة قبول المتاجر"
-      description="يتطلب تعديل قبول المتاجر جلسة مشغّل فعّالة وصلاحية platform_policies مثبتة في Identity."
-      owner="Identity" />;
+      description="يتطلب تعديل قبول المتاجر جلسة سارية وصلاحية إدارة السياسات."
+      reason="access-unverified" />;
   }
-  const directory = await loadPolicyCities();
-  return <StoreRegistrationPolicyEditor key={access.actorId} actorId={access.actorId} directory={directory} />;
+  const directory = await loadPolicyCities(signal);
+  return <StoreRegistrationPolicyEditor key={JSON.stringify([access.actorId, access.familyId])} session={browserAccess.session} directory={directory} />;
 }
+
+export default function Page() { return <OperatorOwnerView input={null} load={load} />; }

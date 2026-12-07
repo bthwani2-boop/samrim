@@ -3,12 +3,9 @@ package employees
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
-	"strconv"
-	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
@@ -35,7 +32,7 @@ type profileChange struct {
 }
 
 func (c *profileChange) valid() bool {
-	return c.ExpectedVersion >= 1 && c.ExpectedVersion < maxProfileVersion &&
+	return jsonwire.ValidExpectedVersion(c.ExpectedVersion) &&
 		c.Profile.normalize() && normalizeText(&c.Reason, 240)
 }
 
@@ -60,7 +57,7 @@ func scanProfileEvent(row rowScanner) (profileEvent, error) {
 	}
 	stamp = stamp.UTC()
 	before, after, reason := event.Before, event.After, event.Reason
-	if !recordID.MatchString(event.EmployeeID) || event.Version < 2 || event.Version > maxProfileVersion ||
+	if !recordID.MatchString(event.EmployeeID) || event.Version < 2 || event.Version > jsonwire.MaxExactInteger ||
 		!identityaccess.ValidActorID(event.ChangedByActorID) || !before.normalize() || before != event.Before ||
 		!after.normalize() || after != event.After || before == after ||
 		!normalizeText(&reason, 240) || reason != event.Reason || stamp.Year() < 1 || stamp.Year() > 9999 {
@@ -155,7 +152,7 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 	if err = tx.QueryRowContext(ctx, "SELECT profile_version FROM "+schema+".employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3", id, d.scope.kind, d.scope.id).Scan(&version); err != nil {
 		return profileHistoryPage{}, err
 	}
-	if version < 1 || version > maxProfileVersion {
+	if !jsonwire.ValidVersion(version) {
 		return profileHistoryPage{}, errors.New("invalid employee profile version")
 	}
 	if before != 0 {
@@ -198,19 +195,18 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 
 func profileHistorySelectors(r *http.Request) (string, int64, bool) {
 	id := r.PathValue("id")
-	if !bodylessRead(r) || !recordID.MatchString(id) {
+	if !jsonwire.ReadEmpty(r) || !recordID.MatchString(id) {
 		return "", 0, false
 	}
 	if r.URL.RawQuery == "" {
 		return id, 0, true
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(q) != 1 || len(q["beforeVersion"]) != 1 || strings.Contains(r.URL.RawQuery, "&") {
+	if err != nil || len(q) != 1 || len(q["beforeVersion"]) != 1 {
 		return "", 0, false
 	}
-	raw := q.Get("beforeVersion")
-	before, err := strconv.ParseInt(raw, 10, 64)
-	if err != nil || before < 2 || before > maxProfileVersion || strconv.FormatInt(before, 10) != raw {
+	before, valid := jsonwire.ParseCanonicalNonnegativeInt64(q.Get("beforeVersion"))
+	if !valid || before < 2 || !jsonwire.ValidVersion(before) {
 		return "", 0, false
 	}
 	return id, before, true
@@ -229,8 +225,7 @@ func (a employeeAccess) history(w http.ResponseWriter, r *http.Request) {
 func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 	id := r.PathValue("id")
 	var input profileChange
-	body, ok := jsonwire.ReadCommand(w, r, registrationBodyLimit)
-	if !ok || !recordID.MatchString(id) || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+	if !recordID.MatchString(id) || jsonwire.DecodeObject(w, r, registrationBodyLimit, &input) != nil || !input.valid() {
 		failure(w, profileInvalid)
 		return
 	}
@@ -269,6 +264,6 @@ func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 			failure(w, profileUnconfirmed)
 			return
 		}
-		reply(w, http.StatusOK, event)
+		jsonwire.WriteJSON(w, http.StatusOK, event, jsonwire.EmployeeResponse)
 	}
 }

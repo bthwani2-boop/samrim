@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { DshPublicError, MerchantStandingError } from "@bthwani/dsh";
@@ -21,7 +21,11 @@ function harness(t, initial = "active", platform = "android") {
   const defer = (signal, args, list) => new Promise((resolve, reject) => list.push({ signal, args, resolve, reject }));
   const owner = createMerchantEntryAccess({
     read: signal => defer(signal, [], reads),
-    standing: (signal, actor) => defer(signal, [actor], standings),
+    standing: (signal, actor, original) => {
+      const result = defer(signal, [actor], standings);
+      standings.at(-1).expiresAt = Date.parse(original.sessionExpiresAt);
+      return result;
+    },
     requestCode: (phone, signal) => defer(signal, [phone], codes),
     verify: (ticket, code, signal) => defer(signal, [ticket, code], verifies),
     leave: (signal, actor) => defer(signal, [actor], leaves),
@@ -41,7 +45,7 @@ function harness(t, initial = "active", platform = "android") {
       listeners.get(name)(value);
     },
     async answer(value) { reads.at(-1).resolve(value); await settle(); },
-    async stand(value) { standings.at(-1).resolve(value); await settle(); },
+    async stand(value, expiresAt = standings.at(-1).expiresAt) { standings.at(-1).resolve({ value, expiresAt }); await settle(); },
     async admit(actor = "merchant-a", ms = 100_000) {
       await this.answer(admitted(actor, ms));
       assert.deepEqual(standings.at(-1).args, [actor]);
@@ -63,8 +67,10 @@ function visible(view) {
 }
 
 test("merchant gate uses the single route boundary and no private AppState listeners", () => {
-  const source = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
-  assert.match(source, /useFocusEffect\(useCallback\(\(\) => bindRouteForeground\(Platform.OS, AppState, owner.open\)/);
+  const source = readFileSync(new URL("./merchant-admission-provider.tsx", import.meta.url), "utf8");
+  const gate = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  assert.match(source, /useEffect\(\(\) => bindRouteForeground\(Platform.OS, AppState, owner.open\)/);
+  assert.doesNotMatch(gate, /createMerchantEntryAccess|bindRouteForeground|AppState/);
   assert.match(source, /useSyncExternalStore\(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot\)/);
   assert.doesNotMatch(source, /AppState\.addEventListener|AppState\.currentState|setInterval|setTimeout/);
 });
@@ -89,7 +95,7 @@ test("Android blur withdraws the current private workspace and late responses do
   const pending = h.standings.at(-1);
   h.emit("blur");
   assert.equal(pending.signal.aborted, true);
-  pending.resolve(standing("merchant-a"));
+  pending.resolve({ value: standing("merchant-a"), expiresAt: pending.expiresAt });
   await settle();
   assert.equal(h.state().session, null);
   h.emit("focus");
@@ -599,5 +605,177 @@ test("ambiguous readback uses the earlier Identity expiry and refuses detached o
     assert.equal(h.state().session, null);
     await h.admit("merchant-b");
     assert.equal(h.state().session.actorId, "merchant-b");
+  });
+});
+
+test("entry rejects an invalid browser family before reading Store standing", async t => {
+  const h = harness(t);
+  const valid = "11111111-1111-4111-a111-111111111111";
+  await h.answer({ enabled: true, session: { ...session(), familyId: valid + "\n" } });
+  assert.equal(h.standings.length, 0);
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_INVALID");
+  h.owner.refresh(h.state());
+  await h.answer({ enabled: true, session: { ...session(), familyId: valid } });
+  assert.equal(h.standings.length, 1);
+  await h.stand(standing("merchant-a"));
+  assert.equal(h.state().session.familyId, valid);
+});
+
+test("an elapsed Merchant session cannot regain workspace or logout authority after clock rollback", async t => {
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.admit("merchant-a", 1000);
+  const old = h.state();
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  assert.equal(merchantWorkspaceAdmitted(old), true);
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(merchantWorkspaceAdmitted(old), false);
+  h.owner.signOut(old);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().session, null);
+});
+
+test("registration form identity and command admission belong to the original workspace visit", () => {
+  const source = readFileSync(new URL("../onboarding/merchant-store-registration.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /key=\{JSON\.stringify\(\[actorId, view\.session\.familyId\]\)\}/);
+  assert.match(source, /sameMerchantActorVisit\(/);
+  assert.match(source, /if \(!current\(\) \|\| !openedAttempt/);
+  assert.match(source, /assertCurrent\(controller\);\s*dispatched = true;/);
+  assert.match(source, /assertCurrent\(controller\);\s*const receipt = await readMerchantStoreRegistrationReceipt/);
+});
+
+test("canonical actor visit rejects same-family replacement and elapsed original receipt", async t => {
+  const { merchantActorVisit, sameMerchantActorVisit } = await import("./entry-access.ts");
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.admit("merchant-a", 1000);
+  const first = h.state();
+  const original = merchantActorVisit(first, "merchant-a");
+  assert.ok(original);
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(first, "merchant-a")), true);
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit({...first,visit:{}}, "merchant-a")), false);
+  assert.equal(merchantActorVisit(first, "foreign"), null);
+  const renewed = {...first.session,sessionExpiresAt:new Date(start+120000).toISOString()};
+  const later = {...first,session:renewed,standing:{...first.standing,session:renewed}};
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), true);
+  mono=1001;
+  assert.equal(sameMerchantActorVisit(original, merchantActorVisit(later,"merchant-a")), false);
+});
+
+test("identity gate directly owns its only public shell", () => {
+  const source = readFileSync(new URL("./identity-gate.tsx", import.meta.url), "utf8");
+  assert.equal(existsSync(new URL("../navigation/merchant-entry-shell.tsx", import.meta.url)), false);
+  assert.doesNotMatch(source, /MerchantEntryShell/);
+  assert.match(source, /<SafeAreaView style=\{\{ flex: 1, backgroundColor: theme.background \}\}>/);
+  assert.match(source, /pointerEvents=\{workspaceVisible \? "auto" : "none"\}/);
+  assert.match(source, /accessibilityElementsHidden=\{!workspaceVisible\}/);
+});
+
+test("entry admission rejects a corrupt initial elapsed window before Identity dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const h = harness(t);
+  await settle();
+  assert.equal(h.reads.length, 0);
+  assert.equal(h.standings.length, 0);
+  assert.equal(h.state().session, null);
+  assert.equal(h.state().busy, false);
+});
+
+test("joined Store admission cannot retain the longer initiating lifetime", async t => {
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.answer(admitted("merchant-a", 100000));
+  await h.stand(standing("merchant-a"), start + 1000);
+  const view = h.state();
+  assert.ok(visible(view));
+  assert.equal(view.session.sessionExpiresAt, new Date(start + 1000).toISOString());
+  assert.equal(view.standing.session, view.session);
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(merchantWorkspaceAdmitted(view), false);
+  h.owner.signOut(view);
+  assert.equal(h.leaves.length, 0);
+  assert.equal(h.state().session, null);
+});
+
+test("joined Store admission rejects elapsed or noncanonical settlement bounds", async t => {
+  for (const bound of [start, NaN, Infinity, start + 0.5]) {
+    await t.test(String(bound), async child => {
+      const h = harness(child);
+      await h.answer(admitted());
+      await h.stand(standing("merchant-a"), bound);
+      assert.equal(h.state().session, null);
+      assert.equal(h.state().standing, null);
+      assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_STALE");
+    });
+  }
+});
+
+test("forward wall expiry observed by Merchant browser admission cannot be undone by rollback", async t => {
+  const { requireMerchantBrowserSession } = await import("./entry-access.ts");
+  let wall = start;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => 100);
+  const receipt = { ...session("merchant-a", 500), familyId: "01234567-89ab-4def-8123-456789abcdef" };
+  assert.equal(requireMerchantBrowserSession("merchant-a", receipt).actorId, "merchant-a");
+  wall = start + 1000;
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", receipt));
+  wall = start;
+  assert.throws(() => requireMerchantBrowserSession("merchant-a", receipt));
+});
+
+// A presentation must preserve the original Identity observation when its
+// joined owner receipt or subsequent readback shortens the session.
+for (const browser of [false, true]) for (const ambiguous of [false, true]) {
+  test(`Merchant retains initiating receipt clock: browser=${browser}, ambiguous=${ambiguous}`, async t => {
+    const { identitySessionClock } = await import("@bthwani/identity");
+    const h = harness(t);
+    let observed = start;
+    const family = browser ? { familyId: "01234567-89ab-4def-8123-456789abcdef" } : {};
+    const original = { ...session("merchant-a", 100000), ...family };
+    identitySessionClock(original, () => observed);
+    await h.answer({ enabled: true, session: original });
+    assert.equal(h.standings.length, 1);
+    if (ambiguous) {
+      h.standings.at(-1).reject(new MerchantStandingError(503, "OWNER_UNAVAILABLE"));
+      await settle();
+      assert.equal(h.reads.length, 2);
+      observed = start + 100001;
+      await h.answer({ enabled: true, session: { ...session("merchant-a", 30000), ...family } });
+    } else {
+      observed = start + 40000;
+      await h.stand(standing("merchant-a"), start + 30000);
+    }
+    assert.equal(h.state().session, null);
+    assert.equal(h.state().standing, null);
+    assert.equal(h.state().error?.cause?.code, "OWNER_RESPONSE_STALE");
+  });
+}
+
+test("shortened Merchant receipts keep the original clock after publication", async t => {
+  const { identitySessionClock } = await import("@bthwani/identity");
+  const { merchantWorkspaceAdmitted } = await import("./entry-access.ts");
+  for (const browser of [false, true]) await t.test(String(browser), async child => {
+    const h = harness(child);
+    let observed = start;
+    const family = browser ? { familyId: "01234567-89ab-4def-8123-456789abcdef" } : {};
+    const original = { ...session("merchant-a", 100000), ...family };
+    identitySessionClock(original, () => observed);
+    await h.answer({ enabled: true, session: original });
+    await h.stand(standing("merchant-a"), start + 30000);
+    const view = h.state();
+    assert.ok(visible(view));
+    assert.equal(view.session.familyId, family.familyId);
+    observed = start + 30001;
+    assert.equal(merchantWorkspaceAdmitted(view), false);
+    h.owner.signOut(view);
+    assert.equal(h.leaves.length, 0);
+    assert.equal(h.state().session, null);
   });
 });

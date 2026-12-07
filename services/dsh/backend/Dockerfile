@@ -14,7 +14,6 @@ WORKDIR /app
 COPY --from=build /out/dsh /usr/local/bin/dsh
 COPY --from=build /usr/local/go/lib/time/zoneinfo.zip /usr/share/zoneinfo.zip
 ENV ZONEINFO=/usr/share/zoneinfo.zip
-COPY database/schema/ /app/database/schema/
 USER 65532:65532
 EXPOSE 8080 3344
 ENTRYPOINT ["/usr/local/bin/dsh"]

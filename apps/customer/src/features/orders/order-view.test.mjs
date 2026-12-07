@@ -1,6 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { createOrderView, hiddenOrderView } from "./order-view.ts";
+import { createOrderView, hiddenOrderView, readOrderDetailTarget } from "./order-view.ts";
+
+test("order feature consumes the canonical presentation owner without a private deadline engine", () => {
+  const source = readFileSync(new URL("./order-view.ts", import.meta.url), "utf8");
+  assert.match(source, /createPrivatePresentationScope\(/);
+  assert.doesNotMatch(source, /createIdentityExpiryClock|scheduleCustomerEvidenceExpiry|CancelEvidenceExpiry/);
+});
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const actor = "customer-a";
@@ -26,11 +33,11 @@ function harness(t, overrides = {}) {
   const calls = [], verifies = [], queue = [];
   const view = createOrderView({
     target: { kind: "list" }, active: () => active,
-    read(target, signal, expected, after) {
-      calls.push({ target, signal, expected, after });
+    read(target, signal, expected, after, familyId) {
+      calls.push({ target, signal, expected, after, familyId });
       return Promise.resolve(queue.shift() ?? receipt([row(2)], id(2)));
     },
-    verify(signal, expected) { verifies.push({ signal, expected }); return Promise.resolve(session()); },
+    verify(signal, expected, familyId) { verifies.push({ signal, expected, familyId }); return Promise.resolve(session()); },
     ...overrides,
   }, next => { state = next; observer?.(next); });
   t.after(view.stop);
@@ -364,4 +371,103 @@ test("a shortened session without pagination retires at the verified time", asyn
   h.tick(2000);
   await settle();
   assert.equal(h.state().kind, "unavailable");
+});
+
+
+test("same-actor replacement browser families cannot extend or paginate the visible order receipt", async t => {
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const successor = "12345678-1234-4234-8234-123456789abd";
+  const bound = (rows, cursor, family) => {
+    const value = receipt(rows, cursor);
+    value.value.familyId = family;
+    return value;
+  };
+  const h = harness(t, { verify: async (_signal, expected, family) => {
+    assert.equal(expected, actor);
+    assert.equal(family, familyId);
+    return { ...session(), familyId: successor };
+  } });
+  h.queue.push(bound([row(2)], id(2), familyId));
+  h.focus(true);
+  await settle();
+  assert.equal(h.state().familyId, familyId);
+  h.tick(15000);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  h.queue.push(bound([row(2)], id(2), familyId));
+  h.view.refresh();
+  await settle();
+  h.queue.push(bound([row(1)], undefined, successor));
+  h.view.more(h.state());
+  await settle();
+  assert.equal(h.calls.at(-1).familyId, familyId);
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+});
+
+test("Order detail routing admits only exact DSH identifiers before mounting private reads", () => {
+  const orderId = id(1);
+  for (const storeId of ["store-a", "-", "a".repeat(64)]) {
+    assert.deepEqual(readOrderDetailTarget(orderId, storeId), { kind: "detail", storeId, orderId });
+  }
+  for (const invalid of [undefined, null, "", "ORDER-" + "a".repeat(32), "order-" + "A".repeat(32),
+    "order-" + "a".repeat(31), "order-" + "a".repeat(33), orderId + "\n", "../private", [orderId], [orderId, id(2)], 1, true]) {
+    assert.equal(readOrderDetailTarget(invalid, "store-a"), null);
+  }
+  for (const invalid of [undefined, null, "", "UPPER", "store/a", "a".repeat(65), "store-a\n", ["store-a"], ["store-a", "store-b"], 1, true]) {
+    assert.equal(readOrderDetailTarget(orderId, invalid), null);
+  }
+});
+
+test("noncanonical Identity expiry cannot retain private orders on revalidation", async t => {
+  const h = harness(t, { verify: async () => ({ actorId: actor, sessionExpiresAt: "2026-12-04" }) });
+  h.focus(true);
+  await settle();
+  const old = h.state();
+  assert.equal(old.kind, "ready");
+  h.tick(15000);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  assert.equal(h.view.visible(old), hiddenOrderView);
+});
+
+
+test("expired order evidence cannot reappear or authorize navigation and pagination after clock rollback", async t => {
+  let monotonic = 100;
+  t.mock.method(performance, "now", () => monotonic);
+  const h = harness(t);
+  h.queue.push(receipt([row(2)], id(2), actor, now + 500));
+  h.focus(true);
+  await settle();
+  const original = h.state();
+  monotonic += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  assert.equal(h.view.canOpen(original, id(2), "store-a"), false);
+  h.view.more(original);
+  await settle();
+  assert.equal(h.calls.length, 1);
+});
+
+
+test("order expiry conceals without automatic reread until explicit refresh", async t => {
+  const h = harness(t);
+  h.queue.push(receipt([row(2)], id(2), actor, now + 500));
+  h.focus(true);
+  await settle();
+  const old = h.state();
+  h.tick(500);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "unavailable" });
+  assert.equal(h.view.visible(old), hiddenOrderView);
+  h.view.sync();
+  h.tick(1000);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  h.queue.push(receipt([row(1)], undefined, actor, now + 60000));
+  h.view.refresh();
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.deepEqual(h.state().content.page.orders, [row(1)]);
 });

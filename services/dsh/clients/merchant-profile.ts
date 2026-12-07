@@ -1,7 +1,9 @@
-import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { captureJsonRecord } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 export interface MerchantStoreProfile {
   storeId: string;
@@ -28,26 +30,6 @@ const commandKeys = ["operationId", "expectedVersion", "name", "description"];
 const profileKeys = ["storeId", "actorId", "name", "description", "published", "version"];
 const receiptKeys = ["profile", "replay"];
 
-// Read only the exact own enumerable data fields of a JSON object. Neither
-// validation nor serialization may execute an input accessor or custom toJSON.
-function dataRecord(value: unknown, keys: readonly string[]): Record<string, unknown> | null {
-  try {
-    if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
-    const fields = Object.getOwnPropertyDescriptors(value);
-    if (Reflect.ownKeys(fields).length !== keys.length) return null;
-    const record: Record<string, unknown> = {};
-    for (const key of keys) {
-      if (!Object.hasOwn(fields, key)) return null;
-      const field = fields[key];
-      if (!field?.enumerable || !Object.hasOwn(field, "value")) return null;
-      record[key] = field.value;
-    }
-    return record;
-  } catch {
-    return null;
-  }
-}
-
 function validText(value: unknown, min: number, max: number): value is string {
   // Match Go strings.TrimSpace (Unicode White_Space), not ECMAScript trim.
   if (typeof value !== "string" || /^\p{White_Space}|\p{White_Space}$/u.test(value) ||
@@ -62,8 +44,8 @@ function version(value: unknown): value is number {
 
 
 function profileCommand(value: unknown): Readonly<MerchantStoreProfileChange> | null {
-  const c = dataRecord(value, commandKeys);
-  if (!c || typeof c.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(c.operationId) ||
+  const c = captureJsonRecord(value, commandKeys);
+  if (!c || !isDshOperationId(c.operationId) ||
       !version(c.expectedVersion) || c.expectedVersion >= Number.MAX_SAFE_INTEGER ||
       !validText(c.name, 1, 120) || !validText(c.description, 0, 1000)) return null;
   return Object.freeze({
@@ -87,7 +69,7 @@ export function prepareMerchantStoreProfileChange(value: unknown): Readonly<Merc
 }
 
 export function parseMerchantStoreProfile(value: unknown, storeId: string, actorId: string): MerchantStoreProfile {
-  const p = dataRecord(value, profileKeys);
+  const p = captureJsonRecord(value, profileKeys);
   if (!p || !isPublicId(p.storeId) || p.storeId !== storeId ||
       !isIdentityActorId(p.actorId) || p.actorId !== actorId ||
       !validText(p.name, 1, 120) || !validText(p.description, 0, 1000) ||
@@ -105,7 +87,7 @@ export function confirmMerchantStoreProfileResult(
 ): MerchantStoreProfileResult {
   try {
     const command = profileCommand(change);
-    const result = dataRecord(value, receiptKeys);
+    const result = captureJsonRecord(value, receiptKeys);
     if (!command || !result || typeof result.replay !== "boolean") throw new Error("invalid receipt");
     const profile = parseMerchantStoreProfile(result.profile, storeId, actorId);
     if (profile.published || profile.version !== command.expectedVersion + 1 ||
@@ -142,4 +124,22 @@ export async function changeMerchantStoreProfile(
     origin, pathFor(dshOperations.changeMerchantStoreProfile.path, storeId, actorId), bearer, "PATCH", command, signal,
   );
   return confirmMerchantStoreProfileResult(body, storeId, actorId, command);
+}
+
+export function createBrowserMerchantStoreProfile(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant"]);
+  const { actorId } = admitted;
+  return {
+    read(storeId: string, signal: AbortSignal) {
+      const id = "getMerchantStoreProfile";
+      return execute(signal, id, pathFor(dshOperations[id].path, storeId, actorId), undefined,
+        value => parseMerchantStoreProfile(value, storeId, actorId));
+    },
+    save(storeId: string, change: Readonly<MerchantStoreProfileChange>, signal: AbortSignal) {
+      const id = "changeMerchantStoreProfile";
+      const command = prepareMerchantStoreProfileChange(change);
+      return execute(signal, id, pathFor(dshOperations[id].path, storeId, actorId), command,
+        value => confirmMerchantStoreProfileResult(value, storeId, actorId, command));
+    },
+  };
 }

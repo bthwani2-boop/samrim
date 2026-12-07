@@ -1,13 +1,8 @@
-import { isPublicId } from "@bthwani/dsh";
-import { decodeHTTPText, discardResponse, HttpBodyError, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
-import { isIdentityCredential } from "@bthwani/identity";
+import { captureJsonRecord, createHttpDeadline, decodeHTTPText, discardResponse, HttpBodyError, type HttpDeadline, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { WltReadError } from "./errors.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
-import { exactRecord, fundingIdValid, isolatedWltAddress } from "./validation.ts";
+import { admitRequest } from "./request-admission.ts";
 
-const readBudgetMs = 12_000;
-
-type OwnerMode = "read" | "merchant-command" | "finance-command";
+export const financialExchangeBudgetMs = 12_000;
 
 // These are the common WLT owner rejection codes, as emitted by the Go
 // failure boundary and declared in the owner Error schemas. A status alone
@@ -23,71 +18,6 @@ export function commonOwnerRejectionCode(status: number): string | undefined {
 const readStatuses = [200, 400, 401, 403] as const;
 const commandStatuses = [...readStatuses, 409] as const;
 
-// The shared connection admission is evaluated on primitive values only.
-// Construct the URL once from the admitted origin; no caller-supplied object
-// can be coerced again after validation or while serializing Authorization.
-function admitOwnerConnection(origin: unknown, bearer: unknown, mode: OwnerMode) {
-  const address = isolatedWltAddress(origin);
-  if (typeof origin !== "string" || !address ||
-      (mode === "finance-command" && address.host !== "127.0.0.1")) {
-    throw new WltReadError(503);
-  }
-  if (!isIdentityCredential(bearer)) throw new WltReadError(401);
-  return { root: new URL(origin), token: bearer };
-}
-
-/** One operation-specific admission boundary shared by pre-dispatch validation
- * and wire exchange. Only Merchant consent can use the configured Android
- * emulator host loopback. Finance remains a host-side command. */
-export function admitAgreementCommandConnection(origin: unknown, bearer: unknown, path: unknown) {
-  if (typeof path !== "string") throw new WltReadError(503);
-  const store = path.split("/")[4];
-  if (!isPublicId(store)) throw new WltReadError(503);
-  if (path === wltOperations.recordIsolatedMerchantAgreementDecision.path.replace("{storeID}", store)) {
-    return admitOwnerConnection(origin, bearer, "merchant-command");
-  }
-  if (path === wltOperations.recordIsolatedFinanceAgreementDecision.path.replace("{storeID}", store) ||
-      path === wltOperations.recordIsolatedFinanceAgreementProposal.path.replace("{storeID}", store)) {
-    return admitOwnerConnection(origin, bearer, "finance-command");
-  }
-  throw new WltReadError(503);
-}
-
-function admitRequest(origin: unknown, bearer: unknown, method: "GET" | "POST", path: unknown,
-  cursor?: string, body?: string) {
-  if (typeof path !== "string" || (method !== "GET" && method !== "POST")) throw new WltReadError(503);
-  const { root, token } = method === "POST" ? admitAgreementCommandConnection(origin, bearer, path)
-    : admitOwnerConnection(origin, bearer, "read");
-  const parts = path.split("/");
-  const history = path === wltOperations.listCurrentCustomerWalletTransactions.path;
-  const checkout = parts.at(-1);
-  const readStore = parts.at(-2);
-
-  if (method === "GET") {
-    const allocation = fundingIdValid(checkout) &&
-      path === wltOperations.getCurrentCustomerOrderPaymentAllocation.path.replace("{checkoutID}", checkout);
-    const agreement = isPublicId(readStore) &&
-      (path === wltOperations.getOperatorCommercialAgreementReview.path.replace("{storeID}", readStore) ||
-       path === wltOperations.getOwnedMerchantCommercialAgreementReview.path.replace("{storeID}", readStore));
-    if (!history && path !== wltOperations.getCurrentCustomerWalletBalance.path &&
-        path !== wltOperations.getCurrentCaptainPersonalFundingBalance.path && !allocation && !agreement) {
-      throw new WltReadError(503);
-    }
-  } else {
-
-    if (typeof body !== "string" || body.length === 0) throw new WltReadError(400);
-  }
-  const url = new URL(path, root);
-  if (url.origin !== root.origin) throw new WltReadError(503);
-  if (cursor !== undefined) {
-    if (method !== "GET" || !history || typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor)) {
-      throw new WltReadError(400);
-    }
-    url.searchParams.set("cursor", cursor);
-  }
-  return { url, token, maxBytes: method === "GET" && history ? 8192 : 4096 };
-}
-
 // The shared parser owns wire syntax, Unicode and exact integer admission.
 // WLT additionally requires an object; whole-YER amounts remain strings.
 function admitDocument(text: string): unknown {
@@ -99,10 +29,10 @@ function admitDocument(text: string): unknown {
 }
 
 // The one request lifetime includes dispatch, metadata, reader acquisition,
-// every read and decoding. A queued timer alone cannot establish freshness.
+// every read, decoding and domain settlement. A queued timer alone cannot establish freshness.
 type ExchangeLifetime = {
   signal: AbortSignal;
-  expires: number;
+  deadline: HttpDeadline;
   assertCurrent: () => void;
 };
 
@@ -122,7 +52,7 @@ async function consumeResponse(response: Response, limit: number, lifetime: Exch
   let status = 0;
   try {
     return await readBoundedBody(response, {
-      mode: "json", maxBytes: limit, timeoutMs: readBudgetMs, expiresAt: lifetime.expires, signal: lifetime.signal,
+      mode: "json", maxBytes: limit, timeoutMs: financialExchangeBudgetMs, deadline: lifetime.deadline, signal: lifetime.signal,
       admitHeaders(headers) {
         // Capture the status once inside bounded body admission so a failing
         // native metadata accessor still releases the original body.
@@ -140,35 +70,47 @@ async function consumeResponse(response: Response, limit: number, lifetime: Exch
   }
 }
 
-export async function readOwner(origin: string, bearer: string, method: "GET", path: string,
-  signal: AbortSignal, cursor?: string): Promise<unknown> {
+export async function readOwner<T>(origin: string, bearer: string, method: "GET", path: string,
+  signal: AbortSignal, project: (value: unknown) => T, cursor?: string): Promise<T> {
   if (method !== "GET") throw new WltReadError(503);
-  const { url, token, maxBytes } = admitRequest(origin, bearer, "GET", path, cursor);
-  const { status, value } = await exchangeOwner(url, token, method, signal, maxBytes, readStatuses);
-  if (status === 200) return value;
+  return readAdmittedOwner(admitRequest(origin, bearer, "GET", path, cursor), signal, project);
+}
 
-  // All responses, including denials, pass the same bounded private JSON
-  // admission. Only an exact owner envelope matching its HTTP status can
-  // establish invalid input or revoked access; other replies stay unavailable.
-  const code = commonOwnerRejectionCode(status);
-  if (code !== undefined && exactRecord(value, ["error"]).error === code) {
-    throw new WltReadError(status);
-  }
-  throw new WltReadError(502);
+export async function readBrowserOwner<T>(origin: string, grant: string, role: "customer" | "captain" | "merchant" | "operator",
+  path: string, signal: AbortSignal, project: (value: unknown) => T, cursor?: string, dispatch?: () => void): Promise<T> {
+  return readAdmittedOwner(admitRequest(origin, grant, "GET", path, cursor, undefined, role), signal, project, dispatch);
+}
+
+async function readAdmittedOwner<T>({ url, token, maxBytes }: ReturnType<typeof admitRequest>, signal: AbortSignal,
+  project: (value: unknown) => T, dispatch?: () => void): Promise<T> {
+  return exchangeOwner(url, token, "GET", signal, maxBytes, readStatuses, (status, value) => {
+    if (status === 200) return project(value);
+
+    // Only an exact owner envelope matching its HTTP status establishes
+    // invalid input or revoked access, within the original lifetime.
+    const code = commonOwnerRejectionCode(status);
+    if (code !== undefined && captureJsonRecord(value, ["error"])?.error === code) {
+      throw new WltReadError(status);
+    }
+    throw new WltReadError(502);
+  }, undefined, dispatch);
 }
 
 // Only generated authenticated development agreement commands are admitted.
-// No command is retried by the transport; no activation is implied.
-export async function requestIsolatedAgreementCommand(origin: string, bearer: string, path: string,
-  body: string, signal: AbortSignal): Promise<{ status: number; value: unknown }> {
-  const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body);
-  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, body);
+// The command owner settles exact receipts and denials before the exchange
+// retires. No command is retried by transport; no activation is implied.
+export async function requestIsolatedAgreementCommand<T>(origin: string, bearer: string, path: string,
+  body: string, signal: AbortSignal, settle: (status: number, value: unknown) => T,
+  browserRole?: "merchant" | "operator", dispatch?: () => void): Promise<T> {
+  const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
+  return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, settle, body, dispatch);
 }
 
-async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
-  maxBytes: number, statuses: readonly number[], body?: string): Promise<{ status: number; value: unknown }> {
+async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST", signal: AbortSignal,
+  maxBytes: number, statuses: readonly number[], settle: (status: number, value: unknown) => T,
+  body?: string, dispatch?: () => void): Promise<T> {
   if (signal.aborted) throw new WltReadError(503);
-  const expires = performance.now() + readBudgetMs;
+  const clock = createHttpDeadline(financialExchangeBudgetMs);
   const controller = new AbortController();
   let rejectStop!: (error: WltReadError) => void;
   const stopped = new Promise<never>((_resolve, reject) => { rejectStop = reject; });
@@ -177,18 +119,21 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     controller.abort();
     rejectStop(new WltReadError(503));
   };
-  const current = () => !signal.aborted && !controller.signal.aborted && performance.now() < expires;
+  const current = () => !signal.aborted && !controller.signal.aborted && clock.remaining() > 0;
   const assertCurrent = () => {
     if (!current()) throw new WltReadError(503);
   };
-  const lifetime: ExchangeLifetime = { signal: controller.signal, expires, assertCurrent };
+  const lifetime: ExchangeLifetime = { signal: controller.signal, deadline: clock, assertCurrent };
   signal.addEventListener("abort", stop, { once: true });
-  const deadline = setTimeout(stop, readBudgetMs);
+  const deadline = setTimeout(stop, financialExchangeBudgetMs);
 
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     let response: Response;
     try {
       response = await Promise.race([Promise.resolve().then(async () => {
+        assertCurrent();
+        dispatch?.();
         assertCurrent();
         const reply = await fetch(url, {
           method, signal: lifetime.signal, redirect: "error", credentials: "omit", cache: "no-store",
@@ -207,12 +152,20 @@ async function exchangeOwner(url: URL, bearer: string, method: "GET" | "POST", s
     }
     const admitted = await consumeResponse(response, maxBytes, lifetime, statuses);
     assertCurrent();
-    return admitted;
+    // Domain projection and rejection classification belong to this exchange.
+    outcome = { ok: true, value: settle(admitted.status, admitted.value) };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     clearTimeout(deadline);
     signal.removeEventListener("abort", stop);
-    // Once elapsed or cancelled, stop the original native request even when
-    // a ready microtask observed the deadline before the queued timer.
-    if (!current() && !controller.signal.aborted) controller.abort();
   }
+  // The final sample governs both a receipt and a rejection. A queued
+  // timer cannot establish freshness, nor may cleanup extend the deadline.
+  if (!current()) {
+    if (!controller.signal.aborted) controller.abort();
+    throw new WltReadError(503);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }

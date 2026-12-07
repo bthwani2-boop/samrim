@@ -13,10 +13,13 @@ import (
 	"unicode"
 	"unicode/utf8"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraddress"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
-	"github.com/lib/pq"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 // Review is a non-persisted, version-bound DSH snapshot, not a quote or Order.
@@ -48,19 +51,19 @@ type checkoutReviewWire struct {
 }
 
 type checkoutReviewResult struct {
-	ActorID          string                                     `json:"actorId"`
-	StoreID          string                                     `json:"storeId"`
-	CartVersion      int64                                      `json:"cartVersion"`
-	SalesChannel     string                                     `json:"salesChannel"`
-	RecipientPurpose string                                     `json:"recipientPurpose"`
-	FulfillmentMode  string                                     `json:"fulfillmentMode"`
-	Merchandise      MerchandiseEstimate                        `json:"merchandise"`
-	Delivery         *DeliveryServiceability                    `json:"delivery,omitempty"`
-	DistanceFee      *DistanceFeeEstimate                       `json:"distanceFeeEstimate,omitempty"`
-	CheckoutReady    bool                                       `json:"checkoutReady"`
-	Blockers         []string                                   `json:"blockers"`
-	StoreSchedule    storeavailability.CustomerScheduleEvidence `json:"storeSchedule"`
-	CityFulfillment  storeavailability.CityFulfillmentEvidence  `json:"cityFulfillmentPolicy"`
+	ActorID          string                           `json:"actorId"`
+	StoreID          string                           `json:"storeId"`
+	CartVersion      int64                            `json:"cartVersion"`
+	SalesChannel     string                           `json:"salesChannel"`
+	RecipientPurpose string                           `json:"recipientPurpose"`
+	FulfillmentMode  string                           `json:"fulfillmentMode"`
+	Merchandise      MerchandiseEstimate              `json:"merchandise"`
+	Delivery         *DeliveryServiceability          `json:"delivery,omitempty"`
+	DistanceFee      *DistanceFeeEstimate             `json:"distanceFeeEstimate,omitempty"`
+	CheckoutReady    bool                             `json:"checkoutReady"`
+	Blockers         []string                         `json:"blockers"`
+	StoreSchedule    stores.CustomerScheduleEvidence  `json:"storeSchedule"`
+	CityFulfillment  policies.CityFulfillmentEvidence `json:"cityFulfillmentPolicy"`
 }
 
 // The contracted recipient name and instructions admit 400 Unicode
@@ -85,7 +88,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 		SalesChannel: wire.SalesChannel, ExpectedCartVersion: wire.ExpectedCartVersion,
 		RecipientPurpose: wire.RecipientPurpose, FulfillmentMode: wire.FulfillmentMode,
 	}
-	if v.ExpectedCartVersion < 1 || v.ExpectedCartVersion > maxJSONSafeInteger ||
+	if !jsonwire.ValidVersion(v.ExpectedCartVersion) ||
 		(v.SalesChannel != "DIRECT" && v.SalesChannel != "MARKETPLACE") ||
 		!checkoutOptional(wire.AddressID, &v.AddressID) ||
 		!checkoutOptional(wire.ExpectedAddressVersion, &v.ExpectedAddressVersion) ||
@@ -113,7 +116,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 			return checkoutReviewInput{}, false
 		}
 	case "BTHWANI_CAPTAIN", "PARTNER_CAPTAIN":
-		if !addressIDRule.MatchString(v.AddressID) || v.ExpectedAddressVersion < 1 || v.ExpectedAddressVersion > maxJSONSafeInteger {
+		if !customeraddress.ValidID(v.AddressID) || !jsonwire.ValidVersion(v.ExpectedAddressVersion) {
 			return checkoutReviewInput{}, false
 		}
 	default:
@@ -125,7 +128,7 @@ func admitCheckoutReview(wire checkoutReviewWire) (checkoutReviewInput, bool) {
 func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutReviewInput, bool) {
 	var wire checkoutReviewWire
 	if !publicid.Valid(r.PathValue("storeID")) ||
-		!decodeCustomerCommand(w, r, checkoutReviewMaxBody, &wire) {
+		!browseraccess.NativeOrAdmitted(r) || jsonwire.DecodeObject(w, r, checkoutReviewMaxBody, &wire) != nil {
 		return checkoutReviewInput{}, false
 	}
 	return admitCheckoutReview(wire)
@@ -133,41 +136,41 @@ func decodeCheckoutReview(w http.ResponseWriter, r *http.Request) (checkoutRevie
 func (h *Handler) checkoutReview(w http.ResponseWriter, r *http.Request) {
 	input, valid := decodeCheckoutReview(w, r)
 	if !valid {
-		fail(w, 400, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, 400, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	token, _ := identityaccess.Bearer(r.Header)
-	actor, status := h.actor(ctx, token)
+	token := customeraccess.Credential(r)
+	actor, status := h.Actor(ctx, token)
 	if status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	result, code, err := h.readCheckoutReview(ctx, tx, actor, r.PathValue("storeID"), input)
 	if err != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if code != "" {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if tx.Commit() != nil {
-		fail(w, 503, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, 503, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != 200 {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+	if status = h.StillCurrent(ctx, token, actor); status != 200 {
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.PlainErrorResponse)
 }
 
 // One canonical read path for the non-payable review and pre-quote intent
@@ -185,9 +188,8 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 		return checkoutReviewResult{}, code, nil
 	}
 	var city, relation string
-	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+pq.QuoteIdentifier(h.schema)+`.stores s JOIN `+pq.QuoteIdentifier(h.schema)+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(h.schema)+`.verticals v ON v.id=s.vertical_id
-		WHERE s.id=$1 AND s.published AND c.active AND v.active
+	err = tx.QueryRowContext(ctx, `SELECT s.city_id,s.relation FROM `+stores.CustomerStoreRelationsSQL+`
+		WHERE s.id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		AND (($2='DIRECT' AND s.relation IN ('DIRECT','MARKETPLACE'))
 		  OR ($2='MARKETPLACE' AND s.relation='MARKETPLACE'))`, store, input.SalesChannel).Scan(&city, &relation)
 	if errors.Is(err, sql.ErrNoRows) {
@@ -199,11 +201,11 @@ func (h *Handler) readCheckoutReview(ctx context.Context, tx *sql.Tx, actor, sto
 	result := checkoutReviewResult{ActorID: actor, StoreID: store, CartVersion: cart.Version, SalesChannel: input.SalesChannel,
 		RecipientPurpose: input.RecipientPurpose, FulfillmentMode: input.FulfillmentMode, Merchandise: amount,
 		CheckoutReady: false, Blockers: []string{"FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"}}
-	result.StoreSchedule, err = storeavailability.ReadCustomerSchedule(ctx, tx, h.schema, store)
+	result.StoreSchedule, err = stores.ReadCustomerSchedule(ctx, tx, store)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}
-	result.CityFulfillment, err = storeavailability.ReadCityFulfillmentEvidence(ctx, tx, h.schema, city, relation, input.FulfillmentMode)
+	result.CityFulfillment, err = policies.ReadCityFulfillmentEvidence(ctx, tx, city, relation, input.FulfillmentMode)
 	if err != nil {
 		return checkoutReviewResult{}, "", err
 	}

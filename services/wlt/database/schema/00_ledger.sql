@@ -89,3 +89,185 @@ CREATE TRIGGER wallet_funding_reversal_matches_original
 BEFORE INSERT ON wlt.wallet_funding_journal
 FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL)
 EXECUTE FUNCTION wlt.verify_funding_reversal();
+
+-- Independent WLT relationship decisions. No operational or membership
+-- status grants financial authority. Terms identity and history are immutable.
+CREATE TABLE wlt.captain_financial_relationship_events (
+    actor_id text NOT NULL CHECK (wlt.valid_actor_id(actor_id)),
+    revision bigint NOT NULL CHECK (revision BETWEEN 1 AND 9007199254740991),
+    operation_id text NOT NULL UNIQUE CHECK (operation_id ~ '^[a-zA-Z0-9._-]{8,128}$'),
+    action text NOT NULL CHECK (action IN ('PROPOSE','ACCEPT','ACTIVATE','END_CAPTAIN','END_FINANCE')),
+    terms_digest text NOT NULL CHECK (terms_digest ~ '^[0-9a-f]{64}$'),
+    performed_by text NOT NULL CHECK (wlt.valid_actor_id(performed_by)),
+    dsh_standing_version bigint CHECK (dsh_standing_version BETWEEN 1 AND 9007199254740989),
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp(),
+    PRIMARY KEY (actor_id, revision),
+    CHECK ((action = 'ACCEPT') = (dsh_standing_version IS NOT NULL)),
+    CHECK ((action IN ('ACCEPT','END_CAPTAIN')) = (performed_by = actor_id))
+);
+REVOKE ALL ON wlt.captain_financial_relationship_events FROM PUBLIC;
+CREATE TRIGGER captain_financial_relationship_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.captain_financial_relationship_events
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+
+CREATE FUNCTION wlt.lock_captain_financial_relationship(beneficiary text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog AS $lock$
+BEGIN
+    IF current_setting('transaction_isolation')<>'read committed' THEN
+        RAISE EXCEPTION 'Captain relationship requires a current transaction snapshot' USING ERRCODE='23514';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:captain-financial-relationship:' || beneficiary, 0));
+END;
+$lock$;
+REVOKE ALL ON FUNCTION wlt.lock_captain_financial_relationship(text) FROM PUBLIC;
+
+CREATE FUNCTION wlt.verify_captain_financial_relationship_event() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $relationship$
+DECLARE
+    prior wlt.captain_financial_relationship_events%ROWTYPE;
+    proposer text;
+BEGIN
+    PERFORM wlt.lock_captain_financial_relationship(NEW.actor_id);
+    SELECT * INTO prior FROM wlt.captain_financial_relationship_events
+    WHERE actor_id=NEW.actor_id ORDER BY revision DESC LIMIT 1;
+    IF NEW.revision <> COALESCE(prior.revision,0)+1
+       OR (prior.revision IS NOT NULL AND NEW.recorded_at < prior.recorded_at) THEN
+        RAISE EXCEPTION 'stale financial relationship decision' USING ERRCODE='23514';
+    END IF;
+    IF NEW.action='PROPOSE' THEN
+        IF prior.revision IS NOT NULL AND prior.action NOT IN ('END_CAPTAIN','END_FINANCE') THEN
+            RAISE EXCEPTION 'financial relationship already open' USING ERRCODE='23514';
+        END IF;
+    ELSIF prior.revision IS NULL OR NEW.terms_digest<>prior.terms_digest
+       OR prior.action IN ('END_CAPTAIN','END_FINANCE')
+       OR (NEW.action='ACCEPT' AND prior.action<>'PROPOSE')
+       OR (NEW.action='ACTIVATE' AND prior.action<>'ACCEPT') THEN
+        RAISE EXCEPTION 'invalid financial relationship transition' USING ERRCODE='23514';
+    END IF;
+    IF NEW.action='ACTIVATE' THEN
+        SELECT performed_by INTO proposer FROM wlt.captain_financial_relationship_events
+        WHERE actor_id=NEW.actor_id AND revision=prior.revision-1 AND action='PROPOSE';
+        IF NOT FOUND OR proposer=NEW.performed_by THEN
+            RAISE EXCEPTION 'independent Finance approval required' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$relationship$;
+REVOKE ALL ON FUNCTION wlt.verify_captain_financial_relationship_event() FROM PUBLIC;
+CREATE TRIGGER captain_financial_relationship_transition
+BEFORE INSERT ON wlt.captain_financial_relationship_events
+FOR EACH ROW EXECUTE FUNCTION wlt.verify_captain_financial_relationship_event();
+
+-- Read the one current activation under the same transaction lock as decisions.
+CREATE FUNCTION wlt.current_captain_financial_relationship(beneficiary text)
+RETURNS TABLE(revision bigint, standing_version bigint, activated_at timestamptz)
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $active$
+BEGIN
+    PERFORM wlt.lock_captain_financial_relationship(beneficiary);
+    RETURN QUERY
+    SELECT latest.revision, consent.dsh_standing_version, latest.recorded_at
+    FROM (SELECT e.revision,e.action,e.recorded_at FROM wlt.captain_financial_relationship_events AS e
+          WHERE e.actor_id=beneficiary ORDER BY e.revision DESC LIMIT 1) AS latest
+    JOIN wlt.captain_financial_relationship_events AS consent
+        ON consent.actor_id=beneficiary AND consent.revision=latest.revision-1 AND consent.action='ACCEPT'
+    WHERE latest.action='ACTIVATE';
+END;
+$active$;
+REVOKE ALL ON FUNCTION wlt.current_captain_financial_relationship(text) FROM PUBLIC;
+
+-- The immutable intent fixes the operation before any posting or provider
+-- inquiry. Its identity is the original funding_id; a reversal keeps the
+-- original intent through reverses_funding_id. No second balance.
+CREATE TABLE wlt.funding_intents (
+    intent_id text PRIMARY KEY CHECK (intent_id ~ '^[a-zA-Z0-9._-]{8,128}$'),
+    actor_id text NOT NULL CONSTRAINT funding_intent_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
+    purpose text NOT NULL CHECK (purpose IN ('CUSTOMER_BALANCE_FUNDING','CAPTAIN_BALANCE_FUNDING')),
+    evidence_kind text NOT NULL CHECK (evidence_kind IN ('SYNTHETIC','PROVIDER')),
+    provider_id text NOT NULL CHECK (provider_id ~ '^[a-z0-9-]{1,64}$' AND provider_id <> 'sandbox-reversal'),
+    provider_reference text NOT NULL CHECK (char_length(provider_reference) BETWEEN 1 AND 128 AND btrim(provider_reference) = provider_reference),
+    amount_yer bigint NOT NULL CHECK (amount_yer > 0),
+    currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+        CONSTRAINT funding_intent_recorded_at_domain
+        CHECK (recorded_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+           AND recorded_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),
+    relationship_revision bigint,
+    CONSTRAINT funding_intent_relationship_scope CHECK (
+        (relationship_revision IS NOT NULL) = (purpose='CAPTAIN_BALANCE_FUNDING' AND evidence_kind='PROVIDER')),
+    CONSTRAINT funding_intent_relationship_fk FOREIGN KEY (actor_id, relationship_revision)
+        REFERENCES wlt.captain_financial_relationship_events(actor_id,revision),
+    UNIQUE (provider_id, provider_reference)
+);
+REVOKE ALL ON wlt.funding_intents FROM PUBLIC;
+
+CREATE TRIGGER funding_intents_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.funding_intents
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+
+CREATE FUNCTION wlt.verify_captain_provider_intent() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $intent_relationship$
+BEGIN
+    IF NOT EXISTS (
+        SELECT 1 FROM wlt.current_captain_financial_relationship(NEW.actor_id) AS active
+        WHERE active.revision=NEW.relationship_revision AND active.activated_at<=NEW.recorded_at
+    ) THEN
+        RAISE EXCEPTION 'Captain provider intent requires a current activation' USING ERRCODE='23514';
+    END IF;
+    RETURN NEW;
+END;
+$intent_relationship$;
+REVOKE ALL ON FUNCTION wlt.verify_captain_provider_intent() FROM PUBLIC;
+CREATE TRIGGER captain_provider_intent_activation
+BEFORE INSERT ON wlt.funding_intents
+FOR EACH ROW WHEN (NEW.relationship_revision IS NOT NULL)
+EXECUTE FUNCTION wlt.verify_captain_provider_intent();
+
+-- A posting must match one complete immutable source fact. Its economic
+-- admission includes the evidence kind: a direct synthetic operation never
+-- incurs a provider charge, while provider evidence may carry an exact fee.
+-- No independent writer or projection may infer a different funding source.
+CREATE FUNCTION wlt.verify_funding_intent() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog, pg_temp AS $intent$
+DECLARE
+    admitted wlt.funding_intents%ROWTYPE;
+    expected_purpose text := CASE NEW.beneficiary_role
+        WHEN 'customer' THEN 'CUSTOMER_BALANCE_FUNDING'
+        WHEN 'captain' THEN 'CAPTAIN_BALANCE_FUNDING'
+        ELSE NULL END;
+BEGIN
+    SELECT * INTO admitted
+    FROM wlt.funding_intents
+    WHERE intent_id = NEW.funding_id;
+
+    IF NOT FOUND OR (
+        admitted.actor_id = NEW.actor_id
+        AND admitted.purpose = expected_purpose
+        AND admitted.provider_id = NEW.provider_id
+        AND admitted.provider_reference = NEW.provider_reference
+        AND admitted.amount_yer = NEW.amount_yer
+        AND admitted.currency = NEW.currency
+        AND admitted.recorded_at <= NEW.posted_at
+        AND CASE admitted.evidence_kind
+            WHEN 'SYNTHETIC' THEN NEW.provider_fee_yer = 0
+            WHEN 'PROVIDER' THEN TRUE
+            ELSE FALSE END
+    ) IS NOT TRUE THEN
+        RAISE EXCEPTION 'Original funding must match its immutable intent and evidence kind' USING ERRCODE = '23514';
+    END IF;
+    IF admitted.relationship_revision IS NOT NULL THEN
+        IF NOT EXISTS (
+            SELECT 1 FROM wlt.current_captain_financial_relationship(NEW.actor_id) AS active
+            WHERE active.revision=admitted.relationship_revision AND active.activated_at<=admitted.recorded_at
+        ) THEN
+            RAISE EXCEPTION 'Captain funding requires the original active financial relationship' USING ERRCODE='23514';
+        END IF;
+    END IF;
+    RETURN NEW;
+END;
+$intent$;
+REVOKE ALL ON FUNCTION wlt.verify_funding_intent() FROM PUBLIC;
+CREATE TRIGGER wallet_funding_matches_intent
+BEFORE INSERT ON wlt.wallet_funding_journal
+FOR EACH ROW WHEN (NEW.reverses_funding_id IS NULL)
+EXECUTE FUNCTION wlt.verify_funding_intent();

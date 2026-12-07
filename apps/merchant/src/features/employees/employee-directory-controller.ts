@@ -5,7 +5,7 @@ import {
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type * as EmployeeTransport from "./employee-transport";
 
 type ProfileOutcome = "confirmed" | "denied" | "conflict" | "invalid" | "unknown";
@@ -28,8 +28,8 @@ type DirectoryView = Readonly<{
   locked: boolean;
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
-type Session = { controller: AbortController; request: Request | null; refresh: boolean };
-type Mount = { endState: EmployeeEndState | undefined; admitted: () => boolean };
+type Session = { scope: MerchantStoreVisit; controller: AbortController; request: Request | null; refresh: boolean };
+type Binding = { source: MerchantWorkspaceAccess; endState: EmployeeEndState | undefined };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
@@ -57,14 +57,19 @@ export function createEmployeeDirectoryController({
 }) {
   let view = initialView;
   let session: Session | null = null;
-  let lifetime: Mount | null = null;
+  let binding: Binding | null = null;
   const listeners = new Set<() => void>();
   function notify(next: DirectoryView) {
     view = next;
     for (const listener of listeners) listener();
   }
+  function scope() {
+    return binding ? merchantStoreVisit(binding.source.getSnapshot(), actorId, storeId) : null;
+  }
   function current(s: Session, r?: Request) {
-    return session === s && !!lifetime?.admitted() && !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
+    const admitted = scope();
+    return session === s && sameMerchantStoreVisit(s.scope, admitted) && s.scope.session === admitted?.session &&
+      !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
   }
   function publish(s: Session, changes: Partial<DirectoryView>) {
     if (!current(s)) return false;
@@ -94,7 +99,7 @@ export function createEmployeeDirectoryController({
     publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
     try {
       if (!current(s, r)) return;
-      const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState);
+      const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState, s.scope.session);
       if (current(s, r)) publish(s, { items: cursor ? [...view.items, ...page.items] : page.items, cursor: page.nextCursor, ready: true });
     } catch {
       if (current(s, r)) hideOnReadFailure(s);
@@ -124,63 +129,42 @@ export function createEmployeeDirectoryController({
       publish(s, { recovery: null, message: recoveryUnavailable });
     }
   }
-  // The mounted view can leave the foreground without losing its scope
-  // selector. Retire every request generation and all private projection
-  // state together. The shared registration recovery protocol still settles
-  // the original operation independently of the retired presentation.
-  function retire() {
+  // One admission source controls the private directory and all requests.
+  // A retired presentation may not publish; a confirmed durable registration
+  // still settles its original generation at the DSH SDK owner.
+  function retire(next: DirectoryView) {
     const previous = session;
     session = null;
-    previous?.controller.abort();
-    previous?.request?.controller.abort();
+    try { notify(next); }
+    finally {
+      previous?.controller.abort();
+      previous?.request?.controller.abort();
+    }
   }
-  function suspend() {
-    if (!lifetime || !session) return;
-    lifetime.endState = view.endState;
-    retire();
-    notify({ ...initialView, endState: lifetime.endState });
-  }
-  async function resume() {
-    if (!lifetime || session || !lifetime.admitted()) return;
-    const s: Session = { controller: new AbortController(), request: null, refresh: false };
-    session = s;
-    notify({ ...initialView, foreground: true, endState: lifetime.endState });
-    await Promise.all([load(s, view.endState), restore(s)]);
-  }
-  function mount(foreground = true, admitted = () => true) {
-    if (lifetime) throw new Error("Employee directory already mounted");
-    const currentMount: Mount = { endState: undefined, admitted };
-    lifetime = currentMount;
-    if (foreground) void resume();
-    else notify(initialView);
-    return () => {
-      if (lifetime !== currentMount) return;
-      lifetime = null;
-      retire();
-      notify(initialView);
-    };
-  }
-  // The verified parent owns interaction and Store admission; a hidden child
-  // has no independent platform subscription or permission to resume.
   function bindWorkspace(source: MerchantWorkspaceAccess) {
-    const admitted = () => {
-      const parent = source.getSnapshot();
-      return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-        !!parent.standing?.value.stores.some(store => store.id === storeId);
-    };
-    const unmount = mount(false, admitted);
-    let disposed = false;
+    if (binding) throw new Error("Employee directory already mounted");
+    const owned: Binding = { source, endState: undefined };
+    binding = owned;
     let unsubscribe: (() => void) | undefined;
-    const reconcile = () => {
-      if (disposed) return;
-      if (admitted()) void resume();
-      else suspend();
-    };
+    function reconcile() {
+      if (binding !== owned) return;
+      if (session && !current(session)) {
+        owned.endState = view.endState;
+        retire({ ...initialView, endState: owned.endState });
+      }
+      if (binding !== owned || session) return;
+      const admitted = scope();
+      if (!admitted) return;
+      const s: Session = { scope: admitted, controller: new AbortController(), request: null, refresh: false };
+      session = s;
+      notify({ ...initialView, foreground: true, endState: owned.endState });
+      if (current(s)) void Promise.all([load(s, owned.endState), restore(s)]);
+    }
     function stop() {
-      if (disposed) return;
-      disposed = true;
-      try { unsubscribe?.(); }
-      finally { unmount(); }
+      if (binding !== owned) return;
+      binding = null;
+      try { retire(initialView); }
+      finally { unsubscribe?.(); }
     }
     try {
       unsubscribe = source.subscribe(reconcile);
@@ -212,9 +196,9 @@ export function createEmployeeDirectoryController({
     const r = begin(s, "read");
     try {
       if (!current(s, r)) return;
-      const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal);
+      const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal, s.scope.session);
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal);
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, undefined, s.scope.session);
       if (current(s, r)) {
         if (!historyMatchesEmployee(history, detail.employee)) {
           hideOnReadFailure(s);
@@ -265,7 +249,7 @@ export function createEmployeeDirectoryController({
     let result: ProfileOutcome = "confirmed";
     try {
       if (!current(s, r)) return;
-      await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal);
+      await correctEmployeeProfile(actorId, storeId, id, change, r.controller.signal, s.scope.session);
     } catch (error) {
       result = "unknown";
       if (error instanceof DshPublicError || error instanceof IdentityClientError) {
@@ -297,7 +281,7 @@ export function createEmployeeDirectoryController({
     const r = begin(s, "read", true);
     try {
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion);
+      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion, s.scope.session);
       if (!current(s, r)) return;
       const change = expected.profileOutcome === "unknown" ? expected.profileDraft : null;
       const matchingVersion = change && history.items.find(event => event.version === change.expectedVersion + 1);
@@ -352,7 +336,7 @@ export function createEmployeeDirectoryController({
       publish(s, { draft, recovery: claimed.recovery, locked: true });
       if (!current(s, r)) return;
       let outcome: EmployeeRegistrationOutcome = "confirmed";
-      try { await saveEmployee(actorId, storeId, claimed.input, r.controller.signal); }
+      try { await saveEmployee(actorId, storeId, claimed.input, r.controller.signal, s.scope.session); }
       catch (error) {
         outcome = error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED"
           ? "denied" : employeeRegistrationErrorOutcome(error);
@@ -394,9 +378,9 @@ export function createEmployeeDirectoryController({
   }
 
   return {
-    getSnapshot: () => view, getServerSnapshot: () => initialView,
+    getSnapshot: () => session && !current(session) ? initialView : view, getServerSnapshot: () => initialView,
     subscribe(listener: () => void) { listeners.add(listener); return () => { listeners.delete(listener); }; },
-    bindWorkspace, mount, suspend, resume, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
+    bindWorkspace, refresh, selectFilter, loadMore, openDetail, closeDetail, edit, canSave, save,
     editProfile, canCorrectProfile, correctProfile, loadProfileHistory,
   };
 }

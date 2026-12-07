@@ -47,12 +47,9 @@ jobs:
         with:
           ref: ${{ env.CODEQL_SOURCE_SHA }}
           persist-credentials: false
-      - name: Verify exact candidate
+      - name: Verify exact candidate checkout
         shell: bash
-        run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = "$CODEQL_SOURCE_SHA"
-          test -z "$(git status --porcelain)"
+        run: git --no-replace-objects cat-file blob "$CODEQL_SOURCE_SHA:tools/dev/verify-ci-candidate.sh" | bash -s -- "$CODEQL_SOURCE_SHA"
       - name: Set up pinned Go
         if: ${{ matrix.language == 'go' }}
         uses: actions/setup-go@924ae3a1cded613372ab5595356fb5720e22ba16

@@ -5,6 +5,7 @@ package jsonwire
 import (
 	"io"
 	"net/http"
+	"net/url"
 	"strings"
 )
 
@@ -29,10 +30,38 @@ func MediaType(values []string) bool {
 		(value == "utf-8" || value == `"utf-8"`)
 }
 
+// validQuerySegments admits the raw query field framing, not endpoint-specific
+// selectors. net/url intentionally ignores empty segments; the DSH owner
+// rejects those representations instead of silently normalizing them.
+// Percent-encoded delimiters and explicitly empty values retain their meaning.
+func validQuerySegments(raw string) bool {
+	return raw == "" || (!strings.HasPrefix(raw, "&") && !strings.HasSuffix(raw, "&") && !strings.Contains(raw, "&&"))
+}
+
+// SingleSelector admits exactly one named, nonempty query value. An absent
+// optional selector is distinct from an explicitly empty value. The owner
+// of the operation validates the returned value against its own contract.
+// Use net/url's error-reporting decoder and do not normalize away empty,
+// repeated or unrecognized fields.
+func SingleSelector(raw, name string, optional bool) (string, bool) {
+	if raw == "" {
+		return "", optional
+	}
+	if !validQuerySegments(raw) || strings.Contains(raw, "&") {
+		return "", false
+	}
+	values, err := url.ParseQuery(raw)
+	if err != nil || len(values) != 1 || len(values[name]) != 1 || values[name][0] == "" {
+		return "", false
+	}
+	return values[name][0], true
+}
+
 // The native HTTP server decodes framing. Admit only the complete declared
 // representation, never authority or representation metadata in trailers.
 func admitsRepresentation(r *http.Request) bool {
 	return r.Context().Err() == nil && r.URL != nil && !r.URL.ForceQuery && r.URL.Fragment == "" &&
+		validQuerySegments(r.URL.RawQuery) &&
 		len(r.Header.Values("Content-Encoding")) == 0 && len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
 }
 
@@ -45,28 +74,35 @@ func admitsCommand(r *http.Request, limit int64) bool {
 
 // ReadCommand admits one bounded, unencoded JSON command representation.
 // The caller owns strict decoding and validation of the command body.
-// Recheck the metadata after EOF, when net/http publishes trailers.
+// EOF must preserve the original admitted framing, including its length.
 func ReadCommand(w http.ResponseWriter, r *http.Request, limit int64) ([]byte, bool) {
 	if !admitsCommand(r, limit) {
 		return nil, false
 	}
-	length := r.ContentLength
+	length, transfers := r.ContentLength, len(r.TransferEncoding)
+	media := r.Header.Get("Content-Type")
 	ceiling := limit
 	if length >= 0 {
 		ceiling = length
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
-	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) || !admitsCommand(r, limit) {
+	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) ||
+		!admitsCommand(r, limit) || r.ContentLength != length ||
+		len(r.TransferEncoding) != transfers || r.Header.Get("Content-Type") != media {
 		return nil, false
 	}
 	return body, true
 }
 
-// ReadEmpty admits a complete bodyless request. Query fields belong to the
-// endpoint contract, not the representation profile.
+func admitsEmptyRepresentation(r *http.Request) bool {
+	return admitsRepresentation(r) && r.ContentLength == 0 &&
+		len(r.TransferEncoding) == 0 && len(r.Header.Values("Content-Type")) == 0
+}
+
+// ReadEmpty admits a complete bodyless request before and after EOF. Query
+// fields belong to the endpoint contract, not the representation profile.
 func ReadEmpty(r *http.Request) bool {
-	if !admitsRepresentation(r) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
+	if !admitsEmptyRepresentation(r) {
 		return false
 	}
 	if r.Body != nil {
@@ -75,5 +111,5 @@ func ReadEmpty(r *http.Request) bool {
 			return false
 		}
 	}
-	return admitsRepresentation(r)
+	return admitsEmptyRepresentation(r)
 }

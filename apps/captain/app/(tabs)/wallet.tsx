@@ -1,1 +1,13 @@
-export { default } from "../../src/features/wallet/wallet-screen";
+import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import CaptainWalletScreen from "../../src/features/wallet/wallet-screen";
+
+const pageTitle = "بثواني — محفظة الكابتن";
+
+export default function CaptainWalletRoute() {
+  return (
+    <>
+      <WebDocumentTitle title={pageTitle} />
+      <CaptainWalletScreen />
+    </>
+  );
+}

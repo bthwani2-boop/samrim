@@ -1,15 +1,15 @@
 "use client";
 
+
 import {
-  type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange,
-  type CityFulfillmentRelation, isCityFulfillmentPolicyChange,
+  type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, isCityFulfillmentPolicyChange,
+  type StoreRelation,
 } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
-import {
-  clearPendingFulfillment, readFulfillmentPolicy, readPendingFulfillment,
-  reconcileFulfillmentPolicy, savePendingFulfillment,
-} from "./fulfillment-policy-command";
+import { useLayoutEffect, useRef, useState } from "react";
+import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
+import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command";
 
 const options: ReadonlyArray<{ value: CityFulfillmentMode; label: string }> = [
   { value: "BTHWANI_CAPTAIN", label: "التوصيل بواسطة كابتن بثواني" },
@@ -22,9 +22,10 @@ function modeLabel(mode: CityFulfillmentMode) {
 }
 
 /** The parent keys each visit by the verified Operator, city and relation. */
-export default function FulfillmentPolicyEditor({ actorId, city, relation, disabled }: Readonly<{
-  actorId: string; city: string; relation: CityFulfillmentRelation; disabled: boolean;
+export default function FulfillmentPolicyEditor({ session, city, relation, disabled }: Readonly<{
+  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean;
 }>) {
+  const actorId = session.actorId;
   const [policy, setPolicy] = useState<CityFulfillmentPolicy | null>(null);
   const [modes, setModes] = useState<CityFulfillmentMode[]>([]);
   const [reason, setReason] = useState("");
@@ -36,7 +37,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
   const active = useRef<AbortController | null>(null);
   const scope = JSON.stringify([actorId, city, relation]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
     setRecoveryReady(false);
     setPolicy(null);
     setPending(null);
@@ -46,7 +47,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     setMessage("");
     setFailure("");
     try {
-      setPending(readPendingFulfillment(window.sessionStorage, city, relation, actorId));
+      setPending(fulfillmentPolicyRecovery(city, relation, actorId).read(window.sessionStorage));
       setRecoveryReady(true);
     } catch {
       setFailure("تعذر قراءة سجل العملية السابقة. لن يُرسل أمر جديد.");
@@ -86,7 +87,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     const controller = start();
     if (!controller) return;
     try {
-      const current = await readFulfillmentPolicy(city, relation, actorId, controller.signal);
+      const current = await readFulfillmentPolicy(city, relation, session, controller.signal);
       if (!isCurrent(controller)) return;
       display(current);
       setMessage("تم التحقق من السياسة الحالية لدى DSH.");
@@ -110,7 +111,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     if (!command || !isCityFulfillmentPolicyChange(command)) return;
     let attempt: CityFulfillmentPolicyChange;
     try {
-      attempt = savePendingFulfillment(window.sessionStorage, city, relation, actorId, command);
+      attempt = fulfillmentPolicyRecovery(city, relation, actorId).retain(window.sessionStorage, command);
     } catch {
       setFailure("تعذر حفظ هوية العملية. لم يُرسل أمر جديد.");
       return;
@@ -119,17 +120,19 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
     if (!controller) return;
     setPending(attempt);
     try {
-      const result = await reconcileFulfillmentPolicy(city, relation, actorId, attempt, controller.signal);
+      const lifetime = dshCommandLifetime("store-policy", session, controller.signal);
+      const result = await reconcileFulfillmentPolicy(city, relation, session, attempt, lifetime);
       if (!isCurrent(controller)) return;
+      lifetime.requireCurrent();
       if (result.status === "confirmed") {
-        clearPendingFulfillment(window.sessionStorage, city, relation, actorId, attempt);
+        fulfillmentPolicyRecovery(city, relation, actorId).clear(window.sessionStorage, attempt);
         setPending(null);
         display(result.policy);
         setMessage(result.superseded
           ? "تم تأكيد العملية؛ يعرض النموذج إصدارًا أحدث من DSH."
           : "تم حفظ السياسة والتحقق من الإصدار الحالي لدى DSH.");
       } else if (!recovering && result.status !== "unknown") {
-        clearPendingFulfillment(window.sessionStorage, city, relation, actorId, attempt);
+        fulfillmentPolicyRecovery(city, relation, actorId).clear(window.sessionStorage, attempt);
         setPending(null);
         setFailure(result.status === "denied" ? "لم تُثبت صلاحية التعديل." :
           "رفض DSH العملية أو تغير الإصدار. اقرأ السياسة الحالية مجددًا.");
@@ -151,7 +154,7 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
       </Button>}
       {policy && !pending && <>
         <Typography.Paragraph>الإصدار الحالي: {policy.version}</Typography.Paragraph>
-        {policy.version === 0 ? <Alert type="info" message="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
+        {policy.version === 0 ? <Alert type="info" title="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
           <>
             <Typography.Paragraph>آخر تعديل: {policy.changedByActor} — {policy.updatedAt}</Typography.Paragraph>
             <Typography.Paragraph>السبب: {policy.reason}</Typography.Paragraph>
@@ -159,20 +162,20 @@ export default function FulfillmentPolicyEditor({ actorId, city, relation, disab
         <Typography.Text strong>طرق التنفيذ المسموح بها في المدينة</Typography.Text>
         <Checkbox.Group options={[...options]} value={modes} disabled={!canEdit}
           onChange={value => setModes(value)} />
-        {modes.length === 0 && <Alert type="warning" message="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
+        {modes.length === 0 && <Alert type="warning" title="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
         <Input.TextArea aria-label="سبب تعديل طرق التنفيذ" value={reason} rows={2}
           disabled={!canEdit} onChange={event => setReason(event.target.value)} />
         <Button type="primary" disabled={!canSave} onClick={() => void save()}>اعتماد طرق التنفيذ لدى DSH</Button>
       </>}
       {pending && <>
-        <Alert type="warning" message="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
+        <Alert type="warning" title="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
         <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion}</Typography.Paragraph>
         <Typography.Paragraph>الطرق: {pending.allowedModes.length ? pending.allowedModes.map(modeLabel).join("، ") : "لا توجد طرق مسموحة"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.reason}</Typography.Paragraph>
         <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
       </>}
-      {message && <Alert type="success" role="status" message={message} />}
-      {failure && <Alert type="error" role="alert" message={failure} />}
+      {message && <Alert type="success" role="status" title={message} />}
+      {failure && <Alert type="error" role="alert" title={failure} />}
     </Space>
   </Card>;
 }

@@ -1,157 +1,204 @@
-import { type IdentityOperatorPermission, identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { readLockedOperatorBrowserSession, subscribeOperatorSessionChanged, withOperatorBrowserSession } from "./operator-browser-session";
+import { type BrowserOperatorWorkspaceAccess, createIdentityExpiryClock, identitySessionExpiryMilliseconds, isIdentitySessionContextLost } from "@bthwani/identity";
+import { operatorIdentity, readOperatorBrowserAccess, subscribeOperatorSessionChanged } from "./operator-browser-session.ts";
 
-export type OperatorWorkspacePresentation = "verified" | "checking" | "unavailable" | "invalidated";
 type VerifiedWorkspace = Readonly<{
-  actorId: string;
-  sessionExpiresAt: string;
-  grants: readonly IdentityOperatorPermission[];
-  originalOperator: boolean;
+  status: "verified";
+  access: BrowserOperatorWorkspaceAccess;
+  current: () => boolean;
+  readProjection: <T>(signal: AbortSignal, load: () => Promise<T>) => Promise<T>;
 }>;
 
-/**
- * Presentation lifetime of a server-admitted workspace, not an authentication
- * authority. Visibility and focus describe one browser activation, not separate
- * session verdicts. Owner changes and actual suspension invalidate pending
- * receipts independently. Only the owner can admit or renew a session.
- */
-export function observeOperatorWorkspace(
-  expected: VerifiedWorkspace,
-  present: (state: OperatorWorkspacePresentation) => void,
-  signingOut: () => boolean,
-  onInvalidated: () => void,
-): () => void {
-  let disposed = false;
-  let terminal = false;
-  let suspended = false;
-  let pending = false;
+export type OperatorWorkspaceState =
+  | { status: "checking" | "unavailable"; access: BrowserOperatorWorkspaceAccess | null }
+  | { status: "guest" | "invalidated"; access: null }
+  | VerifiedWorkspace;
+
+export function sameOperatorWorkspaceAccess(a: BrowserOperatorWorkspaceAccess, b: BrowserOperatorWorkspaceAccess): boolean {
+  return a.session.actorId === b.session.actorId && a.session.familyId === b.session.familyId &&
+    a.originalOperator === b.originalOperator && a.grants.length === b.grants.length &&
+    a.grants.every(grant => b.grants.includes(grant));
+}
+
+/** One document-local presentation lifecycle, not an authorization engine.
+ * Never replace an admitted family or grant set. Definitive loss is terminal;
+ * an unavailable owner conceals the previous projection until fresh proof. */
+export function observeOperatorWorkspace(present: (state: OperatorWorkspaceState) => void): () => void {
+  const now = createIdentityExpiryClock();
+  let phase: "active" | "suspended" | "terminal" | "disposed" = "active";
   let generation = 0;
-  let activationGeneration: number | null = null;
-  let deadline: number | null = null;
-  let expiry: ReturnType<typeof setTimeout> | undefined;
-  const running = () => !disposed && !terminal && !signingOut();
-  const publish = (state: OperatorWorkspacePresentation) => {
-    if (running()) present(state);
-  };
+  let activation = false;
+  let verified: BrowserOperatorWorkspaceAccess | null = null;
+  let proof: VerifiedWorkspace | null = null;
+  let deadline = 0;
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let pending: AbortController | null = null;
+  const running = () => phase === "active";
+  const foreground = () => document.visibilityState === "visible" || document.hasFocus();
 
-  function enforceExpiry(): boolean {
-    if (deadline === null) return false;
-    if (deadline > Date.now()) return true;
-    deadline = null;
-    publish("checking");
-    return false;
+  function withdraw(status: "checking" | "unavailable") {
+    proof = null;
+    if (phase === "active" || phase === "suspended") present({ status, access: verified });
   }
-
-  function scheduleExpiry() {
-    if (!running() || suspended || deadline === null) return;
-    expiry = setTimeout(() => {
-      if (running() && !suspended && enforceExpiry()) scheduleExpiry();
-    }, Math.min(Math.max(0, deadline - Date.now()), 2147483647));
+  function retire() {
+    if (!running()) return;
+    phase = "terminal";
+    proof = null;
+    generation++;
+    deadline = 0;
+    verified = null;
+    clearTimeout(timer);
+    clearInterval(interval);
+    pending?.abort();
+    present({ status: "invalidated", access: null });
   }
-
-  function arm(value: string): boolean {
-    clearTimeout(expiry);
-    deadline = identitySessionExpiryMilliseconds(value) ?? 0;
-    if (!enforceExpiry()) return false;
-    scheduleExpiry();
+  function expire(): boolean {
+    if (!deadline || deadline > now()) return false;
+    deadline = 0;
+    withdraw("checking");
     return true;
   }
-
+  function schedule() {
+    clearTimeout(timer);
+    if (!running() || !deadline) return;
+    timer = setTimeout(() => {
+      if (!running()) return;
+      // Conceal immediately at the deadline. A foreground document may renew
+      // through the same bounded observer; a background document waits for
+      // activation. Never create a second read while one is in flight.
+      if (expire() && foreground()) void check();
+      schedule();
+    }, Math.min(Math.max(0, deadline - now()), 2147483647));
+  }
   async function check() {
-    if (!running() || suspended || pending) return;
-    enforceExpiry();
+    if (!running() || pending) return;
+    expire();
     const started = generation;
-    const current = () => running() && !suspended && generation === started;
-    pending = true;
+    const controller = new AbortController();
+    pending = controller;
+    const current = () => running() && started === generation && !controller.signal.aborted;
     try {
-      const decision = await withOperatorBrowserSession(async () => {
-        if (!current()) throw new Error("Obsolete workspace verification");
-        return readLockedOperatorBrowserSession();
-      });
+      const next = await readOperatorBrowserAccess(AbortSignal.any([controller.signal, AbortSignal.timeout(15000)]), verified?.session);
       if (!current()) return;
-      if (!decision || decision.actorId !== expected.actorId ||
-          decision.originalOperator !== expected.originalOperator ||
-          decision.grants.length !== expected.grants.length ||
-          !expected.grants.every(grant => decision.grants.includes(grant))) {
-        publish("invalidated");
-        terminal = true;
-        clearTimeout(expiry);
-        onInvalidated();
+      if (verified && (!next || !sameOperatorWorkspaceAccess(verified, next))) {
+        retire(); return;
+      }
+      if (!next) {
+        proof = null;
+        deadline = 0;
+        clearTimeout(timer);
+        present({ status: "guest", access: null });
         return;
       }
-      if (!arm(decision.sessionExpiresAt)) throw new Error("Expired workspace verification");
-      publish("verified");
-    } catch {
+      const expiry = identitySessionExpiryMilliseconds(next.session.sessionExpiresAt);
+      if (expiry === null || expiry <= now()) throw new Error("Expired Operator access");
+      if (!verified || verified.session.sessionExpiresAt !== next.session.sessionExpiresAt) {
+        verified = next;
+        proof = null;
+      }
+      // A periodic observation with the same admitted generation cannot
+      // extend a bound already shortened by a final route observation.
+      deadline = proof ? Math.min(deadline, expiry) : expiry;
+      schedule();
+      if (!proof) {
+        const access = verified;
+        // The route receives this exact document verification generation and
+        // its original monotonic clock. Renewal can issue a new proof, never
+        // extend an already dispatched projection or revive a retired visit.
+        const current = () => running() && proof === receipt && deadline > now();
+        function checkProjection(signal: AbortSignal) {
+          signal.throwIfAborted();
+          if (!current()) throw new Error("Workspace changed");
+        }
+        const receipt: VerifiedWorkspace = Object.freeze({
+          status: "verified", access, current,
+          async readProjection<T>(signal: AbortSignal, load: () => Promise<T>): Promise<T> {
+            checkProjection(signal);
+            const value = await load();
+            checkProjection(signal);
+            let observed: BrowserOperatorWorkspaceAccess;
+            try {
+              observed = await operatorIdentity.readOperatorAccess(signal, access.session);
+            } catch (error) {
+              // A retired request must not invalidate its successor. An
+              // authoritative denial of the current family, however, applies
+              // to the whole document, not just the initiating route.
+              if (current() && !signal.aborted) {
+                if (isIdentitySessionContextLost(error)) retire();
+                else withdraw("unavailable");
+              }
+              throw error;
+            }
+            checkProjection(signal);
+            if (!sameOperatorWorkspaceAccess(access, observed)) {
+              retire();
+              throw new Error("Workspace changed");
+            }
+            const observedExpiry = identitySessionExpiryMilliseconds(observed.session.sessionExpiresAt);
+            if (observedExpiry === null || observedExpiry <= now()) {
+              withdraw("checking");
+              throw new Error("Workspace changed");
+            }
+            // Every route shares this document verification generation.
+            // Tighten its original deadline; schedule concealment with the
+            // existing timer. A later observation cannot renew this proof.
+            deadline = Math.min(deadline, observedExpiry);
+            schedule();
+            checkProjection(signal);
+            return value;
+          },
+        });
+        proof = receipt;
+      }
+      present(proof);
+    } catch (error) {
       if (current()) {
-        activationGeneration = null;
-        publish("unavailable");
+        if (isIdentitySessionContextLost(error)) retire();
+        else { activation = false; withdraw("unavailable"); }
       }
     } finally {
-      pending = false;
-      if (running() && !suspended && generation !== started) void check();
+      if (pending === controller) pending = null;
+      if (running() && generation !== started) void check();
     }
   }
-
-  // A focus and visibility event can describe the same return, in either order.
-  // A subsequent departure ends that activation. Keep the generation marker
-  // through receipt settlement, so delayed duplicate events cannot withdraw a
-  // freshly verified projection. A failed receipt permits an explicit retry.
+  function invalidate() {
+    if (!running()) return;
+    generation++;
+    pending?.abort();
+    withdraw("checking");
+    void check();
+  }
   function activate() {
-    if (!running() || suspended || activationGeneration === generation) return;
-    activationGeneration = ++generation;
-    publish("checking");
-    void check();
+    if (!running() || activation) return;
+    activation = true;
+    invalidate();
   }
-
-  function depart() {
-    if (!running()) return;
-    activationGeneration = null;
-    enforceExpiry();
-  }
-
-  function ownerChanged() {
-    if (!running()) return;
-    activationGeneration = null;
-    generation++;
-    publish("checking");
-    void check();
-  }
-
-  function visibility() {
-    if (document.visibilityState === "visible") activate();
-    else depart();
-  }
-
+  function depart() { activation = false; expire(); }
+  function visibility() { if (document.visibilityState === "visible") activate(); else depart(); }
   function suspend() {
-    if (!running() || suspended) return;
-    suspended = true;
-    activationGeneration = null;
+    if (!running()) return;
+    phase = "suspended";
+    activation = false;
     generation++;
-    clearTimeout(expiry);
-    publish("checking");
+    pending?.abort();
+    clearTimeout(timer);
+    withdraw("checking");
   }
-
   function resume() {
-    if (!running() || !suspended) return;
-    suspended = false;
-    activate();
+    if (phase === "suspended") {
+      phase = "active";
+      activate();
+    }
   }
-
   function pageShown(event: PageTransitionEvent) {
-    // The initial pageshow follows a new document's load. The entry check
-    // already covers it. Only an actual suspended/cached document returns.
-    if (suspended) resume();
+    if (phase === "suspended") resume();
     else if (event.persisted) activate();
   }
-
-  const timer = setInterval(() => {
-    if (!running() || suspended) return;
-    enforceExpiry();
-    // Genuine background tabs do not renew periodically. Occlusion alone
-    // cannot suppress checks for a focused workspace.
-    if (document.visibilityState === "visible" || document.hasFocus()) void check();
-  }, 30_000);
-  const unsubscribe = subscribeOperatorSessionChanged(ownerChanged);
+  const interval = setInterval(() => {
+    if (!running()) return;
+    expire();
+    if (foreground()) void check();
+  }, 30000);
+  const unsubscribe = subscribeOperatorSessionChanged(() => { activation = false; invalidate(); });
   window.addEventListener("focus", activate);
   window.addEventListener("blur", depart);
   window.addEventListener("pageshow", pageShown);
@@ -159,13 +206,14 @@ export function observeOperatorWorkspace(
   document.addEventListener("visibilitychange", visibility);
   document.addEventListener("freeze", suspend);
   document.addEventListener("resume", resume);
-  arm(expected.sessionExpiresAt);
+  withdraw("checking");
   void check();
-
   return () => {
-    disposed = true;
-    clearTimeout(expiry);
-    clearInterval(timer);
+    phase = "disposed";
+    proof = null;
+    pending?.abort();
+    clearTimeout(timer);
+    clearInterval(interval);
     unsubscribe();
     window.removeEventListener("focus", activate);
     window.removeEventListener("blur", depart);

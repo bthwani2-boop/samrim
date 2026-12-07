@@ -1,5 +1,5 @@
 // Package ownerschema defines and safely selects the DSH PostgreSQL namespace.
-// Database, role and operation admission remain with their existing owners.
+// It owns DSH database/role admission; domain operation admission remains local.
 // SQL callers must still bind values and quote any explicit identifiers.
 package ownerschema
 

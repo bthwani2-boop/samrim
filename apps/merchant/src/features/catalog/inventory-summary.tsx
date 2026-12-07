@@ -2,15 +2,15 @@ import type { MerchantCatalogStatus, MerchantInventorySummary } from "@bthwani/d
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { readMerchantInventorySummary } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 
 type SummaryState = { scope: string; summary?: MerchantInventorySummary; error?: boolean };
 
 const formatPercent = new Intl.NumberFormat("ar-YE", { style: "percent", maximumFractionDigits: 1 });
 
 export default function InventorySummary({ visit, actorId, storeId, onShowStatus }: Readonly<{
-  visit: CatalogVisit;
+  visit: MerchantStoreViewLifetime;
   actorId: string;
   storeId: string;
   onShowStatus?: (status: MerchantCatalogStatus | undefined) => void;
@@ -23,7 +23,7 @@ export default function InventorySummary({ visit, actorId, storeId, onShowStatus
     const controller = visit.request();
     if (controller.signal.aborted) return;
     setState({ scope });
-    void readMerchantInventorySummary(storeId, actorId, controller.signal)
+    void readMerchantInventorySummary(storeId, actorId, controller.signal, visit.session)
       .then(summary => {
         if (visit.current() && !controller.signal.aborted) setState({ scope, summary });
       })

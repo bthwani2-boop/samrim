@@ -1,9 +1,11 @@
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainPhoneType, CaptainVehicleType } from "@bthwani/dsh";
+import { resolveDshBrowserOrigin } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import { Link } from "expo-router";
-import { useEffect, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { Link, useFocusEffect } from "expo-router";
+import { useCallback, useState, useSyncExternalStore } from "react";
+import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { createCaptainInterestForm } from "./captain-interest-form";
 
@@ -23,17 +25,20 @@ const yesNo: readonly Choice<boolean>[] = [
   { value: true, label: "نعم" },
   { value: false, label: "لا" },
 ];
-const dshOrigin = process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
 
 /** Public contact intake only; DSH owns validation, storage and the receipt. */
 export default function CaptainInterestScreen() {
   const { theme } = useMobileAppearance();
-  const [form] = useState(() => createCaptainInterestForm(dshOrigin));
-  const { draft, kind, message, needsPlate, canSubmit } =
-    useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
-  useEffect(() => form.cancel, [form]);
+  const publicDshOrigin = Platform.OS === "web"
+    ? resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN)
+    : process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_DSH_ORIGIN ?? "";
+  const [form] = useState(() => createCaptainInterestForm(publicDshOrigin));
+  const reading = useSyncExternalStore(form.subscribe, form.getSnapshot, form.getServerSnapshot);
+  const { draft, kind, message, needsPlate, canSubmit, interaction } = reading;
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, form), [form]));
   const { name, phone, city, district, vehicle, plate, phoneType, experienced, details } = draft;
   const busy = kind === "pending";
+  const editable = kind === "editing" && interaction !== null;
   const receipt = kind === "received" || kind === "unknown" ? kind : null;
   const labelStyle = { color: theme.color, fontWeight: "600" as const };
   const fieldStyle = {
@@ -47,8 +52,8 @@ export default function CaptainInterestScreen() {
     label: string, items: readonly Choice<T>[], current: T | null,
     choose: (value: T) => void, inline = false,
   ) {
-    const radio = createRadioGroup({ values: items.map(item => item.value), selected: current, disabled: busy,
-      web: Platform.OS === "web", canSelect: form.canEdit, onSelect: choose });
+    const radio = createRadioGroup({ values: items.map(item => item.value), selected: current, disabled: !editable,
+      web: Platform.OS === "web", canSelect: () => form.canEdit(interaction), onSelect: choose });
     return (
       <View style={{ gap: 5 }}>
         <Text style={labelStyle}>{label} *</Text>
@@ -84,7 +89,7 @@ export default function CaptainInterestScreen() {
         <Text style={labelStyle}>{label}{kind === "details" ? " (اختياري)" : " *"}</Text>
         <TextInput accessibilityLabel={label} style={fieldStyle} value={value}
           onChangeText={change}
-          editable={!busy}
+          editable={editable}
           {...(kind === "phone" ? { keyboardType: "phone-pad" as const, autoComplete: "tel" as const, placeholder: "77XXXXXXX" } : {})}
           {...(kind === "details" ? { multiline: true } : {})} />
       </View>
@@ -120,15 +125,15 @@ export default function CaptainInterestScreen() {
             <Text style={{ color: theme.colorSecondary }}>
               سجّل بياناتك مرة واحدة. التسجيل لا يعني القبول، وسنتواصل هاتفيًا مع المناسبين فقط.
             </Text>
-            {field("الاسم الكامل", name, value => form.setField("name", value))}
-            {field("رقم الهاتف", phone, value => form.setField("phone", value), "phone")}
-            {field("المدينة", city, value => form.setField("city", value))}
-            {field("الحي أو منطقة السكن", district, value => form.setField("district", value))}
-            {choices("نوع الدراجة", vehicles, vehicle, value => form.setField("vehicle", value))}
-            {needsPlate ? choices("هل الدراجة مرقمة؟", yesNo, plate, value => form.setField("plate", value), true) : null}
-            {choices("نوع الهاتف المستخدم", phones, phoneType, value => form.setField("phoneType", value))}
-            {choices("هل لديك خبرة سابقة بالتوصيل؟", yesNo, experienced, value => form.setField("experienced", value), true)}
-            {experienced ? field("تفاصيل الخبرة", details, value => form.setField("details", value), "details") : null}
+            {field("الاسم الكامل", name, value => form.setField(interaction, "name", value))}
+            {field("رقم الهاتف", phone, value => form.setField(interaction, "phone", value), "phone")}
+            {field("المدينة", city, value => form.setField(interaction, "city", value))}
+            {field("الحي أو منطقة السكن", district, value => form.setField(interaction, "district", value))}
+            {choices("نوع الدراجة", vehicles, vehicle, value => form.setField(interaction, "vehicle", value))}
+            {needsPlate ? choices("هل الدراجة مرقمة؟", yesNo, plate, value => form.setField(interaction, "plate", value), true) : null}
+            {choices("نوع الهاتف المستخدم", phones, phoneType, value => form.setField(interaction, "phoneType", value))}
+            {choices("هل لديك خبرة سابقة بالتوصيل؟", yesNo, experienced, value => form.setField(interaction, "experienced", value), true)}
+            {experienced ? field("تفاصيل الخبرة", details, value => form.setField(interaction, "details", value), "details") : null}
             <Text style={{ color: theme.colorSecondary, fontSize: 12 }}>
               يعتمد التعاون على أجر المشوار وفق سياسة بثواني. تستخدم بياناتك لغرض التواصل
               بشأن فرص الانضمام، ويُسمح بالاطلاع عليها للمسؤولين المخولين فقط.
@@ -138,12 +143,12 @@ export default function CaptainInterestScreen() {
                 ? "تم تجاوز عدد المحاولات المسموح. حاول لاحقًا."
                 : "تعذّر إرسال البيانات. تحقق من الحقول."}
             </Text> : null}
-            {!dshOrigin ? (
+            {!publicDshOrigin ? (
               <Text style={{ color: theme.warningText }}>استمارة التسجيل غير متاحة في هذه البيئة حاليًا.</Text>
             ) : null}
             <Pressable accessibilityRole="button"
               accessibilityState={{ disabled: !canSubmit, busy }}
-              disabled={!canSubmit} onPress={() => { void form.submit(); }}
+              disabled={!canSubmit} onPress={() => { void form.submit(reading); }}
               style={{ backgroundColor: theme.actionBackground, padding: 15,
                 borderRadius: 12, opacity: canSubmit ? 1 : 0.5, minHeight: 48 }}>
               <Text style={{ color: theme.onAction, fontWeight: "700", textAlign: "center" }}>

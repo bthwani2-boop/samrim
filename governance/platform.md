@@ -2,7 +2,6 @@
 
 ARTIFACT_CLASS: DOMAIN_GOVERNANCE_DRAFT
 SEMANTIC_OWNER: governance/platform.md
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 This owner defines actor and surface terminology, distinct resource identities and protected external application identities. Business capabilities belong to [Product](product.md) and their domain owners; [architecture](architecture.md) owns data/writer boundaries, [repository structure](../REPOSITORY-STRUCTURE.md) owns source placement, and [experience](experience.md) owns rendering and interaction.
@@ -34,7 +33,7 @@ A role or scope rename is accepted only with all actual SQL constraints and appl
 | --- | --- |
 | Customer | Expo Android/iOS/Web; compact marketplace Store view and one full public Store Web presentation under a governed link |
 | Merchant | One Expo app for Store setup and self-management, across eligible Stores and both relations |
-| Captain | Expo availability, offers, assignment, delivery and own financial readback |
+| Captain | Expo availability, offers, assignment, delivery and authorized financial operations under [WLT owner access](architecture.md#cross-owner-consistency-and-boundaries) |
 | Operator | Next.js/Ant Design Control Panel for bounded policy, operations, finance, security and design authoring |
 | Marketing/site and technical providers | Presentation or technical adapters, never an additional actor authority or business database |
 

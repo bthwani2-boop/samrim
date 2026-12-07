@@ -15,6 +15,7 @@ const inputs = [
   "packages/design-system/package.json",
   "packages/tamagui-config/package.json",
   "apps/control-panel/package.json",
+  "apps/control-panel/next.config.mjs",
   ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
@@ -118,12 +119,82 @@ test("Metro preserves native defaults and watches only application dependencies"
     valid.replace('    resolve(__dirname, "../../services/wlt/clients"),', ""),
   ]) mutate(app + "metro.config.cjs", () => invalid, /must preserve native Expo Metro defaults and scoped watch roots/);
 });
+test("Operator Next config cannot install a second resolver or forwarding authority", () => {
+  const name = "apps/control-panel/next.config.mjs";
+  const valid = readFileSync(join(root, name), "utf8");
+  const req = createRequire(join(root, "apps/control-panel/package.json"));
+  const { configSchema } = req("next/dist/server/config-schema");
+  assert.equal(configSchema.safeParse({ turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } } }).success, true);
+  for (const entry of [
+    'turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } },',
+    'webpack(config) { return config; },',
+    'async rewrites() { return []; },',
+    '...{},',
+    '["turbopack"]: {},',
+    'poweredByHeader: false,',
+  ]) mutate(name, () => valid.replace("poweredByHeader: false,", entry + "\n  poweredByHeader: false,"), /Operator must preserve native Next configuration/);
+  for (const invalid of [
+    valid + "\nnextConfig.turbopack = {};",
+    valid.replace("return [", "const alternate = []; return ["),
+    valid.replace("export default nextConfig;", "export default {};"),
+  ]) mutate(name, () => invalid, /Operator must preserve native Next configuration/);
+});
+
+test("native renderer selection cannot shadow the admitted configuration file", () => {
+  const nextRequire = createRequire(join(root, "apps/control-panel/package.json"));
+  const { CONFIG_FILES } = nextRequire("next/dist/shared/lib/constants");
+  const base = mkdtempSync(join(tmpdir(), "bthwani-renderer-selection-"));
+  try {
+    // Native Next config loading installs process-level hooks. Use a child
+    // with disposable source and no inherited owner or credential variables.
+    const source = `
+      import assert from "node:assert/strict";
+      import { createRequire } from "node:module";
+      import { mkdirSync, writeFileSync } from "node:fs";
+      import { join } from "node:path";
+      const base = process.argv[1];
+      const metroRequire = createRequire(createRequire(join(process.cwd(), "apps/customer/package.json")).resolve("expo/metro-config"));
+      const { resolveConfig } = metroRequire("metro-config");
+      const nextRequire = createRequire(join(process.cwd(), "apps/control-panel/package.json"));
+      const { PHASE_DEVELOPMENT_SERVER } = nextRequire("next/dist/shared/lib/constants");
+      const loadNext = nextRequire("next/dist/server/config").default;
+      writeFileSync(join(base, "metro.config.cjs"), 'module.exports={marker:"canonical"}');
+      assert.equal((await resolveConfig(undefined, base)).filepath, join(base, "metro.config.cjs"));
+      writeFileSync(join(base, "metro.config.js"), 'module.exports={marker:"alternate"}');
+      assert.equal((await resolveConfig(undefined, base)).config.marker, "alternate");
+      writeFileSync(join(base, "next.config.mjs"), "export default {poweredByHeader:false}");
+      assert.equal((await loadNext(PHASE_DEVELOPMENT_SERVER, base, { silent: true })).configFileName, "next.config.mjs");
+      const alternate = join(base, "alternate");
+      mkdirSync(alternate);
+      writeFileSync(join(alternate, "next.config.mjs"), "export default {poweredByHeader:false}");
+      writeFileSync(join(alternate, "next.config.js"), "module.exports={poweredByHeader:true}");
+      assert.equal((await loadNext(PHASE_DEVELOPMENT_SERVER, alternate, { silent: true })).configFileName, "next.config.js");
+    `;
+    const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|COMSPEC|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|LANG|LC_ALL)$/i.test(key)));
+    const proof = spawnSync(process.execPath, ["--input-type=module", "-e", source, base], { cwd: root, env: { ...env, NEXT_TELEMETRY_DISABLED: "1" }, encoding: "utf8", timeout: 30000 });
+    assert.ifError(proof.error);
+    assert.equal(proof.status, 0, proof.stderr);
+  } finally { rmSync(base, { recursive: true, force: true }); }
+  const extensions = ["js", "cjs", "mjs", "json", "ts", "cts", "mts"];
+  for (const path of ["metro.config", ".config/metro"].flatMap(prefix => extensions.map(ext => prefix + "." + ext)).filter(path => path !== "metro.config.cjs")) {
+    rejects(base => {
+      const target = join(base, app, path);
+      mkdirSync(dirname(target), { recursive: true });
+      writeFileSync(target, "{}\n");
+    }, /alternate native Metro configuration/);
+  }
+  json(app + "package.json", pkg => { pkg.metro = {}; }, /alternate native Metro configuration/);
+  for (const path of CONFIG_FILES.filter(path => path !== "next.config.mjs")) {
+    rejects(base => writeFileSync(join(base, "apps/control-panel", path), "export default {};"), /alternate native Next configuration/);
+  }
+});
+
 test("actual Metro configs keep shared source watch coverage without crawling the dependency store", () => {
   for (const name of ["customer", "merchant", "captain"]) {
     const base = join(root, "apps", name);
     const config = createRequire(join(base, "package.json"))("./metro.config.cjs");
     const expected = [join(root, "packages"), join(root, "services/dsh/clients"), join(root, "services/identity/clients")];
-    if (name !== "captain") expected.push(join(root, "services/wlt/clients"));
+    expected.push(join(root, "services/wlt/clients"));
     assert.deepEqual(config.watchFolders, expected);
     assert.equal(config.projectRoot, base);
   }
@@ -226,9 +297,9 @@ function resolvedFixture(name) {
     android: { package: manifest.androidPackage }, ios: { bundleIdentifier: manifest.iosBundleIdentifier },
     extra: { eas: { projectId: manifest.projectId }, appKey: manifest.slug, sourceRepo: "samrim" },
     updates: { url: "https://u.expo.dev/" + manifest.projectId }, runtimeVersion: { policy: "appVersion" },
-    platforms: name === "captain" ? ["ios", "android"] : ["ios", "android", "web"],
+    platforms: ["ios", "android", "web"],
     icon: "./assets/icon.png",
-    ...(name === "captain" ? {} : { web: { bundler: "metro", output: "server", favicon: "./assets/icon.png" } }),
+    web: { bundler: "metro", output: "single", favicon: "./assets/icon.png" },
     plugins: [["expo-localization", { supportedLocales: { ios: ["ar"], android: ["ar"] },
       forcesRTL: true, allowDynamicLocaleChangesAndroid: false }]],
   } };
@@ -253,10 +324,10 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     [c => { c.runtimeVersion = { policy: "nativeVersion" }; }, /runtime policy drift/],
     [c => { c.platforms = null; }, /unapproved presentation platform/],
     [c => { c.platforms = ["ios", "android", "android"]; }, /unapproved presentation platform/],
-    [c => { c.web = null; }, /approved server renderer/],
-    [c => { c.web.output = "static"; }, /approved server renderer/],
-    [c => { c.web.bundler = "webpack"; }, /approved server renderer/],
-    [c => { c.web.extra = true; }, /approved server renderer/],
+    [c => { c.web = null; }, /approved renderer/],
+    [c => { c.web.output = "static"; }, /approved renderer/],
+    [c => { c.web.bundler = "webpack"; }, /approved renderer/],
+    [c => { c.web.extra = true; }, /approved renderer/],
     [c => { delete c.web.favicon; }, /registered app icon/],
     [c => { c.web.favicon = "./assets/other.png"; }, /registered app icon/],
     [c => { c.icon = "./assets/other.png"; c.web.favicon = c.icon; }, /registered app icon/],
@@ -274,10 +345,46 @@ test("resolved identity rejects contract drift and malformed configuration", () 
     change(value);
     assert.match(resolvedConfigIssues("customer", manifest, value).join("; "), expected);
   }
-  const captain = resolvedFixture("captain");
-  captain.config.web = { output: "server" };
-  assert.match(resolvedConfigIssues("captain", captain.manifest, captain.config).join("; "), /Captain must not start/);
+  for (const name of ["customer", "merchant", "captain"]) {
+    const { manifest, config } = resolvedFixture(name);
+    config.web.output = "server";
+    assert.match(resolvedConfigIssues(name, manifest, config).join("; "), /approved renderer/);
+  }
 });
+test("Customer CSR retains every existing route title without server metadata or renderer", () => {
+  const folder = join(root, "apps", "customer", "app");
+  const routes = readdirSync(folder, { recursive: true }).map(name => name.replaceAll("\\", "/"))
+    .filter(name => name.endsWith(".tsx") && !/(^|\/)[_+][^/]+\.tsx$/.test(name));
+  assert.equal(routes.length, 17);
+  for (const route of routes) {
+    const source = readFileSync(join(folder, route), "utf8");
+    assert.doesNotMatch(source, /generateMetadata|expo-router\/server/, route);
+    if (route === "home.tsx") assert.match(source, /<Redirect href="\/" \/>/, route);
+    else assert.match(source, /<WebDocumentTitle title=\{pageTitle\}/, route);
+  }
+  assert.ok(!existsSync(join(folder, "+html.tsx")));
+  assert.ok(!existsSync(join(folder, "+middleware.ts")));
+  assert.ok(!existsSync(join(root, "packages/tamagui-config/src/web-document.tsx")));
+});
+
+test("Merchant SPA routes retain their client titles without server metadata or middleware", () => {
+  const folder = join(root, "apps", "merchant", "app");
+  const titles = new Set();
+  const routes = readdirSync(folder, { recursive: true }).map(name => name.replaceAll("\\", "/"))
+    .filter(name => name.endsWith(".tsx") && !/(^|\/)[_+][^/]+\.tsx$/.test(name));
+  assert.ok(routes.includes("index.tsx") && routes.includes("apply.tsx") && routes.includes("home.tsx"));
+  for (const route of routes) {
+    const source = readFileSync(join(folder, route), "utf8");
+    const title = source.match(/const pageTitle = "([^"]+)";/)?.[1];
+    assert.ok(title && !titles.has(title), route + ": unique descriptive title");
+    titles.add(title);
+    assert.match(source, /<WebDocumentTitle title=\{pageTitle\} \/>/, route);
+    assert.doesNotMatch(source, /generateMetadata|expo-router\/server/, route);
+  }
+  assert.ok(!existsSync(join(folder, "+middleware.ts")));
+  assert.ok(!existsSync(join(folder, "+html.tsx")));
+});
+
 test("EAS profile validation rejects malformed and unapproved build overrides", () => {
   const config = JSON.parse(readFileSync(join(root, "apps/customer/eas.json"), "utf8"));
   assert.deepEqual(easBuildIssues("customer", config), []);

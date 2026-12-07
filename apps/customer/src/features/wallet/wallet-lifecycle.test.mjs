@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
 import { createWalletLifecycle, emptyWalletView } from "./wallet-lifecycle.ts";
 
@@ -46,6 +47,11 @@ const firstCursor = firstPage.nextCursor;
 const secondCursor = secondPage.nextCursor;
 const firstIds = firstPage.items.map(item => item.fundingId);
 const secondIds = secondPage.items.map(item => item.fundingId);
+const freshItem = { fundingId: "funding-fresh", amountYer: "5", postedAt: "2026-11-29T00:00:00Z" };
+function shiftedHead(expiresAt = now + 180000) {
+  const items = [freshItem, ...firstPage.items.slice(0, 9)];
+  return { kind: "ready", history: { ...firstPage, items, nextCursor: cursorFor(items) }, expiresAt };
+}
 function harness(t, balances = [balance()], histories = [history(["funding-0001"], true)]) {
   t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
   let active = true;
@@ -57,12 +63,12 @@ function harness(t, balances = [balance()], histories = [history(["funding-0001"
   }
   const controller = createWalletLifecycle({
     active: () => active,
-    readBalance(signal, expectedActor) {
-      balanceCalls.push({ signal, expectedActor });
+    readBalance(signal, expectedActor, expectedFamily) {
+      balanceCalls.push({ signal, expectedActor, expectedFamily });
       return take(balances);
     },
-    readHistory(signal, cursor, expectedActor) {
-      historyCalls.push({ signal, cursor, expectedActor });
+    readHistory(signal, cursor, expectedActor, expectedFamily) {
+      historyCalls.push({ signal, cursor, expectedActor, expectedFamily });
       return take(histories);
     },
   }, view => views.push(view));
@@ -114,7 +120,7 @@ test("stalled page releases its lease, permits retry and rejects late completion
 test("stalled continuation permits the next foreground poll", async t => {
   const stalled = deferred();
   const h = harness(t, [balance(), balance(actor, now + 180000)],
-    [history(["funding-0001"], true), stalled.promise, history(["funding-fresh"], false, actor, now + 180000)]);
+    [history(["funding-0001"], true), stalled.promise, shiftedHead()]);
   await h.refresh();
   await h.more();
   h.tick(12000);
@@ -185,9 +191,10 @@ test("poll retains valid same-actor evidence only until both new reads settle", 
   h.tick(30000);
   await settle();
   assert.equal(h.view().history.history.items[0].fundingId, "funding-0001");
-  pending.resolve(history(["funding-0002"], false, actor, now + 180000));
+  const previous = history(["funding-0001"]).history;
+  pending.resolve({ kind: "ready", history: { ...previous, items: [freshItem, ...previous.items] }, expiresAt: now + 180000 });
   await settle();
-  assert.equal(h.view().history.history.items[0].fundingId, "funding-0002");
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
   assert.equal(h.view().history.expiresAt, now + 180000);
 });
 test("foreground deadline clears data, rejects late balance and permits refresh", async t => {
@@ -279,7 +286,7 @@ test("unchanged head poll retains older verified pages, cursor and original expi
 });
 
 for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "items"]) {
-  test("changed first-page " + field + " discards old continuation", async t => {
+  test("contradictory first-page " + field + " withdraws untrusted funding evidence", async t => {
     const next = history(["funding-0001"], true, actor, now + 180000);
     if (field === "cursor") {
       next.history.items.at(-1).fundingId = "a-000000";
@@ -294,9 +301,22 @@ for (const field of ["amountYer", "postedAt", "reversesFundingId", "cursor", "it
     await h.more();
     h.tick(30000);
     await settle();
-    assert.deepEqual(h.view().history, next);
+    assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
   });
 }
+
+test("a newly posted entry shifts the head and retires the old continuation", async t => {
+  const next = shiftedHead();
+  const h = harness(t, [balance(), balance(actor, now + 180000)], [
+    history(["funding-0001"], true), history(["funding-0002"]), next,
+  ]);
+  await h.refresh();
+  await h.more();
+  h.tick(30000);
+  await settle();
+  assert.deepEqual(h.view().history, next);
+});
+
 test("explicit refresh clears older pages even when first page matches", async t => {
   const h = harness(t, [balance(), balance()], [
     history(["funding-0001"], true), history(["funding-0002"]), history(["funding-0001"], true),
@@ -488,4 +508,160 @@ test("manual refresh from a verified view remains bound to its actor", async t =
   assert.equal(h.balanceCalls[1].expectedActor, actor);
   assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
   assert.equal(h.historyCalls.length, 1);
+});
+
+test("active wallet synchronization cannot rebind a verified foreground actor", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), balance(foreign), balance()],
+    [history(["funding-0001"]), history(["funding-fresh"])]);
+  await h.refresh();
+  const previous = h.view();
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls[1].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  assert.equal(h.historyCalls.length, 1);
+  assert.equal(h.controller.visible(previous), emptyWalletView);
+  await h.refresh();
+  assert.equal(h.balanceCalls[2].expectedActor, actor);
+  assert.equal(h.view().balance.balance.actorId, actor);
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
+});
+
+test("wallet retries and polling preserve the foreground actor after private evidence is withdrawn", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), denied("unavailable"), balance(foreign), balance(foreign), balance()],
+    [history(["funding-0001"]), history(["funding-fresh"])]);
+  await h.refresh();
+  await h.refresh();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+  h.tick(30000);
+  await settle();
+  assert.equal(h.balanceCalls[2].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  await h.refresh();
+  assert.equal(h.balanceCalls[3].expectedActor, actor);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  assert.equal(h.historyCalls.length, 1);
+  await h.refresh();
+  assert.equal(h.balanceCalls[4].expectedActor, actor);
+  assert.equal(h.view().balance.balance.actorId, actor);
+});
+
+test("foreground withdrawal permits a newly verified actor without reusing private views", async t => {
+  const foreign = "fixture-customer-b";
+  const h = harness(t, [balance(), balance(foreign)],
+    [history(["funding-0001"]), history(["funding-fresh"], false, foreign)]);
+  await h.refresh();
+  const previous = h.view();
+  h.setActive(false);
+  h.controller.hide();
+  h.setActive(true);
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls[1].expectedActor, undefined);
+  assert.equal(h.view().balance.balance.actorId, foreign);
+  assert.equal(h.controller.visible(previous), emptyWalletView);
+  h.controller.refresh(previous);
+  h.controller.loadMore(previous);
+  assert.equal(h.balanceCalls.length, 2);
+  assert.equal(h.historyCalls.length, 2);
+});
+
+test("a refresh cannot rewrite an immutable funding amount under the same identity", async t => {
+  const original = history(["funding-0001"]);
+  const contradictory = history(["funding-0001"]);
+  contradictory.history.items[0].amountYer = "1";
+  const h = harness(t, [balance(), balance()], [original, contradictory]);
+  await h.refresh();
+  await h.refresh();
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("unavailable") });
+});
+
+
+test("wallet foreground never combines the same actor across distinct browser families", async t => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const bound = (receipt, familyId) => ({ ...receipt, familyId });
+  const h = harness(t, [bound(balance(), first)], [bound(history(["funding-0001"], true), second)]);
+  await h.refresh();
+  assert.equal(h.historyCalls[0].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+});
+
+test("wallet pagination and polling cannot reuse evidence of a replacement browser family", async t => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "12345678-1234-4234-8234-123456789abd";
+  const bound = (receipt, familyId) => ({ ...receipt, familyId });
+  const h = harness(t, [bound(balance(), first), bound(balance(), second), bound(balance(), first), bound(balance(), second)], [
+    bound(history(["funding-0001"], true), first),
+    bound(history(["funding-0002"]), second),
+    bound(history(["funding-0001"], true), first),
+    bound(history(["funding-0003"]), second),
+  ]);
+  await h.refresh();
+  await h.more();
+  assert.equal(h.historyCalls[1].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  await h.refresh();
+  assert.equal(h.balanceCalls[1].expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+  h.setActive(false); h.controller.hide(); h.setActive(true);
+  await h.refresh();
+  assert.equal(h.view().history.familyId, first);
+  h.tick(30000); await settle();
+  assert.equal(h.balanceCalls.at(-1).expectedFamily, first);
+  assert.deepEqual(h.view(), { ...emptyWalletView, balance: denied("signed-out") });
+});
+
+
+test("expired wallet presentation cannot reappear or request another page after clock rollback", async t => {
+  let monotonic=100;
+  t.mock.method(performance,"now",()=>monotonic);
+  const h=harness(t,[balance(actor,now+500)],[history(["funding-0001"],true,actor,now+500)]);
+  await h.refresh();
+  const original=h.view();
+  monotonic+=1000;
+  t.mock.timers.setTime(now+1000);
+  assert.equal(h.controller.visible(original).balance.kind,"signed-out");
+  t.mock.timers.setTime(now-10000);
+  assert.equal(h.controller.visible(original).balance.kind,"signed-out");
+  assert.equal(h.controller.visible(original).history,null);
+  h.controller.loadMore(original);
+  await settle();
+  assert.equal(h.historyCalls.length,1);
+  assert.equal(h.view().balance.kind,"signed-out");
+});
+
+test("wallet presentation refuses an invalid monotonic anchor before contacting either owner", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const h = harness(t, [], []);
+  h.controller.sync();
+  await settle();
+  assert.equal(h.balanceCalls.length, 0);
+  assert.equal(h.historyCalls.length, 0);
+  assert.equal(h.view().balance.kind, "unavailable");
+});
+
+test("wallet borrows canonical presentation evidence without a private clock or scheduler", () => {
+  const source = readFileSync(new URL("./wallet-lifecycle.ts", import.meta.url), "utf8");
+  assert.match(source, /createPrivatePresentationScope\(/);
+  assert.doesNotMatch(source, /createIdentityExpiryClock|scheduleCustomerEvidenceExpiry|CancelEvidenceExpiry/);
+});
+
+test("fully verified new wallet generation survives the replaced expiry but retained history does not", async t => {
+  const h = harness(t, [balance(actor, now + 40000), balance(actor, now + 90000)], [
+    history(["funding-0001"], false, actor, now + 40000),
+    shiftedHead(now + 90000),
+  ]);
+  await h.refresh();
+  const original = h.view();
+  h.tick(30000);
+  await settle();
+  assert.equal(h.view().history.history.items[0].fundingId, "funding-fresh");
+  const replacement = h.view();
+  h.tick(10000);
+  assert.equal(h.controller.visible(original), emptyWalletView);
+  assert.equal(h.controller.visible(replacement), replacement);
+  assert.equal(h.view().history.expiresAt, now + 90000);
 });

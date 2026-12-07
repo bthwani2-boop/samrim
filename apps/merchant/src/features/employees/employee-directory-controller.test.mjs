@@ -3,7 +3,7 @@ import { createHash, randomUUID } from "node:crypto";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { createEmployeeDirectoryController } from "./employee-directory-controller.ts";
 
 const actor = "fixture-merchant-a";
@@ -21,7 +21,7 @@ async function fixture(t, changes = {}) {
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { stored.set(key, value); },
-      lock: (key, action) => withMutationRecoveryLock("android", key, action),
+      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
       digest: async value => createHash("sha256").update(value).digest("hex"),
       randomUUID,
     },
@@ -35,12 +35,28 @@ async function fixture(t, changes = {}) {
     saveEmployee: async (_actor, _store, input) => { calls.push(input); return id; },
   };
   const c = createEmployeeDirectoryController({ ...options, ...changes });
-  const unmount = c.mount();
+  const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
+  const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
+    standing: { session, value: { actorId: actor, stores: [{ id: "store-a" }] } } };
+  let parent = admitted;
+  const listeners = new Set();
+  const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
+  function bind(foreground = true) {
+    parent = { ...admitted, foreground, visit: {} };
+    return c.bindWorkspace(source);
+  }
+  const suspend = () => publish({ ...parent, foreground: false });
+  const resume = async () => {
+    publish(parent.foreground ? parent : { ...admitted, visit: {} });
+    await turn();
+  };
+  const unmount = bind();
   t.after(unmount);
   await turn();
   const view = () => c.getSnapshot();
   const edit = () => { for (const [key, value] of Object.entries(draft)) c.edit(view(), key, value); };
-  return { c, view, edit, calls, stored, options, unmount };
+  return { c, view, edit, calls, stored, options, unmount, source, bind, suspend, resume };
 }
 
 test("directory preserves filter on refresh and paging and rejects stale actions", async t => {
@@ -66,7 +82,7 @@ test("storage failure after persisting a claim blocks replacement and preserves 
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { stored.set(key, value); throw Error("synthetic storage failure"); },
-    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -86,7 +102,7 @@ test("confirmed owner result survives a local settlement failure and blocks a ne
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -142,7 +158,7 @@ test("unmount while waiting for a real recovery lock prevents claim and dispatch
   const key = f.view().recovery.key;
   const entered = Promise.withResolvers();
   const release = Promise.withResolvers();
-  const held = withMutationRecoveryLock("android", key, async () => { entered.resolve(); await release.promise; });
+  const held = withNativeRecoveryLock("android", key, undefined, async () => { entered.resolve(); await release.promise; });
   await entered.promise;
   const save = f.c.save(f.view());
   await turn();
@@ -197,7 +213,7 @@ test("mount, subscription, continuation and stale action boundaries use one snap
   } });
   const server = f.c.getServerSnapshot();
   assert.equal(server.ready, false);
-  assert.throws(() => f.c.mount(), /already mounted/);
+  assert.throws(() => f.c.bindWorkspace(f.source), /already mounted/);
   let notices = 0;
   const stop = f.c.subscribe(() => notices++);
   await f.c.selectFilter(f.view(), "HAS_END_DATE");
@@ -263,7 +279,7 @@ test("restore failure cannot admit a fresh registration", async t => {
   const f = await fixture(t, { recoveryPort: {
     read: async () => { throw Error("storage unavailable"); },
     write: async () => assert.fail("must not write"),
-    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   assert.equal(f.view().ready, true);
@@ -284,7 +300,7 @@ test("restored pending data requires the original payload; external generation c
   f.edit();
   await f.c.save(f.view());
   f.unmount();
-  const cleanup = f.c.mount();
+  const cleanup = f.bind();
   t.after(cleanup);
   await turn();
   const key = f.view().recovery.key;
@@ -321,7 +337,7 @@ test("definite rejection with unavailable settlement cannot admit another operat
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-      lock: (key, action) => withMutationRecoveryLock("android", key, action),
+      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
       digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
     },
     saveEmployee: async () => { throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID"); },
@@ -342,7 +358,7 @@ test("a late receipt cannot update a new mounted directory, but original metadat
   const saving = f.c.save(f.view());
   await started.promise;
   f.unmount();
-  const cleanup = f.c.mount();
+  const cleanup = f.bind();
   t.after(cleanup);
   await turn();
   const newView = f.view();
@@ -359,7 +375,7 @@ test("backgrounding withdraws private employee data and resumes with a fresh own
   await f.c.openDetail(f.view(), id);
   f.edit();
   const stale = f.view();
-  f.c.suspend();
+  f.suspend();
   assert.equal(f.view().foreground,false);
   assert.equal(f.view().ready,false);
   assert.deepEqual(f.view().items,[]);
@@ -371,7 +387,7 @@ test("backgrounding withdraws private employee data and resumes with a fresh own
   const count=f.calls.length;
   await f.c.refresh();
   assert.equal(f.calls.length,count);
-  await f.c.resume();
+  await f.resume();
   assert.equal(f.view().foreground,true);
   assert.equal(f.view().ready,true);
   assert.equal(f.view().endState,"NO_END_DATE");
@@ -392,9 +408,9 @@ test("an older page cannot disclose records after background and a denied resume
   }});
   const pending=f.c.refresh();
   await entered.promise;
-  f.c.suspend();
+  f.suspend();
   assert.equal(oldSignal.aborted,true);
-  await f.c.resume();
+  await f.resume();
   assert.equal(f.view().ready,false);
   assert.equal(f.view().recovery,null);
   delayed.resolve({items:[employee],nextCursor:null});
@@ -411,7 +427,7 @@ test("backgrounding a dispatched registration preserves opaque recovery and cann
   const saving=f.c.save(f.view());
   await started.promise;
   const before=[...f.stored.values()][0];
-  f.c.suspend();
+  f.suspend();
   assert.equal(signal.aborted,true);
   assert.equal(f.view().foreground,false);
   assert.equal(f.view().draft.displayName,"");
@@ -422,7 +438,7 @@ test("backgrounding a dispatched registration preserves opaque recovery and cann
   assert.equal(f.view().outcome,null);
   assert.deepEqual(f.view().items,[]);
   assert.equal(JSON.parse([...f.stored.values()][0]).settled,true);
-  await f.c.resume();
+  await f.resume();
   assert.equal(f.view().ready,true);
   assert.ok(f.view().recovery);
   assert.equal(f.view().draft.displayName,"");
@@ -432,16 +448,16 @@ test("mounting while inactive performs no private read before foreground admissi
   const f=await fixture(t);
   f.unmount();
   const count=f.calls.length;
-  const cleanup=f.c.mount(false);
+  const cleanup=f.bind(false);
   t.after(cleanup);
   await turn();
   assert.equal(f.view().foreground,false);
   assert.equal(f.calls.length,count);
-  assert.throws(()=>f.c.mount(),/already mounted/);
-  await f.c.resume();
+  assert.throws(()=>f.c.bindWorkspace(f.source),/already mounted/);
+  await f.resume();
   assert.equal(f.calls.length,count+1);
   assert.equal(f.view().ready,true);
-  await f.c.resume();
+  await f.resume();
   assert.equal(f.calls.length,count+1);
 });
 
@@ -475,7 +491,7 @@ test("profile history and correction are retired together on foreground loss", a
   await f.c.openDetail(f.view(), id);
   const pending = f.c.loadProfileHistory(f.view());
   await turn();
-  f.c.suspend();
+  f.suspend();
   release({ items: [], nextBeforeVersion: null });
   await pending;
   assert.equal(f.view().detail, null);
@@ -523,7 +539,7 @@ test("late correction confirmation cannot expose an employee after foreground lo
   f.c.editProfile(f.view(), "reason", "Correction");
   const pending = f.c.correctProfile(f.view());
   await turn();
-  f.c.suspend();
+  f.suspend();
   release();
   await pending;
   assert.equal(f.view().foreground, false);
@@ -581,12 +597,76 @@ test("retirement during controller publication cannot dispatch stale employee re
   f.c.editProfile(f.view(), "displayName", "Updated synthetic employee");
   f.c.editProfile(f.view(), "reason", "Approved correction");
   assert.equal(f.c.canCorrectProfile(f.view()), true);
-  const unsub = f.c.subscribe(() => { if (f.view().busy) f.c.suspend(); });
+  const unsub = f.c.subscribe(() => { if (f.view().busy) f.suspend(); });
   t.after(unsub);
   await f.c.correctProfile(f.view());
   assert.equal(corrections, 0);
   assert.equal(f.view().foreground, false);
-  await f.c.resume();
+  await f.resume();
   assert.equal(f.calls.length, 1);
   assert.equal(f.view().foreground, false);
+});
+
+test("same-session replacement visit cannot retain or publish prior employee data", async t => {
+  const f=await fixture(t);
+  f.unmount();
+  const calls=[];
+  const c=createEmployeeDirectoryController({...f.options,readEmployees:(_actor,_store,signal)=>new Promise(resolve=>calls.push({signal,resolve}))});
+  const session={actorId:actor,role:"merchant",sessionExpiresAt:new Date(Date.now()+120000).toISOString()};
+  const first={foreground:true,enabled:true,busy:false,visit:{},session,standing:{session,value:{actorId:actor,stores:[{id:"store-a"}]}}};
+  let parent=first;
+  const listeners=new Set();
+  const stop=c.bindWorkspace({getSnapshot:()=>parent,subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}});
+  t.after(stop);
+  calls[0].resolve({items:[employee],nextCursor:null});
+  await turn();
+  assert.deepEqual(c.getSnapshot().items,[employee]);
+  parent={...first,visit:{}};
+  assert.deepEqual(c.getSnapshot().items,[]);
+  for(const fn of [...listeners])fn();
+  assert.equal(calls.length,2);
+  parent={...first,visit:{}};
+  for(const fn of [...listeners])fn();
+  assert.equal(calls[1].signal.aborted,true);
+  assert.equal(calls.length,3);
+  calls[1].resolve({items:[employee],nextCursor:null});
+  calls[2].resolve({items:[],nextCursor:null});
+  await turn();
+  assert.deepEqual(c.getSnapshot().items,[]);
+});
+
+test("employee controller exposes no permissive standalone mounting or resume authority", async t => {
+  const f=await fixture(t);
+  assert.equal("mount" in f.c,false);
+  assert.equal("resume" in f.c,false);
+  assert.equal("suspend" in f.c,false);
+  assert.equal(typeof f.c.bindWorkspace,"function");
+});
+
+test("reentrant re-admission during old employee read cancellation preserves only the fresh visit", async t => {
+  const f = await fixture(t);
+  f.unmount();
+  const calls = [];
+  const c = createEmployeeDirectoryController({ ...f.options,
+    readEmployees: (_actor, _store, signal) => new Promise(resolve => calls.push({ signal, resolve })),
+  });
+  const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now()+120000).toISOString() };
+  const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
+    standing: { session, value: { actorId: actor, stores: [{ id: "store-a" }] } } };
+  let parent = admitted;
+  const listeners = new Set();
+  const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
+  const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
+  const stop = c.bindWorkspace(source);
+  t.after(stop);
+  calls[0].signal.addEventListener("abort", () => publish({ ...admitted, visit: {} }), { once: true });
+  publish({ ...admitted, foreground: false });
+  assert.equal(calls[0].signal.aborted, true);
+  assert.equal(calls.length, 2);
+  assert.equal(c.getSnapshot().foreground, true);
+  calls[0].resolve({ items: [employee], nextCursor: null });
+  calls[1].resolve({ items: [], nextCursor: null });
+  await turn();
+  assert.equal(c.getSnapshot().ready, true);
+  assert.deepEqual(c.getSnapshot().items, []);
 });

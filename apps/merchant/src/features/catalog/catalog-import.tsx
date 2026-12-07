@@ -3,12 +3,11 @@ import { CryptoDigestAlgorithm, digest } from "expo-crypto";
 import { getDocumentAsync } from "expo-document-picker";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
+import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { createCatalogImportSource, csvPreviewByteLimit, type previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data";
 import CatalogImportRun from "./catalog-import-run";
-import { runCatalogRead } from "./catalog-pages";
+import { runCatalogRead } from "./catalog-read";
 import { readMerchantCatalogPage } from "./catalog-transport";
-import type { CatalogVisit } from "./catalog-visit";
 import MerchantCatalogDraftForm from "./merchant-catalog-draft-form";
 
 type Interaction = "review" | "run" | "draft";
@@ -18,7 +17,7 @@ type PreviewRow = ReturnType<typeof previewCatalogCsv>[number];
 type ReviewSource = ReturnType<typeof createCatalogImportSource>;
 type DraftSelection = { row: PreviewRow; lease: Lease };
 
-function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: CatalogVisit; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
+function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{ visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   const { theme } = useMobileAppearance();
   const [rows, setRows] = useState<ReturnType<typeof previewCatalogCsv>>([]);
   const [page, setPage] = useState(0);
@@ -164,7 +163,7 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
       if (!asset || picked.assets.length !== 1 || !/\.csv$/i.test(asset.name)) throw new Error("CSV_FORMAT");
       if (asset.size !== undefined && asset.size > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
       setReviewController(attempt.controller);
-      const result = await runCatalogRead(attempt.controller, readMerchantCatalogPage, async ({ read, check }) => {
+      const result = await runCatalogRead(attempt.controller, (...args) => readMerchantCatalogPage(...args, visit.session), async ({ read, check }) => {
         // Verify the current Store grant before accessing selected file content.
         await read(storeId, actorId, signal, { limit: 1 });
         const fs = Platform.OS === "web" ? null : await import("expo-file-system");
@@ -200,7 +199,7 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
     if (!attempt) return;
     setReviewController(attempt.controller);
     try {
-      const reviewed = await runCatalogRead(attempt.controller, readMerchantCatalogPage, ({ read }) =>
+      const reviewed = await runCatalogRead(attempt.controller, (...args) => readMerchantCatalogPage(...args, visit.session), ({ read }) =>
         reviewCatalogImportRows(input.rows, actorId, storeId, attempt.controller.signal, read));
       publishReview(attempt, input, reviewed);
     } catch (cause) {
@@ -311,8 +310,6 @@ function CatalogImportPreview({ visit, actorId, storeId, onChanged }: Readonly<{
   </View>;
 }
 
-export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit?: CatalogVisit; actorId?: string; storeId?: string; onChanged?: (() => void) | undefined }> = {}) {
-  if (!visit || !actorId || !storeId) return <MerchantCapabilityScreen title="استيراد الكتالوج"
-    message="افتح الكتالوج من مساحة التاجر الموثقة وحدد متجرك لفحص الملف." />;
+export default function CatalogImport({ visit, actorId, storeId, onChanged }: Readonly<{ visit: MerchantStoreViewLifetime; actorId: string; storeId: string; onChanged?: (() => void) | undefined }>) {
   return <CatalogImportPreview visit={visit} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} onChanged={onChanged} />;
 }

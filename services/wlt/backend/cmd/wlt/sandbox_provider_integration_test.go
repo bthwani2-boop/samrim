@@ -149,13 +149,28 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		return runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{reference, amount},
 			strings.NewReader(token+"\n"), output, func(key string) string { return env[key] })
 	}
+	status := func(ref, amount, want string) {
+		t.Helper()
+		var out strings.Builder
+		err := runSandboxFunding(ctx, "read-sandbox-funding-status", []string{ref, amount, "PROVIDER"}, strings.NewReader(customerToken+"\n"), &out, func(key string) string {
+			if key == "WLT_SANDBOX_PROVIDER_ORIGIN" {
+				return "" // Historical owner read must not consult the provider.
+			}
+			return env[key]
+		})
+		if err != nil || out.String() != want+"\n" {
+			t.Fatalf("provider funding status %s: %q %v want %s", ref, out.String(), err, want)
+		}
+	}
 	const reference = "cash-in-accepted-01"
+	status(reference, "17", "UNAVAILABLE")
 	for _, tc := range []struct{ token, ref, amount string }{
 		{customerToken, "cash-in-pending-01", "11"},
 		{customerToken, "cash-in-failed-01", "11"},
 		{customerToken, "cash-in-wrong-actor", "11"},
 		{customerToken, "cash-in-wrong-amount", "11"},
 		{customerToken, "cash-in-wrong-currency", "11"},
+		{customerToken, "cash-in-wrong-purpose", "11"},
 		{customerToken, "cash-in-server-error", "11"},
 		{customerToken, "cash-in-redirect-01", "11"},
 		{customerToken, "cash-in-delayed-01", "11"},
@@ -190,7 +205,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			return env[key]
 		})
 	if err == nil || !strings.Contains(err.Error(), "provider actor changed") || identityReads.Load() != 2 {
-		t.Fatalf("provider funding accepted inconsistent Identity actor or failed for another reason: %v", err)
+		t.Fatalf("provider funding accepted inconsistent Identity actor or failed for another reason: reads=%d context=%v err=%v", identityReads.Load(), ctx.Err(), err)
 	}
 	assertBalance := func(want string) {
 		t.Helper()
@@ -207,6 +222,14 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			t.Fatalf("provider journal count=%d want=%d err=%v", count, want, err)
 		}
 	}
+	assertIntent := func(ref string, amount int64, want int) {
+		t.Helper()
+		var count int
+		if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.funding_intents WHERE intent_id=$1 AND actor_id='wallet-two' AND purpose='CUSTOMER_BALANCE_FUNDING' AND evidence_kind='PROVIDER' AND provider_id='sandbox' AND provider_reference=$2 AND amount_yer=$3 AND currency='YER'", "sandbox-"+ref, ref, amount).Scan(&count); err != nil || count != want {
+			t.Fatalf("provider intent=%s count=%d want=%d err=%v", ref, count, want, err)
+		}
+	}
+	assertIntent(reference, 17, 0)
 	assertJournal(0)
 	assertBalance("41")
 
@@ -226,11 +249,22 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	}
 	for range 2 {
 		denyUnconfirmed(reference, "17")
+		assertIntent(reference, 17, 1)
+		status(reference, "17", "UNCONFIRMED")
 		denyUnconfirmed("cash-in-failed-01", "11")
+		assertIntent("cash-in-failed-01", 11, 1)
 	}
 	fail()
 	denyUnconfirmed("cash-in-failed-01", "11")
 	denyUnconfirmed(reference, "17")
+	if err := runSandboxFunding(ctx, "post-sandbox-funding", []string{reference, "17"}, strings.NewReader(customerToken+"\n"), io.Discard, func(key string) string { return env[key] }); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("direct posting substituted provider intent: %v", err)
+	}
+	if err := run(customerToken, reference, "18", io.Discard); err == nil || !strings.Contains(err.Error(), "conflicts") {
+		t.Fatalf("pending intent amount changed: %v", err)
+	}
+	assertIntent(reference, 17, 1)
+	assertJournal(0)
 	confirm()
 	t.Log("WLT_PROVIDER_STATEFUL_PENDING_FAILED_PASS same_reference=true journal=0 balance=41")
 
@@ -293,7 +327,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	// Only the disposable sandbox principal can attempt this owner command.
 	sandbox := openTestDB(t, sandboxDSN)
 	var changedFeeOutcome string
-	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.post_sandbox_wallet_funding($1,$2,$3,$4,'customer')", reference, "wallet-two", 17, 4).Scan(&changedFeeOutcome); err != nil || changedFeeOutcome != "CONFLICT" {
+	if err := sandbox.QueryRowContext(ctx, "SELECT wlt.apply_sandbox_wallet_funding($1,$2,$3,$4,'customer','POST_PROVIDER',NULL)", reference, "wallet-two", 17, 4).Scan(&changedFeeOutcome); err != nil || changedFeeOutcome != "CONFLICT" {
 		t.Fatalf("changed fee replay outcome=%q err=%v", changedFeeOutcome, err)
 	}
 	var legs string
@@ -312,9 +346,10 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		defer tx.Rollback()
 		const ref = "fee-reversal-proof"
 		for _, step := range []struct{ query, want string }{
-			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer')", "POSTED"},
-			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer')", "REPLAYED"},
-			{"SELECT wlt.post_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,4,'customer')", "CONFLICT"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,0,'customer','PREPARE_PROVIDER',NULL)", "PREPARED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER',NULL)", "POSTED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,3,'customer','POST_PROVIDER',NULL)", "REPLAYED"},
+			{"SELECT wlt.apply_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox',17,4,'customer','POST_PROVIDER',NULL)", "CONFLICT"},
 			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REVERSED"},
 			{"SELECT wlt.reverse_sandbox_wallet_funding('fee-reversal-proof','core-fee-sandbox','customer')", "REPLAYED"},
 		} {
@@ -335,6 +370,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	// Outage after a committed but lost receipt must neither invent success
 	// nor create another journal when the original provider becomes available.
 	unknown()
+	status(reference, "17", "POSTED")
 	assertJournal(1)
 	assertBalance("58")
 	var recovered strings.Builder
@@ -350,9 +386,9 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		status   int
 		switched bool
 	}{
-		{"revoked-after-commit", 4, http.StatusUnauthorized, false},
-		{"replaced-after-commit", 4, http.StatusOK, true},
-		{"outage-after-commit", 4, http.StatusServiceUnavailable, false},
+		{"revoked-after-commit", 6, http.StatusUnauthorized, false},
+		{"replaced-after-commit", 6, http.StatusOK, true},
+		{"outage-after-commit", 6, http.StatusServiceUnavailable, false},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			faulty, calls := sandboxFaultIdentity(t, customerToken, func(n int32) (string, time.Time, int) {
@@ -383,7 +419,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 	t.Run("provider-denial-requires-current-authority", func(t *testing.T) {
 		faulty, calls := sandboxFaultIdentity(t, customerToken, func(n int32) (string, time.Time, int) {
 			status := http.StatusOK
-			if n >= 2 {
+			if n >= 4 {
 				status = http.StatusUnauthorized
 			}
 			return "wallet-two", time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC), status
@@ -396,7 +432,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			}
 			return env[key]
 		})
-		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 2 {
+		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 4 {
 			t.Errorf("provider refusal escaped current authority: calls=%d output=%q err=%v", calls.Load(), output.String(), err)
 		}
 		assertJournal(1)
@@ -405,12 +441,12 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		faulty, calls := sandboxFaultIdentity(t, customerToken, func(n int32) (string, time.Time, int) {
 			expires := time.Date(2099, 1, 1, 0, 0, 0, 0, time.UTC)
 			if n == 1 {
-				expires = time.Now().Add(500 * time.Millisecond)
+				expires = time.Now().Add(time.Second)
 			}
 			return "wallet-two", expires, http.StatusOK
 		})
 		defer faulty.Close()
-		setProviderDelay(t, ctx, 1000)
+		setProviderDelay(t, ctx, 1400)
 		defer setProviderDelay(t, ctx, 0)
 		var output strings.Builder
 		err := runSandboxFunding(ctx, "verify-sandbox-provider-funding", []string{reference, "17"}, strings.NewReader(customerToken+"\n"), &output, func(key string) string {
@@ -419,7 +455,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 			}
 			return env[key]
 		})
-		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 2 {
+		if err == nil || !strings.Contains(err.Error(), "current session for the requested wallet role") || output.Len() != 0 || calls.Load() != 3 {
 			t.Errorf("provider extended original session lifetime: calls=%d output=%q err=%v", calls.Load(), output.String(), err)
 		}
 		assertJournal(1)
@@ -438,6 +474,7 @@ func testVerifiedSandboxProviderFunding(t *testing.T, ctx context.Context, owner
 		) checks`).Scan(&count, &unbalanced); err != nil || count != 1 || unbalanced != 0 {
 		t.Fatalf("synthetic provider posting count=%d unbalanced=%d err=%v", count, unbalanced, err)
 	}
+	assertIntent(reference, 17, 1)
 	assertJournal(1)
 	assertBalance("58")
 	history := string(readWallet(t, ctx, walletOrigin, customerToken, "/v1/wallets/me/transactions", 200))

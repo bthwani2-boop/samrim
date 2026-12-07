@@ -5,12 +5,13 @@ import (
 	"context"
 	"database/sql"
 	"encoding/json"
+	"net/http"
 	"net/http/httptest"
 	"sync"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -34,22 +35,55 @@ func (fulfillmentPolicySession) RequireOperatorPermission(_ context.Context, tok
 	}
 	return identityaccess.ErrForbidden
 }
+
+// Construct the actual representation: reads have neither a body nor
+// representation metadata; JSON commands retain their explicit media type.
+func fulfillmentPolicyFixtureRequest(method, relation, token, body string) *http.Request {
+	path := "/v1/operators/cities/sanaa/fulfillment-policy/" + relation
+	req := httptest.NewRequest(method, path, nil)
+	if body != "" {
+		req = httptest.NewRequest(method, path, bytes.NewBufferString(body))
+		req.Header.Set("Content-Type", "application/json")
+	}
+	if token != "" {
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
+	}
+	return req
+}
+
+func TestFulfillmentPolicyFixtureRepresentation(t *testing.T) {
+	for _, method := range []string{http.MethodGet, http.MethodPatch} {
+		body := ""
+		if method == http.MethodPatch {
+			body = "{}"
+		}
+		req := fulfillmentPolicyFixtureRequest(method, "DIRECT", "operator", body)
+		if req.Method != method || req.URL.Path != "/v1/operators/cities/sanaa/fulfillment-policy/DIRECT" ||
+			req.Header.Get("Authorization") != "Bearer "+testfixture.Bearer("operator") {
+			t.Fatal("fixture changed operation or actor")
+		}
+		if method == http.MethodGet {
+			if req.ContentLength != 0 || (req.Body != nil && req.Body != http.NoBody) || len(req.Header.Values("Content-Type")) != 0 {
+				t.Fatal("read fixture carries a representation")
+			}
+		} else if req.ContentLength != int64(len(body)) || req.Header.Get("Content-Type") != "application/json" {
+			t.Fatal("command fixture lost its JSON representation")
+		}
+	}
+}
+
 func verifyFulfillmentPolicyOnPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
 	t.Helper()
-	source, err := storeavailability.NewPostgresPolicySource(db, schema)
+	source, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := storeavailability.NewCityPolicyHandler(fulfillmentPolicySession{}, source, source)
+	handler, err := policies.MountCityPolicyRoutes(http.NewServeMux(), fulfillmentPolicySession{}, source, source)
 	if err != nil {
 		t.Fatal(err)
 	}
 	request := func(method, relation, token, body string) (int, []byte) {
-		req := httptest.NewRequest(method, "/v1/operators/cities/sanaa/fulfillment-policy/"+relation, bytes.NewBufferString(body))
-		if token != "" {
-			req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(token))
-		}
-		req.Header.Set("Content-Type", "application/json")
+		req := fulfillmentPolicyFixtureRequest(method, relation, token, body)
 		rec := httptest.NewRecorder()
 		handler.ServeHTTP(rec, req)
 		return rec.Code, rec.Body.Bytes()

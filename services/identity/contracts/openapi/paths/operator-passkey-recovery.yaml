@@ -15,8 +15,15 @@ paths:
               additionalProperties: false
               required: [proof]
               properties:
-                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: User-verified resident WebAuthn registration options and opaque ceremony ID
           headers:
@@ -28,7 +35,7 @@ paths:
                 additionalProperties: false
                 required: [ceremonyId, options]
                 properties:
-                  ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                  ceremonyId: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
                   options:
                     type: object
                     additionalProperties: true
@@ -80,10 +87,17 @@ paths:
               additionalProperties: false
               required: [proof, ceremonyId, credential]
               properties:
-                proof: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
-                ceremonyId: {type: string, pattern: '^[A-Za-z0-9_-]{43}$'}
+                proof: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
+                ceremonyId: {$ref: '../identity.openapi.yaml#/components/schemas/Opaque256'}
                 credential: {type: object, additionalProperties: true}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Authenticator recovered; a separate passkey login is required
           headers:

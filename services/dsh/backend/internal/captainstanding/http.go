@@ -2,11 +2,9 @@ package captainstanding
 
 import (
 	"context"
-	"encoding/json"
-	"encoding/json/jsontext"
-	jsonv2 "encoding/json/v2"
 	"errors"
 	"net/http"
+	"net/url"
 	"strings"
 	"time"
 
@@ -25,12 +23,6 @@ const (
 type HTTPHandler struct{ service *Service }
 
 func NewHTTPHandler(s *Service) http.Handler { return &HTTPHandler{service: s} }
-
-func reply(w http.ResponseWriter, status int, body any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
-}
 
 func errorReply(w http.ResponseWriter, err error) {
 	code, status := "OWNER_UNAVAILABLE", http.StatusServiceUnavailable
@@ -51,61 +43,63 @@ func errorReply(w http.ResponseWriter, err error) {
 	case errors.Is(err, ErrVersionConflict):
 		code, status = "CAPTAIN_STANDING_VERSION_CONFLICT", http.StatusConflict
 	}
-	reply(w, status, map[string]string{"error": code})
-}
-
-// Decode the complete bounded command representation before any owner effect.
-// Native JSON v2 rejects duplicate names, malformed Unicode and case-mismatched
-// members. Presence and null are checked separately from Go zero values.
-func decodeCaptainCommand(w http.ResponseWriter, r *http.Request, limit int64, dst any, required ...string) error {
-	body, ok := jsonwire.ReadCommand(w, r, limit)
-	if !ok {
-		return ErrInvalidChange
-	}
-	var members map[string]jsontext.Value
-	if jsonv2.Unmarshal(body, &members) != nil || members == nil {
-		return ErrInvalidChange
-	}
-	for _, value := range members {
-		if strings.TrimSpace(string(value)) == "null" {
-			return ErrInvalidChange
-		}
-	}
-	for _, name := range required {
-		if _, ok := members[name]; !ok {
-			return ErrInvalidChange
-		}
-	}
-	if jsonv2.Unmarshal(body, dst, jsonv2.RejectUnknownMembers(true)) != nil {
-		return ErrInvalidChange
-	}
-	return nil
-}
-
-func captainBodyless(r *http.Request) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-		len(r.Header.Values("Content-Encoding")) == 0
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
 }
 
 // standingRoute is the authoritative admission decision for both the HTTP
 // handler and its browser preflight. It never resolves Identity or accesses SQL.
 type standingRoute struct {
-	method, role, operatorID string
-	operatorList             bool
+	method, operatorID string
+	role               identityaccess.ActorRole
+	operatorList       bool
 }
 
-func resolveStandingRoute(path, method string) (standingRoute, bool) {
+func resolveStandingRoute(target *url.URL, method string) (standingRoute, bool) {
+	if target == nil {
+		return standingRoute{}, false
+	}
+	// Static route segments have one literal spelling. The dynamic actor ID
+	// retains its existing opaque Unicode contract, including URL escaping.
+	// RawPath preserves the actual received spelling, including literal
+	// Unicode. Do not treat encoded static segments as routes.
+	if target.RawPath != "" {
+		escaped := target.RawPath
+		if !strings.HasPrefix(escaped, operatorCaptainPrefix) || !strings.HasSuffix(escaped, "/standing") {
+			return standingRoute{}, false
+		}
+		segment := strings.TrimSuffix(strings.TrimPrefix(escaped, operatorCaptainPrefix), "/standing")
+		if strings.Contains(segment, "/") {
+			return standingRoute{}, false
+		}
+		// RFC 3986 unreserved ASCII must use its literal spelling. Required
+		// escapes for Unicode or reserved opaque actor characters remain valid.
+		for i := 0; i+2 < len(segment); i++ {
+			if segment[i] != '%' {
+				continue
+			}
+			decoded, err := url.PathUnescape(segment[i : i+3])
+			if err != nil || len(decoded) != 1 {
+				return standingRoute{}, false
+			}
+			c := decoded[0]
+			if c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' || c >= '0' && c <= '9' || strings.ContainsRune("-._~", rune(c)) {
+				return standingRoute{}, false
+			}
+			i += 2
+		}
+	}
+	path := target.Path
 	switch path {
 	case CaptainStandingPath:
-		return standingRoute{method: http.MethodGet, role: "captain"}, true
+		return standingRoute{method: http.MethodGet, role: identityaccess.CaptainRole}, true
 	case CaptainEligibilityPath:
-		return standingRoute{method: http.MethodGet, role: "customer"}, true
+		return standingRoute{method: http.MethodGet, role: identityaccess.CustomerRole}, true
 	case CaptainApplicationPath:
 		expected := http.MethodPost
 		if method == http.MethodGet {
 			expected = http.MethodGet
 		}
-		return standingRoute{method: expected, role: "customer"}, true
+		return standingRoute{method: expected, role: identityaccess.CustomerRole}, true
 	case OperatorCaptainsPath:
 		return standingRoute{method: http.MethodGet, operatorList: true}, true
 	default:
@@ -126,7 +120,7 @@ func resolveStandingRoute(path, method string) (standingRoute, bool) {
 
 // AllowsMethod implements the side-effect-free owner route admission contract.
 func (h *HTTPHandler) AllowsMethod(r *http.Request, method string) bool {
-	route, ok := resolveStandingRoute(r.URL.Path, method)
+	route, ok := resolveStandingRoute(r.URL, method)
 	return h != nil && h.service != nil && ok && route.method == method
 }
 
@@ -138,9 +132,9 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorReply(w, ErrOwnerUnavailable)
 		return
 	}
-	route, ok := resolveStandingRoute(r.URL.Path, r.Method)
+	route, ok := resolveStandingRoute(r.URL, r.Method)
 	if !ok {
-		reply(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
+		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return
 	}
 	expectedMethod, role, operatorID, operatorList := route.method, route.role, route.operatorID, route.operatorList
@@ -152,14 +146,31 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Allow", "GET, PATCH")
 	}
 	if r.Method != expectedMethod {
-		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
+		jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"}, jsonwire.ErrorResponse)
 		return
 	}
-	if (!operatorList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (r.Method != http.MethodPatch && !captainBodyless(r)) {
+	if (!operatorList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (r.Method != http.MethodPatch && !jsonwire.ReadEmpty(r)) {
 		errorReply(w, ErrInvalidChange)
 		return
 	}
 	bearer, ok := identityaccess.Bearer(r.Header)
+	operation := ""
+	if !ok {
+		// Only the matched route and method choose the sealed purpose.
+		switch {
+		case r.URL.Path == CaptainStandingPath && expectedMethod == http.MethodGet:
+			operation = "getCurrentCaptainStanding"
+		case operatorList:
+			operation = "listOperatorCaptainStandings"
+		case operatorID != "" && expectedMethod == http.MethodGet:
+			operation = "getOperatorCaptainStanding"
+		case operatorID != "" && expectedMethod == http.MethodPatch:
+			operation = "changeCaptainStandingByAuthorizedOperator"
+		}
+		if operation != "" {
+			bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
+		}
+	}
 	if !ok {
 		errorReply(w, ErrUnauthorized)
 		return
@@ -172,12 +183,12 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			errorReply(w, err)
 			return
 		}
-		page, err := h.service.ListForOperator(ctx, bearer, status, limit, cursor)
+		page, err := h.service.listForOperator(ctx, bearer, status, limit, cursor, operation)
 		if err != nil {
 			errorReply(w, err)
 			return
 		}
-		reply(w, http.StatusOK, page)
+		jsonwire.WriteJSON(w, http.StatusOK, page, jsonwire.ErrorResponse)
 		return
 	}
 	var standing Standing
@@ -187,9 +198,9 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path == CaptainApplicationPath {
 			standing, err = h.service.ReadSelfApplication(ctx, bearer)
 		} else if operatorID != "" {
-			standing, err = h.service.ReadForOperator(ctx, bearer, operatorID)
+			standing, err = h.service.readForOperator(ctx, bearer, operatorID, operation)
 		} else {
-			standing, err = h.service.ReadSelf(ctx, bearer, role)
+			standing, err = h.service.readSelf(ctx, bearer, role, operation)
 		}
 	case http.MethodPost:
 		standing, err = h.service.Apply(ctx, bearer)
@@ -200,18 +211,18 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			OperationID     string `json:"operationId"`
 			Reason          string `json:"reason"`
 		}
-		if err := decodeCaptainCommand(w, r, 2048, &input, "status", "expectedVersion", "operationId", "reason"); err != nil {
-			errorReply(w, err)
+		if jsonwire.DecodeObject(w, r, 2048, &input, "status", "expectedVersion", "operationId", "reason") != nil {
+			errorReply(w, ErrInvalidChange)
 			return
 		}
-		standing, err = h.service.Change(ctx, bearer, Change{
+		standing, err = h.service.change(ctx, bearer, Change{
 			ActorID: operatorID, Status: input.Status, ExpectedVersion: input.ExpectedVersion,
 			OperationID: input.OperationID, Reason: input.Reason,
-		})
+		}, operation)
 	}
 	if err != nil {
 		errorReply(w, err)
 		return
 	}
-	reply(w, http.StatusOK, standing)
+	jsonwire.WriteJSON(w, http.StatusOK, standing, jsonwire.ErrorResponse)
 }

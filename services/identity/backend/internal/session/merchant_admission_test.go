@@ -12,13 +12,13 @@ import (
 )
 
 type merchantAdmitterFunc struct {
-	admit func(context.Context, [32]byte) (MerchantAdmission, error)
+	admit func(context.Context, [32]byte) (IssuedRoleSession, error)
 }
 
 func (m merchantAdmitterFunc) Lookup(context.Context, [32]byte) (Principal, error) {
 	panic("merchant admission must validate Identity state inside the owner transaction")
 }
-func (m merchantAdmitterFunc) AdmitMerchant(ctx context.Context, digest [32]byte) (MerchantAdmission, error) {
+func (m merchantAdmitterFunc) AdmitMerchant(ctx context.Context, digest [32]byte) (IssuedRoleSession, error) {
 	return m.admit(ctx, digest)
 }
 
@@ -50,12 +50,12 @@ func TestMerchantDirectAdmissionHTTPFailClosed(t *testing.T) {
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			owner := merchantAdmitterFunc{admit: func(_ context.Context, digest [32]byte) (MerchantAdmission, error) {
+			owner := merchantAdmitterFunc{admit: func(_ context.Context, digest [32]byte) (IssuedRoleSession, error) {
 				calls++
 				if digest != customerDigest {
 					t.Fatal("admission used the wrong source credential digest")
 				}
-				return MerchantAdmission{AccessToken: merchantToken, SessionExpiresAt: expires}, tc.ownerError
+				return IssuedRoleSession{AccessToken: merchantToken, SessionExpiresAt: expires}, tc.ownerError
 			}}
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.auth != "" {
@@ -80,7 +80,7 @@ func TestMerchantDirectAdmissionHTTPFailClosed(t *testing.T) {
 				}
 				return
 			}
-			var result MerchantAdmission
+			var result IssuedRoleSession
 			if err := json.Unmarshal(rec.Body.Bytes(), &result); err != nil {
 				t.Fatal("invalid admission response", err)
 			}

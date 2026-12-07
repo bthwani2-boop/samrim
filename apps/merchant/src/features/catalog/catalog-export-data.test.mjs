@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { collectCatalogExport } from "./catalog-export-data.ts";
+import { readVerifiedCatalogPage } from "./catalog-read.ts";
 
 const offer = (id, name = "قهوة يمنية") => ({
   id, storeId: "store-a", productId: "product-"+id, name, variantId: "variant-"+id,
-  priceYer: "9223372036854775807", stockUnits: 2, draftVersion: 3,
+  priceYer: "9223372036854775807", stockUnits: 2, draftVersion: 3, draftEditable: true,
   productActive: false, variantSellable: false, requiredAttributesValid: false,
   published: false, available: false,
 });
@@ -12,6 +13,22 @@ const page = (items, nextCursor) => ({ actorId: "merchant-a", storeId: "store-a"
   ...(nextCursor ? { nextCursor } : {}) });
 const run = (read, signal = new AbortController().signal) =>
   collectCatalogExport("merchant-a", "store-a", signal, read);
+
+test("interactive and complete traversal share exact continuation admission", async () => {
+  const signal = new AbortController().signal;
+  const read = async () => page([]);
+  assert.deepEqual(await readVerifiedCatalogPage("merchant-a", "store-a", signal, read, { limit: 20 }), page([]));
+  for (const response of [page([]), page([offer("of-a")]), page([offer("of-b"), offer("of-b")]),
+    { ...page([offer("of-b")]), storeId: "foreign" }]) {
+    await assert.rejects(readVerifiedCatalogPage("merchant-a", "store-a", signal, async () => response,
+      { limit: 20, cursor: "of-a" }), /CATALOG_EXPORT_SCOPE/);
+  }
+  const controller = new AbortController();
+  await assert.rejects(readVerifiedCatalogPage("merchant-a", "store-a", controller.signal, async () => {
+    controller.abort();
+    return page([offer("of-b")]);
+  }, { limit: 20, cursor: "of-a" }));
+});
 
 test("export reads fresh owner pages and preserves exact YER and draft status", async () => {
   const calls = [];
@@ -34,8 +51,8 @@ test("export reads fresh owner pages and preserves exact YER and draft status", 
 
 test("filtered export sends the same owner selectors on every page, never just loaded rows", async () => {
   const calls = [];
-  const items = Array.from({ length: 50 }, (_, i) => ({ ...offer("of-a" + String(i).padStart(2, "0")), published: true, stockUnits: 0 }));
-  const last = { ...offer("of-b"), published: true, stockUnits: 0 };
+  const items = Array.from({ length: 50 }, (_, i) => ({ ...offer("of-a" + String(i).padStart(2, "0")), published: true, stockUnits: 0, draftEditable: false }));
+  const last = { ...offer("of-b"), published: true, stockUnits: 0, draftEditable: false };
   const result = await collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
     async (_store, _actor, _signal, options) => {
       calls.push(options);
@@ -94,11 +111,11 @@ test("draft-edit CSV round trips exact values and excludes ambiguous or unsafe o
   const { previewCatalogCsv, reviewCatalogImportRows, buildImportManifest } = await import("./catalog-import-data.ts");
   const items = [
     { ...offer("of-a", 'coffee, "Yemen"'), stockUnits: 0 },
-    offer("of-b", "Café"), { ...offer("of-c", "Cafe\u0301"), published: true },
+    offer("of-b", "Café"), { ...offer("of-c", "Cafe\u0301"), published: true, draftEditable: false },
     offer("of-d", " =1+2"), offer("of-e", "＋1"), offer("of-f", "قهوة\uFFFD\uFEFF"),
-    { ...offer("of-g", "active"), productActive: true },
+    { ...offer("of-g", "active"), productActive: true, draftEditable: false },
     { ...offer("of-h", "invalid amount"), priceYer: "0" },
-    { ...offer("of-i", "stale"), draftVersion: Number.MAX_SAFE_INTEGER },
+    { ...offer("of-i", "stale"), draftVersion: Number.MAX_SAFE_INTEGER, draftEditable: false },
     offer("of-j", " leading "), offer("of-k", "tea"),
   ];
   const calls = [];
@@ -120,6 +137,15 @@ test("draft-edit CSV round trips exact values and excludes ambiguous or unsafe o
   await assert.rejects(collectCatalogExport("merchant-a","store-a",signal,async()=>{throw Error("403");},{},"draft-edit"),/403/);
 });
 
+test("edit export excludes inactive offers that the owner has not admitted for editing", async () => {
+  const result = await collectCatalogExport("merchant-a", "store-a", new AbortController().signal,
+    async () => page([{ ...offer("of-a", "legacy"), draftEditable: false }, offer("of-b", "original")]), {}, "draft-edit");
+  assert.equal(result.count, 1);
+  assert.equal(result.excluded, 1);
+  assert.doesNotMatch(result.csv, /legacy/);
+  assert.match(result.csv, /original/);
+});
+
 test("export refuses a vanished advertised page but still accepts a true empty catalog and the exact maximum", async () => {
   const first = Array.from({ length: 50 }, (_, i) => offer("of-" + String(i).padStart(5, "0")));
   await assert.rejects(run(async (_s, _a, _signal, options) =>
@@ -136,7 +162,7 @@ test("export refuses a vanished advertised page but still accepts a true empty c
 });
 
 test("catalog read cannot accept a page or start the next one after the elapsed deadline", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   let now = 0;
   t.mock.method(performance, "now", () => now);
   const controller = new AbortController();
@@ -152,7 +178,7 @@ test("catalog read cannot accept a page or start the next one after the elapsed 
 });
 
 test("catalog read gives up stalled owner calls and lets caller cancellation win", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const stalled = () => new Promise(() => {});
   for (const kind of ["timeout", "cancel"]) {
@@ -165,7 +191,7 @@ test("catalog read gives up stalled owner calls and lets caller cancellation win
 });
 
 test("read deadline is retired after success, before the user may share the file", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   t.mock.timers.enable({ apis: ["setTimeout"] });
   const controller = new AbortController();
   const result = await runCatalogRead(controller, async () => page([offer("of-a")]),
@@ -176,7 +202,7 @@ test("read deadline is retired after success, before the user may share the file
 });
 
 test("private report preserves shared versus store-scoped identity without changing draft-edit CSV", async () => {
-  const shared = { ...offer("of-a", "Shared"), productScope: "SHARED" };
+  const shared = { ...offer("of-a", "Shared"), productScope: "SHARED", draftEditable: false };
   const local = offer("of-b", "Local");
   const explicitLocal = { ...offer("of-c", "Explicit local"), productScope: "STORE_SCOPED" };
   const result = await run(async () => page([shared, local, explicitLocal]));
@@ -189,13 +215,6 @@ test("private report preserves shared versus store-scoped identity without chang
   assert.equal(draft.csv.split("\r\n")[0], "\uFEFFname,price_yer,stock_units");
   assert.equal(draft.count, 2);
   assert.equal(draft.excluded, 1);
-});
-
-test("catalog presentation follows parent workspace admission instead of a second platform event owner", async () => {
-  const { readFileSync } = await import("node:fs");
-  const source = readFileSync(new URL("./merchant-private-catalog.tsx", import.meta.url), "utf8");
-  assert.doesNotMatch(source, /AppState\.addEventListener|window\.addEventListener\("focus"/);
-  assert.match(source, /<CatalogVisitBoundary[^>]*access=\{access\}/);
 });
 
 test("export rejects owner pages contradicting the requested availability status", async () => {

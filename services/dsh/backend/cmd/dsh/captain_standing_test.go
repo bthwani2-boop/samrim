@@ -4,12 +4,14 @@ import (
 	"database/sql"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
 )
 
 func TestCaptainStandingContainerAdmissionRequiresVerifiedIsolation(t *testing.T) {
+	disableOwnerCapabilities(t)
 	cases := []struct {
 		name, testMode, containerMode, listen, verifier, schema string
 		allow                                                   bool
@@ -31,7 +33,7 @@ func TestCaptainStandingContainerAdmissionRequiresVerifiedIsolation(t *testing.T
 			t.Setenv("DSH_LISTEN_ADDR", tc.listen)
 			t.Setenv("DSH_IDENTITY_VERIFIER_URL", tc.verifier)
 			public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-			handler, err := isolatedCaptainStandingHandler(&sql.DB{}, tc.schema, public, nil)
+			handler, err := isolatedOwnerHandler(t.Context(), &sql.DB{}, tc.schema, os.Getenv("DSH_LISTEN_ADDR"), public, nil)
 			if !tc.allow {
 				if err == nil {
 					t.Fatal("unsafe Captain transport was admitted")
@@ -53,9 +55,10 @@ func TestCaptainStandingContainerAdmissionRequiresVerifiedIsolation(t *testing.T
 }
 
 func TestCaptainStandingRoutesRemainOffUnlessIsolatedAndLoopback(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_ENABLE_ISOLATED_CAPTAIN_STANDING", "false")
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
-	routes, err := isolatedCaptainStandingHandler(nil, "dsh", public, nil)
+	routes, err := isolatedOwnerHandler(t.Context(), nil, "dsh", os.Getenv("DSH_LISTEN_ADDR"), public, nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,11 +70,11 @@ func TestCaptainStandingRoutesRemainOffUnlessIsolatedAndLoopback(t *testing.T) {
 	t.Setenv("DSH_ENABLE_ISOLATED_CAPTAIN_STANDING", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_LISTEN_ADDR", "0.0.0.0:8080")
-	if _, err = isolatedCaptainStandingHandler(nil, "dsh_test_captain_a02", public, nil); err == nil {
+	if _, err = isolatedOwnerHandler(t.Context(), nil, "dsh_test_captain_a02", os.Getenv("DSH_LISTEN_ADDR"), public, nil); err == nil {
 		t.Fatal("public listener exposed protected Captain API")
 	}
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:3301")
-	if _, err = isolatedCaptainStandingHandler(nil, "dsh", public, nil); err == nil {
+	if _, err = isolatedOwnerHandler(t.Context(), nil, "dsh", os.Getenv("DSH_LISTEN_ADDR"), public, nil); err == nil {
 		t.Fatal("protected DSH schema accepted")
 	}
 }

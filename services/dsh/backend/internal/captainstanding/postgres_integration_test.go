@@ -8,6 +8,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
@@ -52,7 +53,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-approved-s02", Role: "customer"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-approved-s02", Role: identityaccess.CustomerRole}}
 	svc := NewService(identity, repo)
 	pending, err := svc.Apply(ctx, "verified-customer-opaque")
 	if err != nil || pending.Status != Pending || pending.Version != 1 {
@@ -62,41 +63,41 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil || again != pending {
 		t.Fatalf("application replay: %+v %v", again, err)
 	}
-	if _, err = svc.ReadSelf(ctx, "verified-customer-opaque", "customer"); !errors.Is(err, ErrNotEligible) {
+	if _, err = svc.readSelf(ctx, "verified-customer-opaque", identityaccess.CustomerRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("pending Captain got privilege: %v", err)
 	}
-	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	identity.actor = identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 	approve := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 1,
 		OperationID: "captain-approve-001", Reason: "synthetic reviewed onboarding"}
-	if _, err = svc.Change(ctx, "operator-opaque", approve); !errors.Is(err, ErrForbidden) {
+	if _, err = svc.change(ctx, "operator-opaque", approve, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("operator role without operations permission approved: %v", err)
 	}
 	identity.allow = true
-	approved, err := svc.Change(ctx, "operator-opaque", approve)
+	approved, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || approved.Status != Approved || approved.Version != 2 {
 		t.Fatalf("review: %+v %v", approved, err)
 	}
-	replay, err := svc.Change(ctx, "operator-opaque", approve)
+	replay, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || replay != approved {
 		t.Fatalf("approval idempotent replay: %+v %v", replay, err)
 	}
 	changed := approve
 	changed.Reason = "conflicting operator request"
-	if _, err = svc.Change(ctx, "operator-opaque", changed); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", changed, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("reused key with other payload accepted: %v", err)
 	}
 	suspend := Change{ActorID: pending.ActorID, Status: Suspended, ExpectedVersion: 2,
 		OperationID: "captain-suspend-001", Reason: "synthetic test suspension"}
-	stopped, err := svc.Change(ctx, "operator-opaque", suspend)
+	stopped, err := svc.change(ctx, "operator-opaque", suspend, "")
 	if err != nil || stopped.Status != Suspended || stopped.Version != 3 {
 		t.Fatalf("suspension: %+v %v", stopped, err)
 	}
-	oldReplay, err := svc.Change(ctx, "operator-opaque", approve)
+	oldReplay, err := svc.change(ctx, "operator-opaque", approve, "")
 	if err != nil || oldReplay != approved {
 		t.Fatalf("old replay returned newer status: %+v %v", oldReplay, err)
 	}
-	identity.actor = Actor{ID: pending.ActorID, Role: "captain"}
-	if _, err = svc.ReadSelf(ctx, "captain-role-opaque", "captain"); !errors.Is(err, ErrNotEligible) {
+	identity.actor = identityaccess.VerifiedActor{Subject: pending.ActorID, Role: identityaccess.CaptainRole}
+	if _, err = svc.readSelf(ctx, "captain-role-opaque", identityaccess.CaptainRole, ""); !errors.Is(err, ErrNotEligible) {
 		t.Fatalf("suspended captain still had DSH operational access: %v", err)
 	}
 	independent, e := sql.Open("postgres", dsn)
@@ -127,24 +128,24 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		t.Fatal("retained Captain standing was deleted")
 	}
 
-	identity.actor = Actor{ID: "operations-reviewer-s02", Role: "operator"}
+	identity.actor = identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 	restore := Change{ActorID: pending.ActorID, Status: Approved, ExpectedVersion: 3,
 		OperationID: "captain-restore-001", Reason: "synthetic suspension review completed"}
 	identity.allow = false
-	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrForbidden) {
+	if _, err = svc.change(ctx, "operator-opaque", restore, ""); !errors.Is(err, ErrForbidden) {
 		t.Fatalf("operator without operations permission reinstated a Captain: %v", err)
 	}
 	identity.allow = true
 	stale := restore
 	stale.ExpectedVersion = 2
-	if _, err = svc.Change(ctx, "operator-opaque", stale); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", stale, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("stale reinstatement accepted: %v", err)
 	}
-	restored, err := svc.Change(ctx, "operator-opaque", restore)
+	restored, err := svc.change(ctx, "operator-opaque", restore, "")
 	if err != nil || restored.Status != Approved || restored.Version != 4 {
 		t.Fatalf("reinstatement: %+v %v", restored, err)
 	}
-	if replay, err := svc.Change(ctx, "operator-opaque", restore); err != nil || replay != restored {
+	if replay, err := svc.change(ctx, "operator-opaque", restore, ""); err != nil || replay != restored {
 		t.Fatalf("reinstatement replay: %+v %v", replay, err)
 	}
 	if durable, err := independentRepo.Read(ctx, pending.ActorID); err != nil || durable != restored {
@@ -155,17 +156,17 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	err = independent.QueryRowContext(ctx, "SELECT previous_status,new_status,acting_actor_id,change_reason FROM "+
 		queryBase+"captain_standing_audit WHERE actor_id=$1 AND version=$2",
 		pending.ActorID, restored.Version).Scan(&previous, &next, &reviewer, &reason)
-	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.ID || reason != restore.Reason {
+	if err != nil || previous != Suspended || next != Approved || reviewer != identity.actor.Subject || reason != restore.Reason {
 		t.Fatalf("invalid reinstatement audit: previous=%s next=%s reviewer=%s err=%v", previous, next, reviewer, err)
 	}
 	revoke := Change{ActorID: pending.ActorID, Status: Revoked, ExpectedVersion: 4,
 		OperationID: "captain-revoke-001", Reason: "synthetic terminal revocation"}
-	if _, err = svc.Change(ctx, "operator-opaque", revoke); err != nil {
+	if _, err = svc.change(ctx, "operator-opaque", revoke, ""); err != nil {
 		t.Fatalf("revocation after reinstatement: %v", err)
 	}
 	restore.ExpectedVersion = 5
 	restore.OperationID = "captain-restore-002"
-	if _, err = svc.Change(ctx, "operator-opaque", restore); !errors.Is(err, ErrVersionConflict) {
+	if _, err = svc.change(ctx, "operator-opaque", restore, ""); !errors.Is(err, ErrVersionConflict) {
 		t.Fatalf("revoked Captain could be reinstated: %v", err)
 	}
 
@@ -181,23 +182,23 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			}
 		}
 		command := Change{ActorID: subject, Status: Suspended, ExpectedVersion: max - 2, OperationID: "boundary-suspend-01", Reason: "synthetic safety transition"}
-		got, e := svc.Change(ctx, "operator-opaque", command)
+		got, e := svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || got.Version != max-1 || got.Status != Suspended {
 			t.Fatalf("final suspension: %+v %v", got, e)
 		}
 		command.Status = Approved
 		command.ExpectedVersion = max - 1
 		command.OperationID = "boundary-restore-01"
-		if _, e = svc.Change(ctx, "operator-opaque", command); !errors.Is(e, ErrInvalidChange) {
+		if _, e = svc.change(ctx, "operator-opaque", command, ""); !errors.Is(e, ErrInvalidChange) {
 			t.Fatalf("unsafe restoration admitted: %v", e)
 		}
 		command.Status = Revoked
 		command.OperationID = "boundary-revoke-01"
-		got, e = svc.Change(ctx, "operator-opaque", command)
+		got, e = svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || got.Version != max || got.Status != Revoked {
 			t.Fatalf("final revocation: %+v %v", got, e)
 		}
-		replay, e := svc.Change(ctx, "operator-opaque", command)
+		replay, e := svc.change(ctx, "operator-opaque", command, "")
 		if e != nil || replay != got {
 			t.Fatalf("last revision replay: %+v %v", replay, e)
 		}
@@ -216,7 +217,9 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	page, err := inbox.List(ctx, pending.ActorID, "")
+	recipient := identityaccess.VerifiedActor{Subject: pending.ActorID, Role: identityaccess.CaptainRole}
+	outsider := identityaccess.VerifiedActor{Subject: "unrelated-recipient", Role: identityaccess.CaptainRole}
+	page, err := inbox.List(ctx, recipient, "", false)
 	if err != nil || page.UnreadCount != 4 || len(page.Items) != 4 || page.NextCursor != "" {
 		t.Fatalf("durable notification intents: %+v %v", page, err)
 	}
@@ -230,10 +233,10 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if len(expected) != 0 {
 		t.Fatal("missing event")
 	}
-	if _, err = inbox.MarkRead(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
 		t.Fatalf("foreign ack %v", err)
 	}
-	if _, err = inbox.List(ctx, "unrelated-recipient", "captain-standing-2"); !errors.Is(err, notifications.ErrInvalid) {
+	if _, err = inbox.List(ctx, outsider, "captain-standing-2", false); !errors.Is(err, notifications.ErrInvalid) {
 		t.Fatalf("foreign cursor %v", err)
 	}
 	var ackErrors [2]error
@@ -242,7 +245,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		ackWG.Add(1)
 		go func(i int) {
 			defer ackWG.Done()
-			receipt, e := inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2")
+			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2")
 			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
 				e = fmt.Errorf("invalid receipt %+v", receipt)
 			}
@@ -255,7 +258,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			t.Fatal(e)
 		}
 	}
-	page, err = inbox.List(ctx, pending.ActorID, "")
+	page, err = inbox.List(ctx, recipient, "", false)
 	if err != nil || page.UnreadCount != 3 || len(page.Items) != 4 {
 		t.Fatalf("ack state %+v %v", page, err)
 	}
@@ -264,7 +267,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inbox.MarkRead(ctx, pending.ActorID, "captain-standing-2"); err != nil {
+	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2"); err != nil {
 		t.Fatal(err)
 	}
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {
@@ -285,15 +288,16 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		if i%2 == 1 {
 			status = Suspended
 		}
-		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.ID}); err != nil {
+		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.Subject}); err != nil {
 			t.Fatal(err)
 		}
 	}
-	p1, err := inbox.List(ctx, paging.ActorID, "")
+	pagingActor := identityaccess.VerifiedActor{Subject: paging.ActorID, Role: identityaccess.CaptainRole}
+	p1, err := inbox.List(ctx, pagingActor, "", false)
 	if err != nil || len(p1.Items) != 20 || p1.UnreadCount != 22 || p1.NextCursor != p1.Items[19].ID {
 		t.Fatalf("first page %+v %v", p1, err)
 	}
-	p2, err := inbox.List(ctx, paging.ActorID, p1.NextCursor)
+	p2, err := inbox.List(ctx, pagingActor, p1.NextCursor, false)
 	if err != nil || len(p2.Items) != 2 || p2.UnreadCount != 22 || p2.NextCursor != "" {
 		t.Fatalf("second page %+v %v", p2, err)
 	}
@@ -350,7 +354,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	}
 	cursor := ""
 	for offset := 0; offset < len(ordered); {
-		page, err := svc.ListForOperator(ctx, "operator-opaque", Pending, 2, cursor)
+		page, err := svc.listForOperator(ctx, "operator-opaque", Pending, 2, cursor, "")
 		if err != nil || len(page.Items) == 0 || len(page.Items) > 2 {
 			t.Fatalf("keyset owner page: %+v %v", page, err)
 		}
@@ -366,8 +370,8 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		cursor = page.NextCursor
 	}
 	t.Run("authority-loss-durable", func(t *testing.T) {
-		customer := Actor{ID: "authority-loss-s02", Role: "customer"}
-		operator := Actor{ID: "operations-reviewer-s02", Role: "operator"}
+		customer := identityaccess.VerifiedActor{Subject: "authority-loss-s02", Role: identityaccess.CustomerRole}
+		operator := identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
 		expectError := func(method, path, body string, authority *transitionAuthority, status int, code string) {
 			t.Helper()
 			res := interestCall(NewHTTPHandler(NewService(authority, repo)), method, path, body, "synthetic-authority")
@@ -376,15 +380,15 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d", method, path, res.Code, res.Body, authority.resolves)
 			}
 		}
-		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
-		persisted, e := independentRepo.Read(ctx, customer.ID)
-		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Pending || persisted.Version != 1 {
+		persisted, e := independentRepo.Read(ctx, customer.Subject)
+		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Pending || persisted.Version != 1 {
 			t.Fatalf("unknown application result lost durable state: %+v %v", persisted, e)
 		}
-		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodGet, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
-		path := OperatorCaptainsPath + "/" + customer.ID + "/standing"
+		path := OperatorCaptainsPath + "/" + customer.Subject + "/standing"
 		for _, readPath := range []string{OperatorCaptainsPath + "?status=PENDING", path} {
 			expectError(http.MethodGet, readPath, "", &transitionAuthority{initial: operator, next: operator, revokePermission: true},
 				http.StatusForbidden, "FORBIDDEN")
@@ -392,8 +396,8 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-decision-001","reason":"synthetic authority transition"}`
 		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
-		persisted, e = independentRepo.Read(ctx, customer.ID)
-		if e != nil || persisted.ActorID != customer.ID || persisted.Status != Approved || persisted.Version != 2 {
+		persisted, e = independentRepo.Read(ctx, customer.Subject)
+		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Approved || persisted.Version != 2 {
 			t.Fatalf("unknown decision result lost durable state: %+v %v", persisted, e)
 		}
 		stable := NewHTTPHandler(NewService(&fakeIdentity{actor: operator, allow: true}, repo))
@@ -404,14 +408,14 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		}
 		for _, relation := range []string{"captain_standing_audit", "captain_standing_commands"} {
 			var count int
-			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.ID).Scan(&count); e != nil || count != 1 {
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+relation+" WHERE actor_id=$1", customer.Subject).Scan(&count); e != nil || count != 1 {
 				t.Fatalf("recovery duplicated %s: %d %v", relation, count, e)
 			}
 		}
-		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: ErrUnauthorized},
+		expectError(http.MethodGet, CaptainEligibilityPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
-		captain := Actor{ID: customer.ID, Role: "captain"}
-		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: ErrUnauthorized},
+		captain := identityaccess.VerifiedActor{Subject: customer.Subject, Role: identityaccess.CaptainRole}
+		expectError(http.MethodGet, CaptainStandingPath, "", &transitionAuthority{initial: captain, nextError: identityaccess.ErrUnauthorized},
 			http.StatusUnauthorized, "UNAUTHORIZED")
 	})
 }

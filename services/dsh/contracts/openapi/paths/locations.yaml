@@ -9,6 +9,7 @@ paths:
         No serviceability or delivery authorization is implied.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: after
           in: query
@@ -33,6 +34,7 @@ paths:
       description: A missing address and an address outside the current Customer scope return the same response.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: addressID
           in: path
@@ -72,6 +74,7 @@ paths:
         the decoded address text limits; valid escaped Unicode is admitted within that bound.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: addressID
           in: path

@@ -50,6 +50,8 @@ paths:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1preparation'
   /v1/stores/{storeID}/orders:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders'
+  /v1/operators/order-stage-targets/{mode}/{stage}:
+    $ref: './paths/orders.yaml#/paths/~1v1~1operators~1order-stage-targets~1{mode}~1{stage}'
   /v1/customers/me/orders:
     $ref: './paths/orders.yaml#/paths/~1v1~1customers~1me~1orders'
   /v1/stores/mine:
@@ -144,6 +146,10 @@ paths:
     $ref: './paths/operational-policies.yaml#/paths/~1v1~1operators~1cities~1{cityID}~1fulfillment-policy~1{relation}'
 components:
   securitySchemes:
+    BrowserOwnerGrant:
+      type: http
+      scheme: bearer
+      description: Identity-issued short-lived grant for one admitted role-bound DSH operation.
     OpaqueSession:
       type: http
       scheme: bearer
@@ -196,6 +202,12 @@ components:
         description: { type: string, maxLength: 1000 }
         published: { type: boolean }
         version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    PolicyAuditReason:
+      type: string
+      minLength: 1
+      maxLength: 300
+      pattern: '^[^\u0000]+$'
+      description: Nonblank after owner Unicode whitespace trimming. NUL cannot be stored in PostgreSQL text. The owner retains the original submitted text bound and normalizes the committed reason.
     CityFulfillmentPolicy:
       type: object
       additionalProperties: false
@@ -210,7 +222,7 @@ components:
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
       if:
         properties:
@@ -237,7 +249,7 @@ components:
           maxItems: 3
           uniqueItems: true
           items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
     MerchantCatalogImportChange:
       type: object
       additionalProperties: false
@@ -270,7 +282,7 @@ components:
         runId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
         sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
         total: { type: integer, minimum: 1, maximum: 5000 }
-        processed: { type: integer, minimum: 0, maximum: 5000 }
+        processed: { type: integer, minimum: 0, maximum: 5000, description: Number of durably processed rows. Zero or a complete multiple of 25 until all rows are processed; the final chunk may be shorter. }
         accepted: { type: integer, minimum: 0, maximum: 5000, description: Accepted rows across the entire processed run. }
         held: { type: integer, minimum: 0, maximum: 5000, description: Held rows across the entire processed run. }
         failed: { type: integer, minimum: 0, maximum: 5000, description: Failed rows across the entire processed run. The three counts sum to processed independently of pagination. }
@@ -324,7 +336,7 @@ components:
     MerchantCatalogOffer:
       type: object
       additionalProperties: false
-      required: [id, storeId, productId, name, variantId, priceYer, stockUnits, draftVersion, productActive, variantSellable, requiredAttributesValid, published, available]
+      required: [id, storeId, productId, name, variantId, priceYer, stockUnits, draftVersion, draftEditable, productActive, variantSellable, requiredAttributesValid, published, available]
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
@@ -338,6 +350,9 @@ components:
         priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
         stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
         draftVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        draftEditable:
+          type: boolean
+          description: DSH-owned edit eligibility at the represented snapshot, including original draft creation provenance and an incrementable version. Replayed command receipts describe the original result, not current authority. Every mutation rechecks current Store access, state and version.
         productActive: { type: boolean }
         variantSellable: { type: boolean }
         requiredAttributesValid: { type: boolean }
@@ -804,8 +819,8 @@ components:
             pausedUntil:
               type: string
               format: date-time
-              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,9})?Z$'
-              description: DSH pause expiry in UTC at review time. Weekly hours and checkout requirements still apply after expiry.
+              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6}0{0,3})?Z$'
+              description: DSH persisted pause expiry in UTC at review time, exact to PostgreSQL microseconds with optional zero padding up to nine fractional digits. Weekly hours and checkout requirements still apply after expiry.
           dependentSchemas:
             pausedUntil:
               properties:
@@ -929,7 +944,7 @@ components:
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryEntry:
       type: object
@@ -942,13 +957,15 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
         updatedAt: { type: string, format: date-time }
     StoreRegistrationPolicyHistoryPage:
       type: object
       additionalProperties: false
-      required: [entries]
+      required: [cityId, relation, entries]
       properties:
+        cityId: { $ref: '#/components/schemas/PublicId' }
+        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
         entries:
           type: array
           maxItems: 50
@@ -966,7 +983,7 @@ components:
         enabled: { type: boolean }
         termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
         termsText: { type: string, minLength: 1, maxLength: 4000 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
     StoreRegistrationPolicyResult:
       type: object
       additionalProperties: false
@@ -1143,8 +1160,18 @@ components:
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
         changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { type: string, minLength: 1, maxLength: 300 }
+        changeReason: { $ref: '#/components/schemas/PolicyAuditReason' }
         updatedAt: { type: string, format: date-time }
+    CityStoreOperationalPolicyState:
+      oneOf:
+        - $ref: '#/components/schemas/CityStoreOperationalPolicy'
+        - type: object
+          additionalProperties: false
+          required: [cityId, version]
+          properties:
+            cityId: { $ref: '#/components/schemas/PublicId' }
+            version: { type: integer, const: 0 }
+          description: Verified active city without an operational policy; no default limits or Store eligibility.
     CityStoreOperationalPolicyHistoryPage:
       type: object
       additionalProperties: false
@@ -1165,7 +1192,7 @@ components:
         expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990, description: 0 only for deliberate first provisioning }
         maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
         maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+        reason: { $ref: '#/components/schemas/PolicyAuditReason' }
     CityStoreOperationalPolicyResult:
       type: object
       additionalProperties: false
@@ -1387,20 +1414,52 @@ components:
           then:
             properties:
               expectedVersion: { maximum: 9007199254740989 }
+    CaptainInterestContactText:
+      type: string
+      minLength: 1
+      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff](?:[^\u0000-\u001f\u007f-\u009f\u200b\ufeff]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff])?$'
+      description: Exact Unicode scalar text without edge Unicode White_Space, C0/C1 controls, U+200B or U+FEFF. Owner wire admission also rejects malformed Unicode.
+    CaptainInterestVehicleType:
+      type: string
+      enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE]
+    CaptainInterestPhoneType:
+      type: string
+      enum: [SMART, BASIC, NONE]
+    CaptainInterestFieldRules:
+      description: Conditional fields of one Captain interest registration, not role or standing admission.
+      allOf:
+        - if:
+            properties:
+              vehicleType: { enum: [MOTORCYCLE, ELECTRIC] }
+            required: [vehicleType]
+          then: { required: [plateRegistered] }
+          else: { not: { required: [plateRegistered] } }
+        - if:
+            properties:
+              experienced: { const: false }
+            required: [experienced]
+          then:
+            properties:
+              experienceDetails: { const: '' }
     CaptainInterestInput:
       type: object
       additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/CaptainInterestFieldRules'
       required: [name, phone, city, district, vehicleType, phoneType, experienced]
       properties:
-        name: { type: string, minLength: 4, maxLength: 100 }
+        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
         phone: { type: string, pattern: '^([+]967|967)?7[0-9]{8}$' }
-        city: { type: string, minLength: 2, maxLength: 80 }
-        district: { type: string, minLength: 2, maxLength: 100 }
-        vehicleType: { type: string, enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE] }
+        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
+        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
+        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
         plateRegistered: { type: boolean }
-        phoneType: { type: string, enum: [SMART, BASIC, NONE] }
+        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
         experienced: { type: boolean }
-        experienceDetails: { type: string, maxLength: 200 }
+        experienceDetails:
+          anyOf:
+            - { const: '' }
+            - { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
     CaptainInterestReceived:
       type: object
       additionalProperties: false
@@ -1415,18 +1474,20 @@ components:
     CaptainInterestRecord:
       type: object
       additionalProperties: false
+      allOf:
+        - $ref: '#/components/schemas/CaptainInterestFieldRules'
       required: [id, name, phone, city, district, vehicleType, phoneType, experienced, contacted, createdAt]
       properties:
         id: { $ref: '#/components/schemas/CaptainInterestId' }
-        name: { type: string, minLength: 4, maxLength: 100 }
+        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
         phone: { type: string, pattern: '^7[0-9]{8}$' }
-        city: { type: string, minLength: 2, maxLength: 80 }
-        district: { type: string, minLength: 2, maxLength: 100 }
-        vehicleType: { type: string, enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE] }
+        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
+        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
+        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
         plateRegistered: { type: boolean }
-        phoneType: { type: string, enum: [SMART, BASIC, NONE] }
+        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
         experienced: { type: boolean }
-        experienceDetails: { type: string, maxLength: 200 }
+        experienceDetails: { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
         contacted: { type: boolean }
         createdAt: { type: string, format: date-time }
     CaptainInterestPage:
@@ -1764,6 +1825,16 @@ components:
       content:
         application/json:
           schema: { $ref: '#/components/schemas/StoreOperationalError' }
+    CatalogInvalidChange:
+      description: Invalid or unsupported catalog request or command
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [code]
+            properties:
+              code: { type: string, const: INVALID_OPERATIONAL_CHANGE }
     StoreInvalidChange:
       description: Invalid or unsupported Store operational command
       content:

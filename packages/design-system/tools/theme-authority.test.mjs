@@ -1,12 +1,13 @@
 import assert from "node:assert/strict";
 import { existsSync, readFileSync } from "node:fs";
 import test from "node:test";
-import { alpha, brandRoots } from "../src/brand/colors.ts";
+import { alpha, brandRoots, brandScale, colorRoles, neutralScale, statusScale } from "../src/brand/colors.ts";
 import {
   darkThemeColors, isThemePreference, lightThemeColors, resolveTheme,
   resolveThemeName, themePreferences, themes,
 } from "../src/semantics/themes.ts";
-import { themeToCssVariables } from "../src/web/css-projection.ts";
+import { generateThemeCss, themeToCssVariables } from "../src/web/css-projection.ts";
+import { verifyGeneratedThemeCss } from "./generate-theme-css.mjs";
 
 const root = new URL("../../../", import.meta.url);
 const read = path => readFileSync(new URL(path, root), "utf8");
@@ -90,6 +91,7 @@ for (const [name, colors] of Object.entries(themes)) {
 }
 
 test("both browser projections expose the same semantic variables without renderer-owned scales", () => {
+  verifyGeneratedThemeCss();
   const light = themeToCssVariables(lightThemeColors);
   const dark = themeToCssVariables(darkThemeColors);
   assert.deepEqual(Object.keys(light).sort(), Object.keys(dark).sort());
@@ -104,7 +106,7 @@ test("both browser projections expose the same semantic variables without render
 
 test("Operator and mobile renderers consume the one semantic authority", () => {
   const layout = read("apps/control-panel/app/layout.tsx");
-  const provider = read("apps/control-panel/app/providers.tsx");
+  const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
   assert.match(layout, /import "@bthwani\/design-system\/theme\.css"/);
   assert.match(provider, /from "@bthwani\/design-system\/theme"/);
   assert.match(provider, /direction="rtl"/);
@@ -128,8 +130,29 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
 });
 
 test("Operator delegates preference admission and resolution to the semantic owner", () => {
-  const provider = read("apps/control-panel/app/providers.tsx");
+  const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
   assert.match(provider, /import\s*\{[^}]*\bisThemePreference\b[^}]*\}\s*from "@bthwani\/design-system\/theme"/s);
   assert.match(provider, /\bresolveThemeName\(pref,/);
   assert.doesNotMatch(provider, /\?\s*"light"\s*:\s*"system"|:\s*"light"\s*\}\)|as\s+AppearancePreference/);
+});
+
+test("the complete authored palette and preference vocabulary are immutable across all projections", () => {
+  const css = generateThemeCss();
+  const records = [brandRoots, brandScale, ...Object.values(brandScale), colorRoles, neutralScale,
+    statusScale, themes, lightThemeColors, darkThemeColors, themePreferences];
+  for (const record of records) {
+    assert.ok(Object.isFrozen(record));
+    const key = Object.keys(record)[0];
+    const original = record[key];
+    assert.throws(() => { record[key] = "synthetic-unadmitted"; }, TypeError);
+    assert.throws(() => { delete record[key]; }, TypeError);
+    assert.throws(() => Object.defineProperty(record, "extra", { value: "synthetic" }), TypeError);
+    assert.equal(record[key], original);
+  }
+  assert.throws(() => themePreferences.push("synthetic-unadmitted"), TypeError);
+  assert.equal(isThemePreference("synthetic-unadmitted"), false);
+  assert.equal(resolveTheme("light").brandAction, brandRoots.brandAction);
+  assert.equal(resolveTheme("dark").brandAction, brandRoots.brandAction);
+  assert.equal(colorRoles.actionBackground, brandScale.action[700]);
+  assert.equal(generateThemeCss(), css);
 });

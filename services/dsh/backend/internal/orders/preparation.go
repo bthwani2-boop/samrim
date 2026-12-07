@@ -1,6 +1,10 @@
 package orders
 
-import "errors"
+import (
+	"errors"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+)
 
 // FulfillmentMode is frozen at Order confirmation; preparation cannot replace it.
 type FulfillmentMode string
@@ -51,8 +55,6 @@ var (
 	ErrReadiness       = errors.New("order adjustment readiness not established")
 )
 
-const maxVersion int64 = 9007199254740991
-
 // Progress is the deterministic part of the single Order lifecycle.
 // A future transactional owner must load it from durable state, verify current
 // actor/Store scope, derive readiness from actual owner facts, and atomically
@@ -79,18 +81,25 @@ func (p Progress) readyStage() Stage {
 
 func (p Progress) valid() bool {
 	ready := p.readyStage()
-	if ready == "" || p.Version < 1 || p.Version > maxVersion {
+	if ready == "" || !jsonwire.ValidVersion(p.Version) {
 		return false
 	}
 	switch p.Stage {
-	case Created, MerchantAccepted, Preparing, Rejected, Cancelled:
+	case Created:
+		return p.Version == 1
+	case MerchantAccepted:
+		return p.Version == 2
+	case Preparing:
+		return p.Version == 3
+	case Rejected, Cancelled:
+		// Terminal states are recognized only to deny further preparation.
 		return true
 	case Delivered:
 		return p.Mode != CustomerPickup
 	case PickedUp:
 		return p.Mode == CustomerPickup
 	default:
-		return p.Stage == ready
+		return p.Stage == ready && p.Version == 4
 	}
 }
 
@@ -101,7 +110,7 @@ func (p Progress) AdvancePreparation(expectedVersion int64, action PreparationAc
 	if !p.valid() {
 		return p, ErrInvalidProgress
 	}
-	if expectedVersion != p.Version || p.Version == maxVersion {
+	if expectedVersion != p.Version || p.Version == jsonwire.MaxExactInteger {
 		return p, ErrVersion
 	}
 	var next Stage

@@ -6,7 +6,7 @@ import { createMerchantCatalogDraft, listMerchantCatalog, parseMerchantCatalogDr
 const fixtureBearer = Buffer.alloc(32, 7).toString("base64url");
 const offer = {
   id: "of-a", storeId: "store-a", productId: "p-a", name: "مادة تجريبية",
-  variantId: "v-a", priceYer: "1200", stockUnits: 0, draftVersion: 1, productActive: false,
+  variantId: "v-a", priceYer: "1200", stockUnits: 0, draftVersion: 1, draftEditable: true, productActive: false,
   variantSellable: false, requiredAttributesValid: false, published: false, available: false,
 };
 const page = { actorId: "merchant-a", storeId: "store-a", items: [offer] };
@@ -19,7 +19,7 @@ test("private draft is visible only in its exact owner actor and Store scope", (
   assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, storeId: "store-b" }] }, "merchant-a", "store-a"));
 });
 test("private catalog distinguishes shared identity without admitting a foreign Store offer", () => {
-  const shared = { ...offer, productScope: "SHARED" };
+  const shared = { ...offer, productScope: "SHARED", draftEditable: false };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [shared] }, "merchant-a", "store-a").items, [shared]);
   for (const item of [{ ...shared, productScope: "GLOBAL" }, { ...shared, storeId: "store-b" }]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, items: [item] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
@@ -340,7 +340,7 @@ test("draft history reads one scoped loopback owner and rejects foreign or non-d
 });
 
 test("catalog status projection distinguishes eligible, unpublished, unavailable and stockout rows", () => {
-  const available = { ...offer, published: true, available: true, productActive: true,
+  const available = { ...offer, published: true, available: true, productActive: true, draftEditable: false,
     variantSellable: true, requiredAttributesValid: true, stockUnits: 1 };
   for (const [row, status] of [[available, "available"], [available, "published"], [offer, "unpublished"],
     [{ ...available, available: false }, "unavailable"], [{ ...available, stockUnits: 0 }, "stockout"]]) {
@@ -470,8 +470,18 @@ test("catalog owner projection admits only exact database stock and revision dom
   ]) {
     assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, ...invalid }] }, "merchant-a", "store-a"), { message: "OWNER_RESPONSE_INVALID" });
   }
-  const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER };
+  const terminal = { ...offer, stockUnits: 2147483647, draftVersion: Number.MAX_SAFE_INTEGER, draftEditable: false };
   assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [terminal] }, "merchant-a", "store-a").items, [terminal]);
+});
+
+test("catalog projection requires the original owner edit decision; inactive is not proof of creation", () => {
+  const denied = { ...offer, draftEditable: false };
+  assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [denied] }, "merchant-a", "store-a").items, [denied]);
+  const { draftEditable, ...missing } = offer;
+  assert.equal(draftEditable, true);
+  for (const row of [missing, { ...offer, draftEditable: "true" }, { ...offer, draftEditable: null }]) {
+    assert.throws(() => parseMerchantCatalogPage({ ...page, items: [row] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+  }
 });
 
 test("catalog history rejects sparse arrays instead of reporting incomplete owner history as valid", () => {
@@ -598,15 +608,22 @@ test("shared variants use owner-bound keyset, never a Store peer's offer", async
   ]) assert.throws(()=>parse(invalid,{limit:invalid.items.length}),{code:"OWNER_RESPONSE_INVALID"});
   assert.throws(()=>parse(first,{limit:1,cursor:"variant-a"}),{code:"OWNER_RESPONSE_INVALID"});
   assert.throws(()=>parse(first,{limit:1,status:"published"}),{code:"OWNER_RESPONSE_INVALID"});
+  const attached = {...first,items:[{...row,offerId:"offer-a"}]};
+  assert.deepEqual(parse(first,{limit:1,status:"not-offered"}),first);
+  assert.deepEqual(parse(attached,{limit:1,status:"offered"}),attached);
+  assert.throws(()=>parse(first,{limit:1,status:"offered"}),{code:"OWNER_RESPONSE_INVALID"});
+  assert.throws(()=>parse(attached,{limit:1,status:"not-offered"}),{code:"OWNER_RESPONSE_INVALID"});
   let calls=0;
   t.mock.method(globalThis,"fetch",async (url,init)=>{
     calls++;
     assert.equal(new URL(url).pathname,"/v1/stores/store-a/catalog/shared-variants");
     assert.equal(new URL(url).searchParams.get("q"),"Rice%_");
+    assert.equal(new URL(url).searchParams.get("status"),"not-offered");
     assert.equal(init.credentials,"omit");
     return Response.json(first,{headers:{"Cache-Control":"no-store"}});
   });
-  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{query:"Rice%_",limit:1}),first);
+  assert.deepEqual(await listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,
+    {query:"Rice%_",limit:1,status:"not-offered"}),first);
   await assert.rejects(()=>listMerchantSharedVariants("http://127.0.0.1:3202","store-a","merchant-a",fixtureBearer,{status:"published"}),{code:"INVALID_REQUEST"});
   assert.equal(calls,1);
 });
@@ -615,7 +632,7 @@ test("shared attachment accepts only the original owner receipt and exact status
   const {attachMerchantSharedVariant,parseMerchantSharedOfferResult,prepareMerchantSharedOffer}=await import("./merchant-catalog.ts");
   const command={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
   const item={...offer,productId:"shared-a",variantId:command.variantId,name:command.name,priceYer:command.priceYer,
-    stockUnits:command.stockUnits,productScope:"SHARED",productActive:true,variantSellable:true,requiredAttributesValid:true};
+    stockUnits:command.stockUnits,productScope:"SHARED",draftEditable:false,productActive:true,variantSellable:true,requiredAttributesValid:true};
   const body={offer:item,replay:false};
   const parse=(v)=>parseMerchantSharedOfferResult(v,"store-a",command);
   assert.deepEqual(parse(body),body);
@@ -666,5 +683,110 @@ test("catalog owner text rejects impossible PostgreSQL text and over-limit field
         assert.throws(() => parseMerchantCatalogPage({ ...page, items: [{ ...offer, [field]: value }] }, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
       });
     }
+  }
+});
+
+test("All Merchant Catalog browser operations retain exact owner authority and receipt semantics", async t => {
+  const {createBrowserMerchantCatalog}=await import("./merchant-catalog.ts");
+  const {createBrowserMerchantCatalogImport}=await import("./catalog-import.ts");
+  const identity="http://identity.bthwani.localhost:3211",origin="http://dsh.bthwani.localhost:3212";
+  const prior=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
+  const actorId="merchant-a",storeId="store-a",familyId="12345678-1234-4234-8234-123456789abc",successor="12345678-1234-4234-8234-123456789abd";
+  const session={actorId,role:"merchant",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const sdk=createBrowserMerchantCatalog(identity,origin,session),run=createBrowserMerchantCatalogImport(identity,origin,session);
+  const signal=()=>new AbortController().signal,grant=Buffer.alloc(68,7).toString("base64url");
+  const draft={operationId:"create-draft-001",name:offer.name,priceYer:offer.priceYer,stockUnits:offer.stockUnits};
+  const edit={...draft,operationId:"edit-draft-001",expectedVersion:1,stockUnits:1};
+  const shared={operationId:"attach-variant-0001",variantId:"variant-a",name:"Rice",priceYer:"100",stockUnits:7};
+  const attached={...offer,productId:"shared-a",variantId:shared.variantId,name:shared.name,priceYer:shared.priceYer,stockUnits:shared.stockUnits,productScope:"SHARED",draftEditable:false,productActive:true,variantSellable:true,requiredAttributesValid:true};
+  const sharedPage={actorId,storeId,items:[{productId:"shared-a",variantId:"variant-a",name:"Rice",offerId:null}]};
+  const summary={actorId,storeId,totalOffers:1,publishedOffers:0,availableOffers:0,unavailableOffers:0,stockoutOffers:0};
+  const history={actorId,storeId,offerId:offer.id,entries:[]};
+  const runId="run-0001",sourceSha256="a".repeat(64);
+  const manifest={sourceSha256,rows:[{row:2,name:offer.name,priceYer:offer.priceYer,stockUnits:"1",offerId:offer.id,expectedVersion:1}]};
+  const initial={actorId,storeId,runId,sourceSha256,total:1,processed:0,accepted:0,held:0,failed:0,offset:0,outcomes:[]};
+  const complete={...initial,processed:1,accepted:1,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:offer.id,resultVersion:2}]};
+  const path="/v1/stores/"+storeId;
+  const rows=[
+    ["listCurrentMerchantStoreCatalog","GET",path+"/catalog?limit=20&q="+encodeURIComponent("Rice"),undefined,page,200,()=>sdk.list(storeId,signal(),{limit:20,query:"Rice"})],
+    ["listCurrentMerchantSharedVariants","GET",path+"/catalog/shared-variants",undefined,sharedPage,200,()=>sdk.shared(storeId,signal())],
+    ["createCurrentMerchantCatalogDraft","POST",path+"/catalog",draft,{offer,replay:false},201,()=>sdk.create(storeId,draft,signal())],
+    ["attachCurrentMerchantSharedVariant","POST",path+"/catalog/shared-offers",shared,{offer:attached,replay:false},201,()=>sdk.attach(storeId,shared,signal())],
+    ["updateCurrentMerchantCatalogDraft","PATCH",path+"/catalog/"+offer.id,edit,{offer:{...offer,stockUnits:1,draftVersion:2},replay:false},200,()=>sdk.edit(storeId,offer.id,edit,signal())],
+    ["readCurrentMerchantInventorySummary","GET",path+"/inventory-summary",undefined,summary,200,()=>sdk.inventory(storeId,signal())],
+    ["readCurrentMerchantCatalogDraftHistory","GET",path+"/catalog/"+offer.id+"/draft-history?limit=20",undefined,history,200,()=>sdk.history(storeId,offer.id,signal())],
+    ["readMerchantCatalogImport","GET",path+"/catalog-imports/"+runId,undefined,initial,200,()=>run(storeId,runId,"GET",signal())],
+    ["startMerchantCatalogImport","PUT",path+"/catalog-imports/"+runId,manifest,initial,200,()=>run(storeId,runId,"PUT",signal(),manifest)],
+    ["advanceMerchantCatalogImport","PATCH",path+"/catalog-imports/"+runId,undefined,complete,200,()=>run(storeId,runId,"PATCH",signal())],
+  ];
+  const json=(value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  let row,current=familyId,mode="valid",sent=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return json({enabled:true,renewalRequired:false,session:{actorId,role:"merchant",sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+familyId);
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,origin+row[2]);assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost")throw Error("owner reply lost");
+    if(mode==="replace")current=successor;
+    return json(row[4],mode==="wrong-status"?200:row[5]);
+  });
+  for(row of rows)assert.deepEqual((await row[6]()).value,row[4],row[0]);
+  row=rows[2];mode="wrong-status";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  row=rows[9];mode="lost";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";
+  await assert.rejects(row[6](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[6](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
+});
+
+test("catalog admission rejects impossible positive draft edit evidence without deriving a positive owner decision", async t => {
+  const contradictions = [
+    { productScope: "SHARED" }, { productActive: true }, { variantSellable: true },
+    { requiredAttributesValid: true }, { published: true }, { available: true },
+    { draftVersion: Number.MAX_SAFE_INTEGER },
+  ];
+  for (const change of contradictions) {
+    const invalid = { ...offer, ...change };
+    const body = { ...page, items: [invalid] };
+    assert.throws(() => parseMerchantCatalogPage(body, "merchant-a", "store-a"), { code: "OWNER_RESPONSE_INVALID" });
+    const denied = { ...invalid, draftEditable: false };
+    assert.deepEqual(parseMerchantCatalogPage({ ...page, items: [denied] }, "merchant-a", "store-a").items, [denied]);
+  }
+  const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(
+    { ...page, items: [{ ...offer, published: true }] }, { headers: { "Cache-Control": "no-store" } }));
+  await assert.rejects(listMerchantCatalog("http://127.0.0.1:3202", "store-a", "merchant-a", fixtureBearer), { code: "OWNER_RESPONSE_INVALID" });
+  assert.equal(fetch.mock.callCount(), 1);
+});
+
+test("merchant draft, edit and shared authoring use one canonical text domain", async () => {
+  const { catalogText } = await import("./catalog-admission.ts");
+  const { prepareMerchantSharedOffer } = await import("./merchant-catalog.ts");
+  for (const [name, canonical, valid] of [
+    ["name", "name", true],
+    ["\u0085name\u2003", "name", true],
+    ["name\uFEFF", "name\uFEFF", true],
+    ["\u{1f600}".repeat(160), "\u{1f600}".repeat(160), true],
+    ["\u{1f600}".repeat(161), "", false],
+    ["\u0085", "", false], ["a\u0000b", "", false], ["a\u0081b", "", false], ["a\ud800b", "", false],
+  ]) {
+    const draft = { ...draftCommand, name };
+    const edit = { ...edited, name };
+    const shared = { ...draft, variantId: "variant-a" };
+    assert.equal(validMerchantCatalogDraft(draft), valid);
+    assert.equal(validMerchantCatalogDraftEdit(edit), valid);
+    assert.equal(catalogText(canonical, 160), valid);
+    if (valid && name === canonical) assert.equal(prepareMerchantSharedOffer(shared).name, name);
+    else assert.throws(() => prepareMerchantSharedOffer(shared));
   }
 });

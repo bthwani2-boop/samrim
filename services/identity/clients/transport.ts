@@ -1,188 +1,25 @@
-import { decodeHTTPText, discardResponse, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
+import { createHttpDeadline, decodeHTTPText, discardResponse, type HttpDeadline, parseJSONDocument, readBoundedBody } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
-import type { IssuedRoleSession, VerifiedIdentitySession } from "./types.ts";
+import type { IdentityRole } from "./identity-evidence.ts";
+import { isIdentityCredential, isOperatorActorId } from "./identity-evidence.ts";
+import { type IdentityOperatorPermission, identityOperatorPermissions } from "./operator-permission-evidence.ts";
+import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, endpoint } from "./owner-endpoint.ts";
+import { confirmedOwnerError, IdentityClientError, type Method } from "./owner-response.ts";
 
-export class IdentityClientError extends Error {
-  readonly status: number;
-  readonly code: string;
-  readonly retryAfterSeconds?: number;
-
-  constructor(status: number, code: string, retryAfter?: string | null) {
-    super(code);
-    this.name = "IdentityClientError";
-    this.status = status;
-    this.code = code;
-    if (status === 429 && code === "PHONE_CHALLENGE_LIMIT" &&
-        typeof retryAfter === "string" && /^[1-9][0-9]{0,2}$/.test(retryAfter) && Number(retryAfter) <= 900) {
-      this.retryAfterSeconds = Number(retryAfter);
-    }
-  }
-}
-
-type Method = "GET" | "POST" | "PATCH" | "DELETE";
 type Payload = Record<string, string | number>;
+type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };
 type Representation = "json" | "empty";
+type BrowserOperation = "beginBrowserOperatorBootstrap" | "finishBrowserOperatorBootstrap" | "beginBrowserOperatorRecovery" | "finishBrowserOperatorRecovery" | "reviewBrowserOriginalOperatorPermissions" | "manageBrowserOriginalOperatorPermission" | "getBrowserOperatorAccess" | "getBrowserSession" | "verifyBrowserPhoneSession" | "beginBrowserOperatorPasskey" | "finishBrowserOperatorPasskey" | "renewBrowserSession" | "revokeBrowserSession" | "issueBrowserOwnerGrant";
+
 type RequestScope = Readonly<{
   signal: AbortSignal;
   caller: AbortSignal | undefined;
   mutation: boolean;
-  expires: number;
+  deadline: HttpDeadline;
 }>;
 
-const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
-export function isIdentityCredential(value: unknown): value is string {
-  return typeof value === "string" && value.length === 43 && credential.test(value);
-}
 const responseByteLimit = 16_384;
 const responseBodyBudget = 5_000;
-/** The complete operation-specific owner refusal boundary. A received status
- * alone is not a receipt: the original method/path and exact JSON error must
- * agree. A missing or contradictory response never confirms a mutation. */
-function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
-  const failure = record(value);
-  if (!failure || !exactKeys(failure, ["error"]) || typeof failure.error !== "string") return undefined;
-  const code = failure.error;
-  const matches = (name: keyof typeof identityOperations) => {
-    const operation = identityOperations[name];
-    return operation.method === method && operation.path === path;
-  };
-
-  const phoneIssue = matches("issueCustomerPhoneChallenge");
-  const phoneVerify = matches("verifyCustomerPhoneChallenge");
-  const merchantAdmit = matches("admitVerifiedCurrentCustomerAsMerchant");
-  const merchantResume = matches("resumeVerifiedCurrentCustomerMerchantSession");
-  const captainAdmit = matches("admitVerifiedCustomerAsApprovedCaptain");
-  const captainResume = matches("resumeApprovedCaptainRoleSession");
-  const permissionRead = method === "GET" &&
-    /^\/v1\/operators\/(?:me\/permissions\/[A-Za-z0-9_-]+|[A-Za-z0-9_-]+\/permissions)$/.test(path);
-  const permissionWrite = method === "PATCH" &&
-    /^\/v1\/operators\/[A-Za-z0-9_-]+\/permissions\/[A-Za-z0-9_-]+$/.test(path);
-
-  // Shared envelope/availability failures are still constrained by code.
-  if (status === 400) return code === "INVALID_REQUEST" ? code : undefined;
-  if (status === 401) return !phoneIssue && code === "UNAUTHORIZED" ? code : undefined;
-  if (status === 503) return code === "OWNER_UNAVAILABLE" ? code : undefined;
-
-  switch (code) {
-    case "FORBIDDEN":
-      return status === 403 && (phoneIssue || phoneVerify || permissionRead || permissionWrite) ? code : undefined;
-    case "VERIFICATION_REQUIRED":
-      return status === 403 && (merchantAdmit || merchantResume || captainAdmit || captainResume) ? code : undefined;
-    case "MERCHANT_NOT_ACTIVE":
-      return status === 403 && merchantResume ? code : undefined;
-    case "CAPTAIN_NOT_APPROVED":
-      return status === 403 && (captainAdmit || captainResume) ? code : undefined;
-    case "CAPTAIN_NOT_ACTIVE":
-      return status === 403 && captainResume ? code : undefined;
-    case "NOT_FOUND":
-      return status === 404 && (permissionRead || permissionWrite) ? code : undefined;
-    case "SESSION_CONTEXT_CHANGED":
-      return status === 409 && contextBound && (matches("revokePersistentIdentitySession") || matches("rotatePersistentIdentitySession")) ? code : undefined;
-    case "ALREADY_PROVISIONED":
-      return status === 409 && (merchantAdmit || captainAdmit) ? code : undefined;
-    case "CONFLICT":
-      return status === 409 && (permissionWrite || matches("establishPersistentIdentitySession") ||
-        matches("rotatePersistentIdentitySession")) ? code : undefined;
-    case "PHONE_CHALLENGE_LIMIT":
-      return status === 429 && phoneIssue ? code : undefined;
-    default:
-      return undefined;
-  }
-}
-
-function endpoint(origin: string, path: string): URL {
-  if (typeof origin !== "string") {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
-  }
-  let base: URL;
-  try {
-    base = new URL(origin);
-  } catch {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_INVALID");
-  }
-
-  // Admit the configured origin as written, not a normalized alias.
-  const localHttp = base.protocol === "http:" &&
-    ["localhost", "127.0.0.1", "10.0.2.2"].includes(base.hostname);
-  if (base.port === "0" || !(base.protocol === "https:" || localHttp) ||
-      (origin !== base.origin && origin !== base.origin + "/")) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-
-  // Generated Identity operations and validated permission identifiers use
-  // literal ASCII segments only. No query, fragment or encoded route alias.
-  if (typeof path !== "string" || !/^\/[A-Za-z0-9_-]+(?:\/[A-Za-z0-9_-]+)*$/.test(path)) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-  const target = new URL(path, base);
-  if (target.href !== base.origin + path) {
-    throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
-  }
-  return target;
-}
-
-function record(value: unknown): Record<string, unknown> | null {
-  return value && typeof value === "object" && !Array.isArray(value)
-    ? value as Record<string, unknown> : null;
-}
-
-export function exactKeys(value: Record<string, unknown>, fields: readonly string[]): boolean {
-  return Object.keys(value).length === fields.length && fields.every(key => Object.hasOwn(value, key));
-}
-
-/** Identity Go emits RFC3339 timestamps with at most nanosecond precision.
- * Validate the local calendar before conversion: Date.parse normalizes
- * impossible days and 24:00 instead of rejecting them.
- */
-export function sessionExpiryMilliseconds(value: unknown): number | null {
-  if (typeof value !== "string") return null;
-  const match = /^(\d{4}-\d{2}-\d{2}T(?:[01]\d|2[0-3]):[0-5]\d:[0-5]\d)(?:\.(\d{1,9}))?(Z|[+-](?:[01]\d|2[0-3]):[0-5]\d)$/.exec(value);
-  if (!match || match[0] !== value) return null;
-  const [, wall = "", fraction = "", zone = ""] = match;
-  const local = Date.parse(wall + "Z");
-  if (!Number.isFinite(local) || new Date(local).toISOString().slice(0, 19) !== wall) return null;
-  const instant = Date.parse(wall + zone);
-  if (!Number.isFinite(instant)) return null;
-  // Browser clocks compare milliseconds; truncate rather than extending expiry.
-  return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
-}
-
-export function validSessionExpiry(value: unknown): value is string {
-  const expiry = sessionExpiryMilliseconds(value);
-  return expiry !== null && expiry > Date.now();
-}
-
-export function isIdentityActorId(value: unknown): value is string {
-  // Match the owner's UTF-8 byte domain without depending on native/web
-  // availability of TextEncoder or replacing malformed UTF-16 input.
-  if (typeof value !== "string" || !value || value.length > 128 ||
-      /^\p{White_Space}|\p{White_Space}$/u.test(value) ||
-      /[\p{Cc}\p{Cs}]/u.test(value)) return false;
-  let bytes = 0;
-  for (const scalar of value) {
-    const code = scalar.charCodeAt(0);
-    bytes += scalar.length === 2 ? 4 : code <= 0x7f ? 1 : code <= 0x7ff ? 2 : 3;
-    if (bytes > 128) return false;
-  }
-  return true;
-}
-
-export function sessionFrom(value: unknown): VerifiedIdentitySession {
-  const session = record(value);
-  if (!session || !exactKeys(session, ["actorId", "role", "sessionExpiresAt"]) ||
-      !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
-      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  return session as unknown as VerifiedIdentitySession;
-}
-
-export function issuedSessionFrom(value: unknown): IssuedRoleSession {
-  const session = record(value);
-  if (!session || !exactKeys(session, ["accessToken", "sessionExpiresAt"]) ||
-      !isIdentityCredential(session.accessToken) ||
-      !validSessionExpiry(session.sessionExpiresAt)) throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  return session as unknown as IssuedRoleSession;
-}
 
 function requestBudget(method: Method, path: string, cleanup: boolean): number {
   const operations = identityOperations;
@@ -206,7 +43,7 @@ function invalidReply(scope: RequestScope): IdentityClientError {
 // The complete owner exchange has one monotonic lifetime. The timer wakes
 // stalled IO; a queued timer alone cannot establish that a receipt is current.
 function current(scope: RequestScope): boolean {
-  return !scope.signal.aborted && !scope.caller?.aborted && performance.now() < scope.expires;
+  return !scope.signal.aborted && !scope.caller?.aborted && scope.deadline.remaining() > 0;
 }
 
 function assertCurrent(scope: RequestScope): void {
@@ -219,7 +56,7 @@ async function receive(
 ): Promise<unknown> {
   return readBoundedBody(reply, {
     mode: representation, maxBytes: representation === "empty" ? 0 : responseByteLimit,
-    timeoutMs: responseBodyBudget, expiresAt: scope.expires, signal: scope.signal,
+    timeoutMs: responseBodyBudget, deadline: scope.deadline, signal: scope.signal,
     allowEncoded: true, boundEncoded: true, canonicalEmptyLength: true, allowEmptyChunks: true,
     admitHeaders(headers) {
       // The original contract defines an exact challenge on authenticated
@@ -233,7 +70,8 @@ async function receive(
 }
 
 async function dispatch(
-  target: URL, method: Method, bearer: string | null, payload: Payload | undefined, scope: RequestScope, sessionContext?: string,
+  target: URL, method: Method, bearer: string | null, payload: BrowserPayload | undefined, scope: RequestScope,
+  sessionContext?: string, browser = false, grantOperation?: BrowserOwnerOperation,
 ): Promise<Response> {
   assertCurrent(scope);
   let stop: (() => void) | undefined;
@@ -247,11 +85,14 @@ async function dispatch(
       // Expo's installed native global uses expo/fetch; explicit request
       // metadata also reaches transports which do not implement Request.cache.
       const response = await fetch(target.toString(), {
-        method, signal: scope.signal, redirect: "error", credentials: "omit", cache: "no-store",
+        method, signal: scope.signal, redirect: "error", credentials: browser ? "include" : "omit", cache: "no-store",
+        ...(browser ? { mode: "cors" as const } : {}),
         headers: {
           Accept: "application/json", "Cache-Control": "no-store",
+          ...(browser ? { "X-Bthwani-Session": "1" } : {}),
           ...(bearer === null ? {} : { Authorization: "Bearer " + bearer }),
           ...(sessionContext === undefined ? {} : { "X-Session-Context": sessionContext }),
+          ...(grantOperation === undefined ? {} : { "X-Bthwani-Owner-Operation": grantOperation }),
           ...(payload === undefined ? {} : { "Content-Type": "application/json" }),
         },
         ...(payload === undefined ? {} : { body: JSON.stringify(payload) }),
@@ -315,18 +156,70 @@ export async function ownerRequest(
   if (sessionContext !== undefined && (path !== identityOperations.revokePersistentIdentitySession.path || (method !== "DELETE" && method !== "POST"))) {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  const target = endpoint(baseUrl, path);
+  if (typeof path === "string" && path.startsWith("/v1/browser/")) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  return exchange(endpoint(baseUrl, path, method, bearer), path, bearer, method, expectedStatus, caller, payload, cleanup, sessionContext);
+}
+
+/** Cookie transport selects only the generated browser operations on the
+ * exact current role host. Native ownerRequest cannot select this transport.
+ */
+type BrowserPermissionTarget = Readonly<{ actorId: string; permission?: IdentityOperatorPermission }>;
+
+export function browserSessionOwnerRequest(
+  baseUrl: string, role: IdentityRole, operation: BrowserOperation, caller?: AbortSignal,
+  payload?: BrowserPayload, sessionContext?: string, grantOperation?: BrowserOwnerOperation,
+  permissionTarget?: BrowserPermissionTarget,
+): Promise<unknown> {
+  const origin = browserRoleOrigin(baseUrl, role);
+  if (origin === null) throw new IdentityClientError(0, "IDENTITY_ENDPOINT_UNSAFE");
+  const enrollment = operation === "beginBrowserOperatorBootstrap" || operation === "finishBrowserOperatorBootstrap" || operation === "beginBrowserOperatorRecovery" || operation === "finishBrowserOperatorRecovery";
+  if (!enrollment && operation !== "getBrowserOperatorAccess" && operation !== "getBrowserSession" && operation !== "verifyBrowserPhoneSession" &&
+      operation !== "renewBrowserSession" && operation !== "revokeBrowserSession" &&
+      operation !== "issueBrowserOwnerGrant" && operation !== "beginBrowserOperatorPasskey" && operation !== "finishBrowserOperatorPasskey" &&
+      operation !== "reviewBrowserOriginalOperatorPermissions" && operation !== "manageBrowserOriginalOperatorPermission") {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+  const passkey = operation === "beginBrowserOperatorPasskey" || operation === "finishBrowserOperatorPasskey";
+  const permissionChange = operation === "manageBrowserOriginalOperatorPermission";
+  const permissionAdmin = permissionChange || operation === "reviewBrowserOriginalOperatorPermissions";
+  const operatorAccess = operation === "getBrowserOperatorAccess" || permissionAdmin;
+  const familyRequired = operatorAccess || operation === "issueBrowserOwnerGrant";
+  if ((operatorAccess && role !== "operator") || (familyRequired && sessionContext === undefined) ||
+      ((passkey || enrollment) && role !== "operator") || (role === "operator" && operation === "verifyBrowserPhoneSession") ||
+      (payload !== undefined) !== (enrollment || permissionChange || operation === "verifyBrowserPhoneSession" || operation === "finishBrowserOperatorPasskey") ||
+      (sessionContext !== undefined && !familyRequired && operation !== "renewBrowserSession" && operation !== "revokeBrowserSession") ||
+      (operation === "issueBrowserOwnerGrant" && !browserOwnerOperationAdmits(grantOperation, role)) ||
+      (grantOperation !== undefined && operation !== "issueBrowserOwnerGrant") ||
+      (permissionTarget !== undefined) !== permissionAdmin) throw new IdentityClientError(400, "INVALID_REQUEST");
+  const { method, path: template } = identityOperations[operation];
+  let path: string = template;
+  if (permissionAdmin) {
+    if (!permissionTarget || !isOperatorActorId(permissionTarget.actorId) ||
+        (permissionChange ? !identityOperatorPermissions.some(value => value === permissionTarget.permission) : permissionTarget.permission !== undefined)) {
+      throw new IdentityClientError(400, "INVALID_REQUEST");
+    }
+    path = template.replace("{actorId}", permissionTarget.actorId);
+    if (permissionChange && permissionTarget.permission !== undefined) path = path.replace("{permission}", permissionTarget.permission);
+  }
+  return exchange(new URL(path, origin), path, null, method, operation === "revokeBrowserSession" ? 204 : operation === "finishBrowserOperatorBootstrap" ? 201 : 200,
+    caller, payload, false, sessionContext, true, grantOperation);
+}
+
+async function exchange(
+  target: URL, path: string, bearer: string | null, method: Method, expectedStatus: number, caller?: AbortSignal,
+  payload?: BrowserPayload, cleanup = false, sessionContext?: string, browser = false, grantOperation?: BrowserOwnerOperation,
+): Promise<unknown> {
   const lifetime = new AbortController();
   const budget = requestBudget(method, path, cleanup);
   const scope: RequestScope = {
-    signal: lifetime.signal, caller, mutation: method !== "GET", expires: performance.now() + budget,
+    signal: lifetime.signal, caller, mutation: method !== "GET", deadline: createHttpDeadline(budget),
   };
   const stop = () => lifetime.abort();
   caller?.addEventListener("abort", stop, { once: true });
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
+    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext, browser, grantOperation), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
     assertCurrent(scope);
     return value;
   } finally {

@@ -14,6 +14,7 @@
     "jsonBody": {
       "reference": "cash-in-server-error",
       "actorId": "wallet-two",
+      "purpose": "CUSTOMER_BALANCE_FUNDING",
       "amountYer": "11",
       "feeYer": "0",
       "currency": "YER",

@@ -3,7 +3,7 @@
 ARTIFACT_CLASS: GOVERNANCE_INDEX
 SEMANTIC_OWNER: governance/README.md
 GOVERNANCE_CUTOVER: NOT_READY
-IMPLEMENTATION_ADMISSION: PROGRESSIVE
+IMPLEMENTATION_ADMISSION: EVIDENCE_BASED_SCOPED
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 ## What this directory means
@@ -27,6 +27,7 @@ This is the single active durable governance root. Each decision has one semanti
 | [experience.md](experience.md) | Surface design, Arabic RTL, accessibility and recovery |
 | [safety.md](safety.md) | Security, privacy, financial/data integrity, migration and risk assurance |
 | [engineering.md](engineering.md) | Engineering law, refoundation, work lifecycle and acceptance |
+| [instruction-architecture.md](instruction-architecture.md) | Instruction composition, authority routing, maintenance and effectiveness standard |
 | [journeys.md](journeys.md) | Cross-owner integration outcomes, handoffs and recovery proof |
 
 [AGENTS.md](../AGENTS.md) is the execution entry and owns tool applicability; [repository structure](../REPOSITORY-STRUCTURE.md) owns placement; [engineering references](../docs/reference/engineering-references.md) owns the external reference catalog. Mandatory evidence and acceptance remain with their live owners. Specifications describe implementation; CI verifies evidence. Neither creates alternative Product authority. No separate capability/journey census or status register.
@@ -37,11 +38,15 @@ The latest explicit human approval on the same subject supersedes conflicting ea
 
 Actual implementation claims require source, contracts, relevant data and runtime proof at their owners. A document, scaffold, mock or approved policy is not implementation or legal compliance.
 
-## Progressive capability admission — 2026-11-14 human approval
+## Capability admission — continuous engineering and evidence-based readiness
 
-IMPLEMENTATION_ADMISSION: PROGRESSIVE authorizes analysis, design and implementation of existing and newly proposed capabilities through independently ready owner-backed increments. No preliminary per-capability ceremony or global governance cutover prerequisite. Resolve target meanings at their canonical owners, preserve source obligations and map increments to existing or admitted new Product IDs.
+**Human-approved 2026-12-07 — continuous investigative engineering, evidence-based readiness and continuous feature development.** IMPLEMENTATION_ADMISSION: EVIDENCE_BASED_SCOPED supersedes the temporary project-wide feature freeze of 2026-12-06 and its later-approval condition. Within standing Product and engineering authority, executors decide independently from evidence, actual risk, priority, dependencies and writer ownership. No project-wide wait or additional human approval for ordinary authorized development; actual protected effects, consequential Product/legal decisions, Git protection and production remain separately authorized.
 
-Apply the [capability acceptance law](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover) and [safety](safety.md), with actual native tools and evidence routed by [AGENTS.md](../AGENTS.md). Before affected runtime integration verify isolated synthetic database/media state; never reuse donor volumes, live sessions, real funds or provider credentials. Accept each increment and journey only on its applicable criteria; keep unresolved scope open and continue independent authorized work. Protected effects, destructive actions, Git protection and external activation retain their own authority.
+Continue the existing whole-project architectural, structural and semantic audit and remediation without loss of scope, priority, evidence or obligations: reconcile every authored responsibility, file, folder, name, internal organization, fact, writer, engine, path, intermediary, contract, configuration, dependency, consumer, tool, check and applicable governance against the actual candidate. Resolve proven defects and their classes at their owners, remove superseded paths and references, retain evidenced sound necessary distinctions, prove applicable behavior, security, isolation, durable effects, recovery, runtime and recurrence prevention, and deliver completed remediation. Record material remaining scope and evidence at existing owners, with engineering reconciliation at #34. Unknown or invalidated scope stays open; global audit completion is not a prerequisite for independent ready work.
+
+Admit an authorized capability, feature, service or remediation increment according to actual [engineering readiness and acceptance](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover). Establish positively evidenced soundness of all necessary affected and prerequisite foundations, including shared and indirect dependencies; investigate unknown or stale evidence before relying on it. Correct proven defective dependencies at their owners through complete [DELETE / REFOUND / KEEP](engineering.md#mandatory-removal-and-clean-refoundation) before extending them; found missing necessary responsibilities correctly. Prioritize critical and systemic root causes under the [engineering priority law](engineering.md#autonomous-lean-work-management); do not avoid ready higher-impact remediation by selecting easier features. Isolate the full affected scope of unresolved risks; continue independent ready work, including new authorized capabilities, without awaiting unrelated remediation, tracker transitions, CI or global cutover. A related failure reopens affected evidence and acceptance. No claim of whole-project readiness from a scoped result.
+
+Apply the [capability acceptance law](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover), [local data lifecycle](engineering.md#local-development-data-lifecycle), [runtime isolation](engineering.md#repository-checks-and-isolated-runtime-acceptance) and [safety](safety.md), with native tools and evidence routed by [AGENTS.md](../AGENTS.md). These owners distinguish authorized synthetic live exploration from independently isolated automated tests and protected or production effects. Accept each increment and journey only on its applicable criteria; keep unresolved scope open and continue independent authorized work. Protected effects, destructive actions, Git protection and external activation retain their own authority.
 
 ## What must be true before governance cutover
 

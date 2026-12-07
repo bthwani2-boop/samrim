@@ -1,6 +1,9 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
-import { exactKeys, IdentityClientError, issuedSessionFrom, ownerRequest } from "./transport.ts";
-import type { IssuedRoleSession } from "./types.ts";
+import type { IssuedRoleSession } from "./identity-evidence.ts";
+import { createIdentityExpiryClock, issuedSessionFrom } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
+import { ownerRequest } from "./transport.ts";
 
 const canonicalPhone = /^\+9677[01237][0-9]{7}$/;
 const phoneTicket = /^[a-f0-9]{48}$/;
@@ -16,11 +19,8 @@ export function normalizeYemeniMobile(value: unknown): string | undefined {
 }
 
 export function parseCustomerPhoneChallenge(result: unknown): string {
-  if (!result || typeof result !== "object" || Array.isArray(result)) {
-    throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-  }
-  const record = result as Record<string, unknown>;
-  if (!exactKeys(record, ["ticket"]) || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
+  const record = captureJsonRecord(result, ["ticket"]);
+  if (!record || typeof record.ticket !== "string" || !phoneTicket.test(record.ticket)) {
     throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return record.ticket;
@@ -36,13 +36,23 @@ export async function issueCustomerPhoneChallenge(
     "POST", 201, signal, { phone }));
 }
 
+/** Exact wire code admission, shared by all phone entry surfaces and SDK exchanges. */
+export function isIdentityPhoneCode(value: unknown): value is string {
+  return typeof value === "string" && value.length === 6 && phoneCode.test(value);
+}
+
+export function validatePhoneProof(ticket: unknown, code: unknown): void {
+  if (typeof ticket !== "string" || !phoneTicket.test(ticket) ||
+      !isIdentityPhoneCode(code)) {
+    throw new IdentityClientError(400, "INVALID_REQUEST");
+  }
+}
+
 export async function verifyCustomerPhoneChallenge(
   baseUrl: string, ticket: string, code: string, signal?: AbortSignal,
 ): Promise<IssuedRoleSession> {
-  if (typeof ticket !== "string" || !phoneTicket.test(ticket) ||
-      typeof code !== "string" || !phoneCode.test(code)) {
-    throw new IdentityClientError(400, "INVALID_REQUEST");
-  }
+  validatePhoneProof(ticket, code);
+  const now = createIdentityExpiryClock();
   return issuedSessionFrom(await ownerRequest(baseUrl, identityOperations.verifyCustomerPhoneChallenge.path, null,
-    "POST", 200, signal, { ticket, code }));
+    "POST", 200, signal, { ticket, code }), now);
 }

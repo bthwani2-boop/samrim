@@ -160,7 +160,7 @@ function verifyAppConfig(source, name, slug) {
 	);
 	const approved = name === "customer" ? { locationMode: "foreground", maps: true, web: true }
 		: name === "merchant" ? { cameraMode: "barcode", maps: true, web: true }
-		: { locationMode: "background", maps: true };
+		: { locationMode: "background", maps: true, web: true };
 	const options = {};
 	for (const property of call.arguments[1].properties) {
 		const key = propertyName(property);
@@ -169,6 +169,21 @@ function verifyAppConfig(source, name, slug) {
 		options[key] = property.value.value;
 	}
 	assert.deepEqual(options, approved, name + " protected native configuration options changed");
+}
+
+// The native loader chooses the configuration file before its contents are
+// interpreted. Admit the complete installed discovery family before reading
+// the single authored configuration; do not execute an unadmitted candidate.
+function verifyRendererSelection(read, base, renderer, pkg) {
+  const metro = renderer === "Metro";
+  const canonical = metro ? "metro.config.cjs" : "next.config.mjs";
+  const candidates = metro
+    ? ["metro.config", ".config/metro"].flatMap(prefix => ["js", "cjs", "mjs", "json", "ts", "cts", "mts"].map(ext => prefix + "." + ext))
+    : ["next.config.js", "next.config.mjs", "next.config.ts", "next.config.mts"];
+  for (const candidate of candidates) {
+    if (candidate !== canonical) assert.ok(!read.entry(base + "/" + candidate), base + " alternate native " + renderer + " configuration: " + candidate);
+  }
+  if (metro) assert.ok(!Object.hasOwn(pkg, "metro"), base + " alternate native Metro configuration: package.json");
 }
 
 function verifyMetro(source, name) {
@@ -205,8 +220,7 @@ function verifyMetro(source, name) {
 	const config = assignment?.right;
 	const [defaults, folders] = config?.properties ?? [];
 	const defaultCall = defaults?.argument;
-	const roots = ["../../packages", "../../services/dsh/clients", "../../services/identity/clients"];
-	if (name !== "captain") roots.push("../../services/wlt/clients");
+	const roots = ["../../packages", "../../services/dsh/clients", "../../services/identity/clients", "../../services/wlt/clients"];
 	const isDirectory = node => node?.type === "Identifier" && node.name === "__dirname";
 	assert.ok(
 		body.length === 3 &&
@@ -230,6 +244,56 @@ function verifyMetro(source, name) {
 			isString(folder.arguments[1], roots[index])),
 		message,
 	);
+}
+
+// Admit the Operator's native configuration before any renderer is evaluated.
+// The application owns literal HTTP headers, not a second module resolver,
+// forwarding layer or executable configuration extension.
+function verifyOperatorNext(source) {
+  const message = "Operator must preserve native Next configuration";
+  let body;
+  try { body = statements(source); } catch (cause) { throw new Error(message, { cause }); }
+  const [declaration, exported] = body;
+  const variable = declaration?.declarations?.[0];
+  const config = variable?.init;
+  assert.ok(body.length === 2 && declaration?.type === "VariableDeclaration" && declaration.kind === "const" &&
+    declaration.declarations.length === 1 && variable.id.type === "Identifier" &&
+    exported?.type === "ExportDefaultDeclaration" && exported.declaration.type === "Identifier" &&
+    exported.declaration.name === variable.id.name && config?.type === "ObjectExpression", message);
+  const settings = new Map();
+  for (const property of config.properties) {
+    const key = property.type === "ObjectMethod" && !property.computed && property.key.type === "Identifier"
+      ? property.key.name : propertyName(property);
+    assert.ok(["poweredByHeader", "devIndicators", "agentRules", "headers"].includes(key) && !settings.has(key), message);
+    settings.set(key, property);
+  }
+  for (const key of ["poweredByHeader", "devIndicators", "agentRules"]) {
+    const value = settings.get(key)?.value;
+    assert.ok(value?.type === "BooleanLiteral" && value.value === false, message);
+  }
+  function fields(node, keys) {
+    assert.ok(node?.type === "ObjectExpression" && node.properties.length === keys.length, message);
+    const values = new Map();
+    for (const property of node.properties) {
+      const key = propertyName(property);
+      assert.ok(keys.includes(key) && !values.has(key), message);
+      values.set(key, property.value);
+    }
+    return values;
+  }
+  const headers = settings.get("headers");
+  const returned = headers?.body?.body?.[0];
+  assert.ok(headers?.type === "ObjectMethod" && headers.kind === "method" && headers.async && !headers.generator &&
+    headers.params.length === 0 && headers.body.directives.length === 0 && headers.body.body.length === 1 &&
+    returned?.type === "ReturnStatement" && returned.argument?.type === "ArrayExpression", message);
+  for (const route of returned.argument.elements) {
+    const value = fields(route, ["source", "headers"]);
+    assert.ok(value.get("source")?.type === "StringLiteral" && value.get("headers")?.type === "ArrayExpression", message);
+    for (const header of value.get("headers").elements) {
+      const pair = fields(header, ["key", "value"]);
+      assert.ok(pair.get("key")?.type === "StringLiteral" && pair.get("value")?.type === "StringLiteral", message);
+    }
+  }
 }
 
 function verifyAppearance(source, name) {
@@ -316,14 +380,14 @@ function verifyMobile(read, name, checkout) {
 			pkg.dependencies["expo-router"],
 		name + " missing native renderer",
 	);
-	if (name !== "captain")
-		assert.notEqual(
-			pkg.type,
-			"module",
-			name + " Expo SSR renderer requires CommonJS package semantics",
-		);
+	assert.notEqual(
+		pkg.type,
+		"module",
+		name + " Expo config requires registered CommonJS package semantics",
+	);
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
 	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
+	verifyRendererSelection(read, base, "Metro", pkg);
 	verifyMetro(read.text(base + "/metro.config.cjs"), name);
 	assert.equal(pkg.main, "expo-router/entry", name + " must use direct Expo Router entry");
 	assert.ok(!read.entry(base + "/index.js"), name + " retired Expo entry wrapper must remain absent");
@@ -458,16 +522,13 @@ export function resolvedConfigIssues(name, manifest, config, base = root) {
   }
   require(!Object.hasOwn(config, "entryPoint"), "duplicate Expo entryPoint override");
   require(exactJson(config.runtimeVersion, { policy: "appVersion" }), "EAS update runtime policy drift");
-  const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
+  const platforms = ["android", "ios", "web"];
   require(exactSet(config.platforms, platforms), "unapproved presentation platform");
-  if (name === "captain") {
-    require(config.web === undefined, "Captain must not start an unapproved Expo Web host");
-  } else {
-    require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
-      config.web.bundler === "metro" && config.web.output === "server", "Expo Web must retain the approved server renderer");
-    require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
-      "Expo Web favicon must use the registered app icon");
-  }
+  require(exactKeys(config.web, ["bundler", "output", "favicon"]) &&
+    config.web.bundler === "metro" && config.web.output === "single",
+    "Expo Web must retain its approved renderer");
+  require(config.icon === "./assets/icon.png" && config.web?.favicon === config.icon,
+    "Expo Web favicon must use the registered app icon");
   verifyLocalization(config, report);
   return issues;
 }
@@ -528,7 +589,7 @@ function evaluatedConfig(name, checkout, pkg) {
 	assert.equal(installed.bin.expo, "bin/cli", "Unexpected native Expo entry");
 	const { resolveEntryPoint } = createRequire(packagePath)("@expo/config/paths");
 	const canonicalEntry = realpathSync(require.resolve(pkg.main));
-	const platforms = name === "captain" ? ["android", "ios"] : ["android", "ios", "web"];
+	const platforms = ["android", "ios", "web"];
 	for (const platform of platforms) {
 		assert.equal(realpathSync(resolveEntryPoint(cwd, { platform })), canonicalEntry,
 			name + " native Expo Router entry mismatch: " + platform);
@@ -558,6 +619,8 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	assert.equal(operator.name, "@bthwani/control-panel");
 	assert.equal(operator.private, true);
 	assert.ok(operator.dependencies.antd && operator.dependencies.next, "Operator renderer dependencies missing");
+	verifyRendererSelection(read, "apps/control-panel", "Next", operator);
+	verifyOperatorNext(read.text("apps/control-panel/next.config.mjs"));
 	for (const name of selected) {
 		const manifest = read.json("apps/" + name + "/mobile.config.json");
 		const issues = [...resolvedConfigIssues(name, manifest, evaluatedConfig(name, base, packages.get(name)), base),

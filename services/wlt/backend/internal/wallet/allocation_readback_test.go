@@ -12,13 +12,11 @@ import (
 )
 
 func TestAllocationReadbackRejectsUnauthorizedAndInvalidRequests(t *testing.T) {
-	h, err := newHandler("http://127.0.0.1:1", func(context.Context, string) (walletAmounts, error) {
+	readMux := newWalletReadRoutes(fixtureOwnerPeers(t, "http://127.0.0.1:1"), func(context.Context, string) (walletAmounts, error) {
 		t.Fatal("invalid request reached owner")
 		return walletAmounts{}, nil
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	}, nil, nil, nil, nil)
+	h := walletTransport(readMux, nil)
 	for _, tc := range []struct {
 		method, path string
 		status       int
@@ -102,16 +100,13 @@ func TestAllocationReadbackAdmitsOnlyExactOwnerEvidence(t *testing.T) {
 				Allocation: &paymentAllocation{StoreID: "store-a", Method: "MIXED", TotalYER: "3", WalletYER: "1", CashYER: "2", Currency: "YER", State: "ALLOCATED"}}
 			tc.change(&expected)
 			calls := 0
-			handler, err := newHandlerWithHistoryMode(identity.URL, nil, nil, nil, func(_ context.Context, a, c string) (allocationReadback, error) {
+			handler := newWalletReadRoutes(fixtureOwnerPeers(t, identity.URL), nil, nil, nil, func(_ context.Context, a, c string) (allocationReadback, error) {
 				calls++
 				if a != actor || c != checkout {
 					t.Error("read scope changed")
 				}
 				return expected, nil
-			}, nil, false)
-			if err != nil {
-				t.Fatal(err)
-			}
+			}, nil)
 			req := httptest.NewRequest("GET", "/v1/wallets/me/order-payment-allocations/"+checkout, nil)
 			req.Header.Set("Authorization", token)
 			rec := httptest.NewRecorder()

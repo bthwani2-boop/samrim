@@ -12,14 +12,14 @@ import (
 )
 
 type merchantResumerFunc struct {
-	resume func(context.Context, [32]byte) (MerchantAdmission, error)
+	resume func(context.Context, [32]byte) (IssuedRoleSession, error)
 }
 
 func (m merchantResumerFunc) Lookup(context.Context, [32]byte) (Principal, error) {
 	panic("merchant re-entry must check current owner state")
 }
 
-func (m merchantResumerFunc) ResumeMerchant(ctx context.Context, digest [32]byte) (MerchantAdmission, error) {
+func (m merchantResumerFunc) ResumeMerchant(ctx context.Context, digest [32]byte) (IssuedRoleSession, error) {
 	return m.resume(ctx, digest)
 }
 
@@ -50,12 +50,12 @@ func TestMerchantSessionReentryHTTPFailClosed(t *testing.T) {
 	for _, tc := range tests {
 		t.Run(tc.name, func(t *testing.T) {
 			calls := 0
-			reader := merchantResumerFunc{resume: func(_ context.Context, digest [32]byte) (MerchantAdmission, error) {
+			reader := merchantResumerFunc{resume: func(_ context.Context, digest [32]byte) (IssuedRoleSession, error) {
 				calls++
 				if digest != sourceDigest {
 					t.Fatal("wrong signed-in source Customer")
 				}
-				return MerchantAdmission{AccessToken: newToken, SessionExpiresAt: expires}, tc.resultError
+				return IssuedRoleSession{AccessToken: newToken, SessionExpiresAt: expires}, tc.resultError
 			}}
 			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
 			if tc.authorization != "" {
@@ -80,7 +80,7 @@ func TestMerchantSessionReentryHTTPFailClosed(t *testing.T) {
 				}
 				return
 			}
-			var out MerchantAdmission
+			var out IssuedRoleSession
 			if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil || out.AccessToken != newToken || !out.SessionExpiresAt.Equal(expires) {
 				t.Fatalf("bad re-entry response %#v %v", out, err)
 			}

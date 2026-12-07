@@ -1,36 +1,34 @@
-import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseRegistrationAttempt } from "@bthwani/dsh";
+import { type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, isPublicId, parseCustomerCheckoutIntentReceipt, parseOperationAttempt } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import type { CheckoutIntentState } from "./checkout-intent-transport-core.ts";
-import { type CheckoutRecoveryPort, recoveryHash, runCheckoutRecovery } from "./checkout-recovery-core.ts";
+import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
+import type { CheckoutIntentState } from "./checkout-intent-operations.ts";
 
 type Owner = {
-  readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal) => Promise<CheckoutIntentState>;
-  recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<CheckoutIntentState>;
+  readCheckoutIntent: (actor: string, store: string, operation: string, signal: AbortSignal, familyId?: string) => Promise<CheckoutIntentState>;
+  recordCheckoutIntent: (actor: string, store: string, operation: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, familyId?: string) => Promise<CheckoutIntentState>;
 };
 export type CheckoutRecoveryState = CheckoutIntentState | { kind: "no-attempt" | "mismatch" };
 
 // Persist only the opaque generation and salted fingerprint; no credential,
 // receipt or recipient fields. Store and Customer bind the recovery namespace,
 // not the currently displayed cart version. Only the owner may resolve it.
-export function createCheckoutIntentRecovery(port: CheckoutRecoveryPort, owner: Owner) {
+export function createCheckoutIntentRecovery(port: MutationRecoveryPort, owner: Owner) {
   return async function recover(actor: string, store: string, input: CustomerCheckoutReviewInput | undefined,
-    caller: AbortSignal): Promise<CheckoutRecoveryState> {
+    caller: AbortSignal, familyId?: string): Promise<CheckoutRecoveryState> {
     if (!isIdentityActorId(actor) || !isPublicId(store) || caller.aborted) return { kind: "unavailable" };
     const submitted = captureCustomerCheckoutReviewInput(input);
     if (input !== undefined && submitted === undefined) return { kind: "unavailable" };
-    return runCheckoutRecovery<CheckoutRecoveryState>(caller, async ({ signal, check, admit, dispatch }) => {
-      const key = "bthwani.customer.checkout-attempt.v1." + await recoveryHash(port, JSON.stringify([actor, store]));
+    return runMutationRecovery<CheckoutRecoveryState>(caller, async ({ signal, check, admit, dispatch }) => {
+      const key = `bthwani.customer.checkout-attempt.v1.${await recoveryHash(port, JSON.stringify([actor, store]))}`;
       check();
-      return port.lock(key, signal, async () => {
-        check();
-        const previous = parseRegistrationAttempt(await port.read(key));
-        check();
+      return withRecoveryJournal(port, key, signal, check, async journal => {
+        const previous = parseOperationAttempt(journal.original);
         // No terminal abandonment/confirmation command exists yet. Never
         // replace a previous generation, even if a GET currently finds nothing.
         if (previous?.settled) return { kind: "unavailable" };
         if (submitted === undefined) {
           if (!previous) return { kind: "no-attempt" };
-          const result = await owner.readCheckoutIntent(actor, store, previous.operationId, signal);
+          const result = await owner.readCheckoutIntent(actor, store, previous.operationId, signal, familyId);
           admit(result);
           return result;
         }
@@ -42,7 +40,7 @@ export function createCheckoutIntentRecovery(port: CheckoutRecoveryPort, owner: 
         check();
         if (previous && previous.fingerprint !== fingerprint) return { kind: "mismatch" };
         if (previous) {
-          const outcome = await owner.readCheckoutIntent(actor, store, operationId, signal);
+          const outcome = await owner.readCheckoutIntent(actor, store, operationId, signal, familyId);
           admit(outcome);
           if (outcome.kind === "recorded") {
             parseCustomerCheckoutIntentReceipt(outcome.receipt, actor, store, operationId, submitted);
@@ -51,15 +49,11 @@ export function createCheckoutIntentRecovery(port: CheckoutRecoveryPort, owner: 
           if (outcome.kind !== "not-found") return outcome;
         } else {
           const raw = JSON.stringify({ fingerprint, operationId });
-          parseRegistrationAttempt(raw);
-          check();
-          await port.write(key, raw);
-          check();
-          // A storage failure or competing generation cannot admit a write.
-          if (await port.read(key) !== raw) return { kind: "unavailable" };
+          parseOperationAttempt(raw);
+          await journal.replace(raw);
         }
         dispatch();
-        const result = await owner.recordCheckoutIntent(actor, store, operationId, submitted, signal);
+        const result = await owner.recordCheckoutIntent(actor, store, operationId, submitted, signal, familyId);
         admit(result);
         return result;
       });

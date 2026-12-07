@@ -1,94 +1,56 @@
 "use client";
 
+import { Button, Drawer } from "antd";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
-import { findWorkspaceEntry, workspaceGroupLabels, workspaceRegistry, workspaceSubsections } from "../navigation/workspace-registry";
+import { canEnterOperatorWorkspace, findWorkspaceEntry, visibleWorkspaceEntries, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
-import { canEnterOperatorWorkspace, type OperatorPermission, visibleWorkspaceEntries } from "../session/operator-permissions";
-import { type OperatorWorkspacePresentation, observeOperatorWorkspace } from "../session/operator-workspace-lifecycle";
-import { OperatorIcon, type OperatorIconName } from "./operator-icon";
+import { useOperatorSession } from "../session/operator-session-context";
+import { OperatorIcon, workspaceEntryIcons } from "./operator-icon";
 import OperatorNavigationSearch from "./operator-navigation-search";
 import styles from "./operator-shell.module.css";
 
-const groupIcons: Record<string, OperatorIconName> = {
-  home: "home",
-  operations: "operations",
-  stores: "store",
-  catalog: "catalog",
-  marketing: "marketing",
-  finance: "finance",
-  administration: "people",
-  policies: "policy",
-};
-
-const entryIcons: Record<string, OperatorIconName> = {
-  "/workspace": "home",
-  "/operations": "operations",
-  "/captains": "captain",
-  "/merchants": "store",
-  "/catalog": "catalog",
-  "/marketing": "marketing",
-  "/studio": "studio",
-  "/customers": "people",
-  "/finance": "finance",
-  "/hr": "people",
-  "/access": "shield",
-  "/notifications": "bell",
-  "/policies": "policy",
-};
-
-export default function OperatorShell({ children, verifiedGrants, originalOperator, verifiedActorId, verifiedExpiresAt, appearanceControl }: Readonly<{
+export default function OperatorShell({ children, appearanceControl }: Readonly<{
   children: ReactNode;
-  // The backend gates data and actions independently; links are only presentation hints.
-  verifiedGrants: readonly OperatorPermission[] | null;
-  originalOperator: boolean;
-  verifiedActorId: string | null;
-  verifiedExpiresAt: string | null;
   appearanceControl?: ReactNode;
 }>) {
   const pathname = usePathname();
   const [signOutState, setSignOutState] = useState<"idle" | "pending" | "unconfirmed">("idle");
   const [sidebarOpen, setSidebarOpen] = useState(false);
-  const [sessionPresentation, setSessionPresentation] = useState<OperatorWorkspacePresentation>("verified");
-  const sessionVisible = sessionPresentation === "verified";
-  const sessionInvalidated = sessionPresentation === "invalidated";
-  const sessionUnavailable = sessionPresentation === "unavailable";
+  const menuTrigger = useRef<HTMLDivElement>(null);
+  const state = useOperatorSession();
+  const access = state.access;
+  // Navigation is a projection of the single session context, never an authority.
+  const grants = access?.grants ?? [];
+  const originalOperator = access?.originalOperator ?? false;
+  const sessionVisible = state.status === "verified" || access === null;
+  const sessionInvalidated = state.status === "invalidated";
+  const sessionUnavailable = state.status === "unavailable";
   const signingOut = useRef(false);
   useEffect(() => {
-    if (!verifiedActorId || !verifiedExpiresAt || !verifiedGrants || signOutState !== "idle") return;
-    return observeOperatorWorkspace({
-      actorId: verifiedActorId, sessionExpiresAt: verifiedExpiresAt, grants: verifiedGrants, originalOperator,
-    }, setSessionPresentation, () => signingOut.current, () => window.location.replace("/"));
-  }, [verifiedActorId, verifiedExpiresAt, verifiedGrants, originalOperator, signOutState]);
-  const menuButton = useRef<HTMLButtonElement>(null);
-  useEffect(() => {
-    if (!sidebarOpen) return;
-    const closeOnEscape = (event: KeyboardEvent) => {
-      if (event.key === "Escape") {
-        setSidebarOpen(false);
-        menuButton.current?.focus();
-      }
-    };
-    window.addEventListener("keydown", closeOnEscape);
-    return () => window.removeEventListener("keydown", closeOnEscape);
-  }, [sidebarOpen]);
+    const desktop = window.matchMedia("(min-width: 64rem)");
+    const closeOnDesktop = () => { if (desktop.matches) setSidebarOpen(false); };
+    desktop.addEventListener("change", closeOnDesktop);
+    return () => desktop.removeEventListener("change", closeOnDesktop);
+  }, []);
   const [collapsed, setCollapsed] = useState<Record<string, boolean>>({});
-  const permitted = visibleWorkspaceEntries(verifiedGrants ?? [], originalOperator);
+  const permitted = visibleWorkspaceEntries(grants, originalOperator);
   const hasWorkspace = permitted.length > 0;
   const publicLinks = [
-    { href: "/", label: verifiedGrants === null ? "دخول المشغّل" : "الوصول إلى اللوحة" },
-    { href: "/health", label: "حالة الواجهة" },
+    { href: "/", label: access === null ? "دخول المشغّل" : "الوصول إلى اللوحة" },
+
   ];
   const activeEntry = pathname ? findWorkspaceEntry(pathname) : null;
   const activeHref = activeEntry?.href;
-  const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(verifiedGrants ?? [], item.href));
+  const subsectionLinks = workspaceSubsections.filter(item => activeHref === item.parent && canEnterOperatorWorkspace(grants, item.href, originalOperator));
 
   async function signOut() {
-    if (signOutState === "pending" || signingOut.current || !verifiedActorId) return;
+    if (signOutState === "pending" || signingOut.current || !access) return;
     signingOut.current = true;
     setSignOutState("pending");
     try {
-      if (await endOperatorBrowserSession(verifiedActorId) === "settled") {
+      if (await endOperatorBrowserSession(access.session) === "settled") {
         notifyOperatorSessionChanged();
         window.location.replace("/");
         return;
@@ -99,26 +61,59 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
   }
   const navigationLink = ({ href, label }: { href: string; label: string }, selectedHref: string | null | undefined) => (
     <li key={href}>
-      {/* Full document requests re-verify Identity when switching protected areas. */}
-      <a href={href} aria-current={selectedHref === href ? "page" : undefined}
+      {/* Internal navigation retains the document observer and shared presentation. */}
+      <Link href={href} prefetch={false} aria-current={selectedHref === href ? "page" : undefined}
         onClick={() => setSidebarOpen(false)}>
-        <OperatorIcon name={entryIcons[href] ?? "layers"} />
+        <OperatorIcon name={workspaceEntryIcons[href] ?? "layers"} />
         <span>{label}</span>
-      </a>
+      </Link>
     </li>
+  );
+
+  const navigation = (
+    <nav aria-label="التنقل الرئيسي" className={styles.navigation}>
+      {hasWorkspace ? Object.entries(workspaceGroupLabels).map(([group, label]) => {
+        const entries = permitted.filter(entry => entry.group === group);
+        if (!entries.length) return null;
+        const open = collapsed[group] !== true;
+        return (
+          <section key={group} aria-label={label} className={styles.navGroup}>
+            {entries.length > 1 && (
+              <button type="button" className={styles.groupToggle} aria-expanded={open}
+                onClick={() => setCollapsed(current => ({ ...current, [group]: !(current[group] === true) }))}>
+                <span>{label}</span>
+                <OperatorIcon name="chevron" className={open ? styles.chevronOpen : styles.chevronClosed} />
+              </button>
+            )}
+            {(open || entries.length === 1) && <ul>{entries.map(entry => navigationLink(entry, activeHref))}</ul>}
+          </section>
+        );
+      }) : <ul>{publicLinks.map(entry => navigationLink(entry, pathname))}</ul>}
+    </nav>
+  );
+  const brand = (
+    <header className={styles.brand}>
+      <span className={styles.brandMark} aria-hidden="true">ب</span>
+      <span className={styles.brandWords}><strong>بثواني</strong><small>لوحة التحكم</small></span>
+    </header>
+  );
+  const logout = access !== null && (
+    <div className={styles.sidebarFooter}>
+      <Button block className={styles.logout ?? ""} icon={<OperatorIcon name="arrow" />} onClick={signOut}>تسجيل الخروج</Button>
+    </div>
   );
 
   if (sessionInvalidated) return <main className={styles.signOutStatus} role="status">
     تغيّرت جلسة المشغّل أو صلاحياته؛ جارٍ إعادة التحقق.
     <a href="/">العودة إلى صفحة الدخول</a>
   </main>;
-  if (pathname === "/" && verifiedGrants === null && signOutState === "idle") {
-    return <div className={styles.loginOnly}>{children}</div>;
+  if (pathname === "/" && signOutState === "idle") {
+    return <div className={styles.loginOnly}>{children}{sessionVisible && access && !hasWorkspace && logout}</div>;
   }
 
   return (
     <div className={hasWorkspace ? styles.shell : `${styles.shell} ${styles.publicShell}`}>
-      <a className={styles.skipLink} href="#operator-content">تخطي إلى المحتوى الرئيسي</a>
+      <a className={styles.skipLink} href="#operator-content" inert={sidebarOpen}>تخطي إلى المحتوى الرئيسي</a>
       {signOutState !== "idle" ? (
         <main className={styles.signOutStatus} role="status" id="operator-content" tabIndex={-1}>
           <h1>تسجيل الخروج</h1>
@@ -128,66 +123,33 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
           {signOutState === "unconfirmed" && <button type="button" onClick={() => void signOut()}>إعادة محاولة تسجيل الخروج</button>}
         </main>
       ) : <>
-        {hasWorkspace && sidebarOpen && <button type="button" aria-label="إغلاق القائمة الجانبية"
-          className={styles.mobileScrim} onClick={() => setSidebarOpen(false)} />}
-        <aside id="operator-sidebar" className={hasWorkspace ? `${styles.sidebar} ${sidebarOpen ? styles.sidebarOpen : ""}` : styles.publicBar}>
-          <header className={styles.brand}>
-            <span className={styles.brandMark} aria-hidden="true">ب</span>
-            <span className={styles.brandWords}><strong>بثواني</strong><small>لوحة التحكم</small></span>
-          </header>
-          <nav aria-label="التنقل الرئيسي" className={styles.navigation}>
-            {hasWorkspace ? Object.entries(workspaceGroupLabels).map(([group, label]) => {
-              const entries = workspaceRegistry.filter(entry => entry.group === group);
-              if (!entries.length) return null;
-              const open = collapsed[group] !== true;
-              return (
-                <section key={group} aria-label={label} className={styles.navGroup}>
-                  {entries.length > 1 ? (
-                    <button type="button" className={styles.groupToggle} aria-expanded={open}
-                      onClick={() => setCollapsed(current => ({ ...current, [group]: !(current[group] === true) }))}>
-                      <span>{label}</span>
-                      <OperatorIcon name="chevron" className={open ? styles.chevronOpen : styles.chevronClosed} />
-                    </button>
-                  ) : null}
-                  {open && <ul>{entries.map(entry => permitted.some(item => item.href === entry.href)
-                    ? navigationLink(entry, activeHref)
-                    : <li key={entry.href}><span className={styles.lockedNavigationItem}
-                        aria-disabled="true" title="يتطلب صلاحية من Identity">
-                        <OperatorIcon name={entryIcons[entry.href] ?? groupIcons[group] ?? "layers"} />
-                        <span>{entry.label} — غير مصرح</span>
-                      </span></li>)}</ul>}
-                </section>
-              );
-            }) : <ul>{publicLinks.map(entry => navigationLink(entry, pathname))}</ul>}
-          </nav>
-          {verifiedGrants !== null && (
-            <div className={styles.sidebarFooter}>
-              <button type="button" className={styles.logout} onClick={signOut}>
-                <OperatorIcon name="arrow" /><span>تسجيل الخروج</span>
-              </button>
-            </div>
-          )}
+        <aside className={hasWorkspace ? styles.sidebar : styles.publicBar} inert={sidebarOpen}>
+          {brand}
+          {navigation}
+          {logout}
         </aside>
-        <div className={styles.mainColumn}>
+        {hasWorkspace && <Drawer title="أقسام لوحة التحكم" placement="right"
+          size="min(19rem, 100vw)" open={sidebarOpen} onClose={() => setSidebarOpen(false)}
+          destroyOnHidden focusable={{ trap: true, focusTriggerAfterClose: true }}
+          afterOpenChange={open => {
+            if (!open && !window.matchMedia("(min-width: 64rem)").matches) menuTrigger.current?.querySelector("button")?.focus();
+          }}>
+          <div className={styles.drawerNavigation}>{navigation}{logout}</div>
+        </Drawer>}
+        <div className={styles.mainColumn} inert={sidebarOpen}>
           {hasWorkspace && (
             <section className={styles.topBar} aria-label="شريط أدوات لوحة التحكم">
               <div className={styles.topbarLeading}>
-                <button ref={menuButton} type="button" aria-label="فتح القائمة الجانبية" aria-controls="operator-sidebar" aria-expanded={sidebarOpen}
-                  className={styles.mobileMenu} onClick={() => setSidebarOpen(!sidebarOpen)}>
-                  <OperatorIcon name="menu" />
-                </button>
+                <div ref={menuTrigger} className={styles.mobileMenu}>
+                  <Button aria-label="فتح القائمة الجانبية" aria-haspopup="dialog" aria-expanded={sidebarOpen}
+                    icon={<OperatorIcon name="menu" />} onClick={() => setSidebarOpen(true)} />
+                </div>
                 <div className={styles.pageContext}>
-                  <span>{activeEntry ? workspaceGroupLabels[activeEntry.group] : "مساحة إدارة بثواني"}</span>
                   <strong>{activeEntry?.label ?? "مساحة العمل"}</strong>
                 </div>
               </div>
-              <OperatorNavigationSearch entries={permitted} />
+              <OperatorNavigationSearch key={pathname} entries={permitted} />
               <div className={styles.toolbarActions}>
-                <a href="/health" className={styles.headerIcon} aria-label="مساعدة وحالة الواجهة" title="مساعدة وحالة الواجهة">
-                  <OperatorIcon name="help" />
-                </a>
-                <button type="button" className={styles.headerIcon} disabled aria-label="الإشعارات غير مفعّلة لهذا الدور"
-                  title="الإشعارات غير مفعّلة لهذا الدور"><OperatorIcon name="bell" /></button>
                 <details className={styles.operatorMenu}>
                   <summary aria-label="حساب المشغّل والمظهر">
                     <span className={styles.avatar}><OperatorIcon name="people" /></span>
@@ -197,7 +159,7 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
                   <div className={styles.operatorMenuContent}>
                     <span className={styles.menuCaption}>مظهر لوحة التحكم</span>
                     {sessionVisible && appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
-                    <button className={styles.accountLogout} type="button" onClick={signOut}>تسجيل الخروج</button>
+                    <Button block className={styles.accountLogout ?? ""} onClick={signOut}>تسجيل الخروج</Button>
                   </div>
                 </details>
               </div>
@@ -208,12 +170,12 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>
                   <ul>
-                    <li><a href={activeEntry.href} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</a></li>
+                    <li><Link href={activeEntry.href} prefetch={false} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</Link></li>
                     {subsectionLinks.map(item => (
                       <li key={item.href}>
-                        <a href={item.href} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
+                        <Link href={item.href} prefetch={false} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
                           {item.label}
-                        </a>
+                        </Link>
                       </li>
                     ))}
                   </ul>
@@ -221,9 +183,9 @@ export default function OperatorShell({ children, verifiedGrants, originalOperat
               </header>
             )}
             {/* Keep the admitted navigation frame during a transient owner check.
-                All route links still require a new server-admitted document.
+                All owner operations independently authorize the bound session.
                 Private children remain concealed and inert until fresh evidence. */}
-            {!sessionVisible && verifiedActorId && <p role="status">
+            {!sessionVisible && <p role="status">
               {sessionUnavailable
                 ? "تعذّر الاتصال للتحقق من الجلسة. ستُعاد المحاولة تلقائيًا."
                 : "جارٍ التحقق من الجلسة…"}

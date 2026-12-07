@@ -46,3 +46,8 @@ CREATE VIEW wlt.customer_funding_history WITH (security_barrier = true) AS
 SELECT actor_id, funding_id, amount_yer, posted_at, reverses_funding_id
 FROM wlt.wallet_funding_journal
 WHERE beneficiary_role='customer';
+
+CREATE VIEW wlt.captain_funding_history WITH (security_barrier = true) AS
+SELECT actor_id, funding_id, amount_yer, posted_at, reverses_funding_id
+FROM wlt.wallet_funding_journal
+WHERE beneficiary_role='captain';

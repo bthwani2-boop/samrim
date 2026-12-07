@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
+import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 
 const workflow = YAML.parse(readFileSync(new URL("../../.github/workflows/ci.yml", import.meta.url), "utf8"));
@@ -27,15 +28,205 @@ function run(setup, command, options = {}) {
   return { status: result.status, output: result.stdout.replaceAll("\r\n", "\n"), error: result.stderr };
 }
 
-test("candidate admission rejects a different SHA, dirty source and Git failure", () => {
-  const check = step("workspace", "Verify exact candidate checkout");
-  const fixture = (status, output = "", head = "candidate") => run(
-    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS"; return "$FIXTURE_EXIT";; *) return 99;; esac; }',
-    check, { env: { ...process.env, CI_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: output, FIXTURE_EXIT: String(status) } });
-  assert.equal(fixture(0).status, 0);
-  assert.equal(fixture(17).status, 17);
-  assert.notEqual(fixture(0, "dirty").status, 0);
-  assert.notEqual(fixture(0, "", "another-commit").status, 0);
+test("all candidate checkout consumers use one fail-closed admission before processing", () => {
+  const codeql = YAML.parse(readFileSync(new URL("../../.github/workflows/codeql.yml", import.meta.url), "utf8"));
+  const security = YAML.parse(readFileSync(new URL("../../.github/workflows/security.yml", import.meta.url), "utf8"));
+  const candidate = "a".repeat(40);
+  for (const [definition, shaKey] of [[workflow, "CI_SOURCE_SHA"], [codeql, "CODEQL_SOURCE_SHA"], [security, "SECURITY_SOURCE_SHA"]]) {
+    assert.equal(definition.env[shaKey], expression("github.event.pull_request.head.sha || github.sha"));
+    const command = 'git --no-replace-objects cat-file blob "$' + shaKey + ':tools/dev/verify-ci-candidate.sh" | bash -s -- "$' + shaKey + '"';
+    for (const job of Object.values(definition.jobs)) {
+      const steps = job.steps ?? [];
+      for (const [i, item] of steps.entries()) {
+        if (item.uses?.startsWith("actions/checkout@")) {
+          assert.equal(item.with.ref, expression("env." + shaKey));
+          assert.equal(steps[i + 1].run, command);
+          assert.equal(steps[i + 1].shell, "bash");
+          assert.equal(steps[i + 1].if, undefined);
+          assert.equal(steps[i + 1]["continue-on-error"], undefined);
+        }
+        if (item.name === "Verify exact candidate checkout") assert.equal(item.run, command);
+      }
+    }
+    const fixture = (head = candidate, output = "", statusExit = 0, headExit = 0, expected = candidate, index = "H source.txt", indexExit = 0, blobExit = 0, diffExit = 0, treeExit = 0, refreshExit = 0) => run(
+      'git() { while [[ "$1" == --no-replace-objects || "$1" == -c ]]; do if [[ "$1" == -c ]]; then shift 2; else shift; fi; done; case "$1" in cat-file) cat "$FIXTURE_SCRIPT"; return "$BLOB_EXIT";; rev-parse) if [[ "$2" == --show-toplevel ]]; then pwd -P; else printf "%s" "$FIXTURE_HEAD"; return "$HEAD_EXIT"; fi;; ls-files) printf "%s" "$FIXTURE_INDEX"; return "$INDEX_EXIT";; diff-index) return "$DIFF_EXIT";; read-tree) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$TREE_EXIT";; update-index) [[ -n "$GIT_INDEX_FILE" ]] || return 98; return "$REFRESH_EXIT";; status) [[ -n "$GIT_INDEX_FILE" ]] || return 98; printf "%s" "$FIXTURE_STATUS"; return "$STATUS_EXIT";; *) return 99;; esac; }; export -f git',
+      command, { env: { ...process.env, [shaKey]: expected, FIXTURE_SCRIPT: fileURLToPath(new URL("./verify-ci-candidate.sh", import.meta.url)), FIXTURE_HEAD: head, FIXTURE_INDEX: index, FIXTURE_STATUS: output, STATUS_EXIT: String(statusExit), HEAD_EXIT: String(headExit), INDEX_EXIT: String(indexExit), BLOB_EXIT: String(blobExit), DIFF_EXIT: String(diffExit), TREE_EXIT: String(treeExit), REFRESH_EXIT: String(refreshExit) } });
+    assert.equal(fixture().status, 0);
+    assert.equal(fixture(candidate, "", 42).status, 42);
+    assert.equal(fixture(candidate, "", 0, 43).status, 43);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "", 44).status, 44);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 45).status, 45);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 46).status, 46);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 0, 47).status, 47);
+    assert.equal(fixture(candidate, "", 0, 0, candidate, "H source.txt", 0, 0, 0, 0, 48).status, 48);
+    assert.notEqual(fixture(candidate, " M file").status, 0);
+    assert.notEqual(fixture(candidate, "?? file").status, 0);
+    assert.notEqual(fixture("b".repeat(40)).status, 0);
+    for (const hidden of ["h source.txt", "S source.txt", "H first.txt\ns second.txt"]) {
+      assert.notEqual(fixture(candidate, "", 0, 0, candidate, hidden).status, 0);
+    }
+    for (const invalid of ["", "HEAD", "a".repeat(39), "A".repeat(40)]) {
+      assert.notEqual(fixture(invalid, "", 0, 0, invalid).status, 0);
+    }
+  }
+});
+
+test("candidate admission verifies real Git identity and rejects actual worktree changes", () => {
+  const directory = mkdtempSync(join(tmpdir(), "ci-candidate-"));
+  const repository = join(directory, "repo");
+  mkdirSync(repository);
+  try {
+    const git = (...args) => {
+      const result = spawnSync("git", args, { cwd: repository, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "--quiet");
+    writeFileSync(join(repository, "source.txt"), "original\n");
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    git("add", "source.txt", verifier);
+    git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+    const candidate = git("rev-parse", "HEAD");
+    const command = step("workspace", "Verify exact candidate checkout");
+    const verify = (sha = candidate, cwd = repository) => run("", command, {
+      cwd, env: { ...process.env, CI_SOURCE_SHA: sha },
+    });
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify("0".repeat(40)).status, 0);
+    writeFileSync(join(repository, "source.txt"), "modified\n");
+    assert.notEqual(verify().status, 0);
+    git("add", "source.txt");
+    assert.notEqual(verify().status, 0);
+    git("restore", "--staged", "--worktree", "source.txt");
+    writeFileSync(join(repository, "untracked.txt"), "untracked\n");
+    assert.notEqual(verify().status, 0);
+    rmSync(join(repository, "untracked.txt"));
+    assert.equal(verify().status, 0);
+    writeFileSync(join(repository, verifier), "exit 0\n");
+    assert.notEqual(verify().status, 0);
+    git("restore", "--worktree", verifier);
+    for (const flag of ["assume-unchanged", "skip-worktree"]) {
+      git("update-index", "--" + flag, "source.txt");
+      writeFileSync(join(repository, "source.txt"), "hidden change\n");
+      assert.equal(git("status", "--porcelain"), "");
+      assert.notEqual(verify().status, 0, flag);
+      git("update-index", "--no-" + flag, "source.txt");
+      git("restore", "--worktree", "source.txt");
+    }
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify(candidate, directory).status, 0);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate admission binds the actual checkout and index despite ambient Git selectors", () => {
+  const directory = mkdtempSync(join(tmpdir(), "ci-selector-"));
+  const repository = join(directory, "repo");
+  const foreign = join(directory, "foreign");
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => !name.toUpperCase().startsWith("GIT_")));
+  mkdirSync(repository);
+  try {
+    const git = (args, extra = {}) => {
+      const result = spawnSync("git", args, { cwd: repository, env: { ...env, ...extra }, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git(["init", "--quiet"]);
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    const file = join(repository, "source.txt");
+    const index = join(repository, ".git", "index");
+    writeFileSync(file, "original\n");
+    git(["add", "source.txt", verifier]);
+    git(["-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "-c", "core.hooksPath="+directory, "commit", "--quiet", "-m", "fixture"]);
+    const candidate = git(["rev-parse", "HEAD"]);
+    git(["clone", "--quiet", "--no-hardlinks", repository, foreign]);
+    const command = step("workspace", "Verify exact candidate checkout");
+    const verify = (extra = {}, cwd = repository) => run("", command, { cwd, env: { ...env, CI_SOURCE_SHA: candidate, ...extra } });
+    assert.equal(verify().status, 0);
+    const alternate = join(directory, "alternate-index");
+    git(["read-tree", candidate], { GIT_INDEX_FILE: alternate });
+    const cleanAlternate = readFileSync(alternate);
+    writeFileSync(file, "modified\n");
+    git(["add", "source.txt"]);
+    writeFileSync(file, "original\n");
+    const staged = readFileSync(index);
+    assert.notEqual(verify().status, 0);
+    assert.notEqual(verify({ GIT_INDEX_FILE: alternate }).status, 0, "alternate clean index cannot conceal actual staged changes");
+    assert.deepEqual(readFileSync(index), staged);
+    assert.deepEqual(readFileSync(alternate), cleanAlternate);
+    git(["restore", "--staged", "--worktree", "source.txt"]);
+    const cleanIndex = readFileSync(index);
+    writeFileSync(file, "modified\n");
+    for (const selectors of [
+      { GIT_WORK_TREE: foreign },
+      { GIT_DIR: join(foreign, ".git"), GIT_WORK_TREE: foreign },
+      { GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: "core.worktree", GIT_CONFIG_VALUE_0: foreign },
+    ]) {
+      assert.notEqual(verify(selectors).status, 0, JSON.stringify(selectors));
+      assert.deepEqual(readFileSync(index), cleanIndex);
+    }
+    writeFileSync(file, "original\n");
+    assert.equal(verify().status, 0);
+    assert.notEqual(verify({}, join(repository, "tools")).status, 0, "subdirectory is not the exact checkout root");
+    git(["config", "core.worktree", foreign]);
+    assert.notEqual(verify().status, 0, "persistent worktree redirection is not the actual checkout");
+    git(["config", "--unset", "core.worktree"]);
+    writeFileSync(join(foreign, "source.txt"), "foreign change\n");
+    assert.equal(verify({ GIT_WORK_TREE: foreign }).status, 0, "foreign worktree must not influence a clean actual checkout");
+    assert.deepEqual(readFileSync(index), cleanIndex);
+    assert.deepEqual(readFileSync(alternate), cleanAlternate);
+  } finally {
+    rmSync(directory, { recursive: true, force: true });
+  }
+});
+
+test("candidate admission rejects same-size content changes with a restored mtime", () => {
+  const repository = mkdtempSync(join(tmpdir(), "ci-stat-cache-"));
+  try {
+    const git = (...args) => {
+      const result = spawnSync("git", args, { cwd: repository, encoding: "utf8", windowsHide: true, timeout: 10000 });
+      assert.equal(result.status, 0, result.stderr);
+      return result.stdout.trim();
+    };
+    git("init", "--quiet");
+    git("config", "core.trustctime", "false");
+    git("config", "core.checkStat", "minimal");
+    git("config", "core.autocrlf", "false");
+    const verifier = "tools/dev/verify-ci-candidate.sh";
+    mkdirSync(join(repository, "tools", "dev"), { recursive: true });
+    writeFileSync(join(repository, verifier), readFileSync(new URL("./verify-ci-candidate.sh", import.meta.url)));
+    const source = join(repository, "source.txt");
+    const oldTime = new Date("2020-01-01T00:00:00Z");
+    writeFileSync(source, "original\n");
+    utimesSync(source, oldTime, oldTime);
+    git("add", "source.txt", verifier);
+    git("-c", "user.name=CI fixture", "-c", "user.email=ci-fixture@example.invalid", "-c", "commit.gpgsign=false", "commit", "--quiet", "-m", "fixture");
+    const candidate = git("rev-parse", "HEAD");
+    const command = step("workspace", "Verify exact candidate checkout");
+    const verify = () => run("", command, { cwd: repository, env: { ...process.env, CI_SOURCE_SHA: candidate } });
+    const indexPath = join(repository, ".git", "index");
+    const savedIndex = readFileSync(indexPath);
+    assert.equal(verify().status, 0);
+    assert.deepEqual(readFileSync(indexPath), savedIndex);
+    writeFileSync(source, "modified\n");
+    utimesSync(source, oldTime, oldTime);
+    assert.equal(git("status", "--porcelain=v1"), "");
+    assert.notEqual(git("hash-object", "source.txt"), git("rev-parse", "HEAD:source.txt"));
+    const dirtyIndex = readFileSync(indexPath);
+    assert.notEqual(verify().status, 0, "a stale stat cache must never admit modified content");
+    assert.deepEqual(readFileSync(indexPath), dirtyIndex);
+    writeFileSync(source, "original\n");
+    utimesSync(source, oldTime, oldTime);
+    assert.equal(verify().status, 0);
+    assert.deepEqual(readFileSync(indexPath), dirtyIndex);
+  } finally {
+    rmSync(repository, { recursive: true, force: true });
+  }
 });
 
 test("package-store admission rejects command failure and empty output", () => {
@@ -96,7 +287,13 @@ test("Sonar consumes same-run reports from the exact tested source", () => {
   assert.deepEqual(sonar.needs, ["typescript_tests", "backend"]);
   for (const job of [...sonar.needs, "sonar"]) {
     assert.equal(workflow.jobs[job].steps[0].with.ref, checkoutRef);
-    step(job, "Verify exact candidate checkout");
+    const steps = workflow.jobs[job].steps;
+    const checks = steps.filter(item => item.name === "Verify exact candidate checkout");
+    assert.equal(checks.length, 2);
+    assert.equal(steps[1], checks[0]);
+    const evidence = steps.findIndex(item => item.uses?.startsWith(job === "sonar" ? "actions/download-artifact@" : "actions/upload-artifact@"));
+    assert.ok(evidence > 1);
+    assert.equal(steps[evidence + (job === "sonar" ? 1 : -1)], checks[1]);
   }
   const download = sonar.steps.find(item => item.uses?.startsWith("actions/download-artifact@"));
   assert.deepEqual(download.with, {
@@ -180,21 +377,21 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       directories: ["services/identity/backend/internal/session"],
     },
     discovery: {
-      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
+      copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-ownerbootstrap.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
         "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
     },
     orderability: {
-      copies: ["bin/identity", "bin/dsh-storeavailability.test", "bin/dsh-customercart.test", identity, dsh],
-      directories: ["services/dsh/backend/internal/storeavailability", "services/dsh/backend/internal/customercart"],
+      copies: ["bin/identity", "bin/dsh-stores.test", "bin/dsh-policies.test", "bin/dsh-catalog.test", "bin/dsh-customercart.test", identity, dsh],
+      directories: ["services/dsh/backend/internal/stores", "services/dsh/backend/internal/policies", "services/dsh/backend/internal/catalog", "services/dsh/backend/internal/customercart"],
     },
     captain: {
       copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
       directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding"],
     },
     merchant: {
-      copies: ["bin/dsh-storeavailability.test", dsh],
-      directories: ["services/dsh/backend/internal/storeavailability"],
+      copies: ["bin/dsh-stores.test", "bin/dsh-catalog.test", dsh],
+      directories: ["services/dsh/backend/internal/stores", "services/dsh/backend/internal/catalog"],
     },
     wallet: {
       copies: ["bin/identity", "bin/dsh", "bin/wlt-wallet.test", identity, dsh,
@@ -225,6 +422,43 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
   const unknown = fixture("unknown");
   assert.notEqual(unknown.status, 0);
   assert.equal(unknown.output, "");
+});
+
+test("isolated catalog owner proof follows the native package after structural cutover", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const catalogCases = ["TestMerchantCatalogRealPostgresOwnerReadback", "TestMerchantCatalogImportRealPostgresOwnerReadback",
+    "TestOperatorCatalogCategoriesRealPostgres", "TestOperatorVerticalLifecycleRealPostgres"];
+  assert.match(runner, /^compile_owner_test dsh \.\/internal\/catalog dsh-catalog\.test$/m);
+  const invocations = runner.match(/^run_test "\$current" \/agent02\/services\/dsh\/backend\/internal\/catalog \\\n[\s\S]*?(?=^run_test |^finish_stage)/gm) ?? [];
+  assert.equal(invocations.length, 2);
+  for (const name of catalogCases) {
+    const containing = invocations.filter(call => call.includes(name));
+    assert.equal(containing.length, 1, name);
+    assert.match(containing[0], /\/agent02\/bin\/dsh-catalog\.test/);
+    assert.equal(runner.split(name).length - 1, 2, "only its native filter and required result inventory: " + name);
+  }
+});
+
+test("split DSH owner packages retain exact PostgreSQL test routing", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  const restore = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
+  const policyCases = ["TestRealPostgresVersionedCityPolicyWriterAndConcurrency", "TestCityPolicyHistoryRealPostgres"];
+  const storeCases = ["TestRealPostgresVersionIdempotencyAuditAndReadback", "TestIsolatedRealIdentityAndDshAvailability",
+    "TestMerchantOwnedStoresRealPostgresAndHTTPReadback", "TestMerchantStoreRegistrationIsolatedPostgresDurability",
+    "TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation", "TestMerchantStoreProfileRealPostgres",
+    "TestOperatorPublicationReviewRealPostgres"];
+  for (const [pkg,cases] of [["stores",storeCases],["policies",policyCases]]) {
+    assert.ok(runner.includes("compile_owner_test dsh ./internal/"+pkg+" dsh-"+pkg+".test"));
+    const invocations = runner.split(/\n(?=run_test |finish_stage)/).filter(call => call.startsWith('run_test "$current" /agent02/services/dsh/backend/internal/'+pkg+' '));
+    for (const name of cases) {
+      const matched = invocations.filter(call => call.includes(name));
+      assert.equal(matched.length, 1, name);
+      assert.ok(matched[0].includes("/agent02/bin/dsh-"+pkg+".test"));
+      assert.equal(runner.split(name).length-1,2,name);
+    }
+  }
+  assert.match(restore,/test -mod=readonly -c -o \$binary \.\/internal\/ownerschema/);
+  assert.match(restore,/TestDedicatedDevelopmentRuntimePostgres/);
 });
 
 test("every disposable database is provisioned through a closed owner ACL", () => {
@@ -288,13 +522,21 @@ test("all isolated PostgreSQL stages require SCRAM for TCP and socket connection
   }
 });
 
-test("disposable container cleanup is single-owner, explicit and verified", () => {
-  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+test("fresh PostgreSQL fixture has bounded native lifetime and owned cleanup", () => {
   const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
-  for (const source of [runner, fresh]) assert.doesNotMatch(source, /--rm\b/);
-  assert.match(fresh, /\$container = Invoke-Docker @\('create'/);
-  assert.match(fresh, /Invoke-Docker @\('start',\$container\)/);
-  assert.match(fresh, /Invoke-Docker @\('rm','-f',\$container\)/);
+  assert.match(fresh, /\$fixtureCommand = @\('timeout','-s','TERM','-k','10','1800','docker-entrypoint\.sh','postgres'\)/);
+  assert.match(fresh, /\$container = Invoke-Docker \(@\('run','--detach','--rm','--name',\$name,'--network','none'/);
+  assert.match(fresh, /'--entrypoint','\/bin\/busybox',\$image\) \+ \$fixtureCommand\)/);
+  assert.match(fresh, /\$details\.HostConfig\.AutoRemove/);
+  assert.match(fresh, /function Find-DisposableFixture/);
+  assert.match(fresh, /function Read-DisposableFixture/);
+  assert.match(fresh, /function Remove-DisposableFixture/);
+  assert.match(fresh, /if \(\$creationAttempted\) \{ Remove-DisposableFixture \}/);
+  assert.doesNotMatch(fresh, /Invoke-Docker @\('(?:create|start)'/);
+});
+test("hosted disposable container cleanup is single-owner, explicit and verified", () => {
+  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
+  assert.doesNotMatch(runner, /--rm\b/);
   const fixture = (mode, id = "a".repeat(64)) => run(
     'source tests/infra/verify-owner-postgres-ci.sh\n' +
     'GITHUB_RUN_ID=123; removed=no\n' +
@@ -378,7 +620,7 @@ test("Sonar requires the complete unchanged native owner coverage receipt", t =>
   for (const name of names) writeFileSync(join(folder, name), profile);
   const seal = () => run("", 'source tests/infra/verify-owner-postgres-ci.sh\ncd coverage/owner-postgres\n' +
     'mapfile -t receipts < <(sha256sum --binary -- ' + names.join(" ") + ')\n' +
-    'seal_owner_profiles . ' + names.length + ' "${receipts[@]}"', { cwd });
+    `seal_owner_profiles . ${names.length} "\${receipts[@]}"`, { cwd });
   assert.equal(seal().status, 0);
   assert.equal(readFileSync(receipt, "utf8"), manifest);
   assert.notEqual(seal().status, 0, "refuse replacement of producer receipt");
@@ -567,13 +809,6 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   ]);
   assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
   assert.equal(scan.steps[0].with["persist-credentials"], false);
-  const check = scan.steps.find(item => item.name === "Verify exact candidate").run;
-  const checkout = (head, status) => run(
-    'git() { case "$1" in rev-parse) printf "%s" "$FIXTURE_HEAD";; status) printf "%s" "$FIXTURE_STATUS";; *) return 99;; esac; }',
-    check, { env: { ...process.env, CODEQL_SOURCE_SHA: "candidate", FIXTURE_HEAD: head, FIXTURE_STATUS: status } });
-  assert.equal(checkout("candidate", "").status, 0);
-  assert.notEqual(checkout("different", "").status, 0);
-  assert.notEqual(checkout("candidate", "dirty").status, 0);
   const go = scan.steps.find(item => item.name === "Set up pinned Go");
   assert.equal(go.if, expression("matrix.language == 'go'"));
   assert.equal(go.with["go-version-file"], ".go-version");

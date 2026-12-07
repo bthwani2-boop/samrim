@@ -29,11 +29,12 @@ paths:
       description: Current Identity operator with operations grant required on each request. Contact data is private; results are not Captain standing or an identity application.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
         - { name: before, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainInterestId' } }
-        - { name: city, in: query, schema: { type: string, minLength: 2, maxLength: 80 } }
-        - { name: vehicle, in: query, schema: { type: string, enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE] } }
+        - { name: city, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 } }
+        - { name: vehicle, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainInterestVehicleType' } }
         - { name: contacted, in: query, schema: { type: boolean } }
       responses:
         '200':
@@ -52,6 +53,7 @@ paths:
       summary: Mark one candidate as contacted internally without notification or admission
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: id, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainInterestId' } }
       requestBody:

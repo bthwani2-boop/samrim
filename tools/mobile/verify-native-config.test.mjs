@@ -17,15 +17,14 @@ const apps = [
 
 for (const [key, slug, packageName, easId] of apps) {
   test(`${key} uses its registered native and EAS identity without mock APIs`, () => {
-    const web = key !== "app-captain";
-    const value = defineBthwaniExpoApp(key, { web });
+    const value = defineBthwaniExpoApp(key, { web: true });
     assert.equal(value.slug, slug);
     assert.equal(value.android.package, packageName);
     assert.equal(value.ios.bundleIdentifier, packageName);
     assert.equal(value.extra.eas.projectId, easId);
     assert.equal(value.extra.sourceRepo, "samrim");
-    assert.deepEqual(value.platforms, web ? ["ios", "android", "web"] : ["ios", "android"]);
-    assert.deepEqual(value.web, web ? { bundler: "metro", output: "server", favicon: value.icon } : undefined);
+    assert.deepEqual(value.platforms, ["ios", "android", "web"]);
+    assert.deepEqual(value.web, { bundler: "metro", output: "single", favicon: value.icon });
     assert.equal(value.updates.url, `https://u.expo.dev/${easId}`);
     assert.equal(value.runtimeVersion.policy, "appVersion");
     assert.ok(!Object.hasOwn(value, "entryPoint"), "package main is the only Expo entry owner");
@@ -453,7 +452,38 @@ test("each Expo surface retains its exact route-loading and navigation contract"
         { source: "/setup", destination: "/", methods: ["GET", "HEAD"] },
       ],
     }]]);
-  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain")), ["expo-router"]);
+  assert.deepEqual(routerPlugins(defineBthwaniExpoApp("app-captain", { web: true })),
+    [["expo-router", { asyncRoutes: { web: "production" } }]]);
+});
+
+test("all Expo applications use their Arabic unmatched recovery instead of generated developer routes", () => {
+  for (const [key, folder] of [["customer", "customer"], ["merchant", "merchant"], ["app-captain", "captain"]]) {
+    const app = new URL(`../../apps/${folder}/`, import.meta.url);
+    const appRequire = createRequire(new URL("package.json", app));
+    const { getRoutes } = appRequire("expo-router/build/getRoutes");
+    const config = defineBthwaniExpoApp(key, { web: true });
+    const router = config.plugins.find(plugin => Array.isArray(plugin) && plugin[0] === "expo-router")[1];
+    const routeRoot = new URL("app/", app);
+    const keys = fs.readdirSync(routeRoot, { recursive: true }).filter(name => /[.]tsx?$/.test(name))
+      .map(name => "./" + name.replaceAll("\\", "/"));
+    const context = Object.assign(() => { throw new Error("Route modules must not be evaluated"); }, { keys: () => [...keys] });
+    for (const route of ["+not-found", "_sitemap"]) {
+      assert.equal(fs.readFileSync(new URL(`${route}.tsx`, routeRoot), "utf8").trim(),
+        'export { MobileRouteNotFound as default } from "@bthwani/tamagui-config/navigation";');
+    }
+    for (const platform of ["android", "ios", "web"]) {
+      // Prove file ownership even when the development manifest enables the
+      // generated Sitemap. The installed Router must not add a parallel route.
+      const tree = getRoutes(context, { platform, ...router, sitemap: true,
+        ignoreEntryPoints: true, internal_stripLoadRoute: true });
+      for (const route of ["+not-found", "_sitemap"]) {
+        const matches = tree.children.filter(node => node.route === route);
+        assert.equal(matches.length, 1);
+        assert.equal(matches[0].contextKey, `./${route}.tsx`);
+        assert.ok(!matches[0].generated);
+      }
+    }
+  }
 });
 
 test("registered native IDs are protected independently of historical dependency manifests", async () => {

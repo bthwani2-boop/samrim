@@ -9,6 +9,8 @@ import (
 	"strings"
 	"sync"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 const compositionPath = "/v1/customers/me/multi-store-checkouts/"
@@ -20,7 +22,7 @@ func compositionRequest(h http.Handler, method, operation, actor, body string) *
 		req.Header.Set("Content-Type", "application/json")
 	}
 	if actor != "" {
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer(actor))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(actor))
 	}
 	rec := httptest.NewRecorder()
 	h.ServeHTTP(rec, req)
@@ -33,7 +35,7 @@ func TestCheckoutCompositionAdmission(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -68,7 +70,7 @@ func TestCheckoutCompositionAdmission(t *testing.T) {
 func verifyCheckoutComposition(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
 	t.Helper()
 	// Separate synthetic actor, no mutation of other fixture carts.
-	h, err := NewHandler(db, schema, actorAdmissionIdentity{subject: "multi-proof-customer"})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, schema, actorAdmissionIdentity{subject: "multi-proof-customer"})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -94,7 +96,7 @@ func verifyCheckoutComposition(t *testing.T, ctx context.Context, db *sql.DB, sc
 			t.Fatalf("child intent %s: %d %s", store, r.Code, r.Body.String())
 		}
 	}
-	foreign, err := NewHandler(db, schema, actorAdmissionIdentity{subject: "multi-proof-foreign"})
+	foreign, err := mountCustomerRoutes(http.NewServeMux(), db, schema, actorAdmissionIdentity{subject: "multi-proof-foreign"})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -86,7 +86,7 @@ func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
 	}
 	standing.approved = true
 	handler := NewCaptainHandler(service)
-	invoke := func(path string) (*httptest.ResponseRecorder, MerchantAdmission) {
+	invoke := func(path string) (*httptest.ResponseRecorder, IssuedRoleSession) {
 		t.Helper()
 		req := httptest.NewRequest(http.MethodPost, path, nil)
 		req.Header.Set("Authorization", "Bearer "+customerBearer)
@@ -94,7 +94,7 @@ func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
 		req.Header.Set("X-Role", "operator")
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, req)
-		var issued MerchantAdmission
+		var issued IssuedRoleSession
 		if w.Code == http.StatusCreated || w.Code == http.StatusOK {
 			if err := json.Unmarshal(w.Body.Bytes(), &issued); err != nil {
 				t.Fatal(err)

@@ -6,6 +6,7 @@ import (
 	"database/sql"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -18,13 +19,13 @@ import (
 
 func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, reader, executor, identity, dsh *sql.DB, identityOrigin, dshOrigin, merchant, proposer, other, revoked string) {
 	t.Helper()
-	commandHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(executor)
+	commandHandler, err := wallet.NewHandler(executor, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	commandServer := httptest.NewServer(commandHandler)
 	defer commandServer.Close()
-	deniedHandler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(owner)
+	deniedHandler, err := wallet.NewHandler(owner, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -110,7 +111,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	blocked := proposal
 	blocked.StoreID, blocked.OperationID = "proposal-lock", "proposal-lock-01"
 	err = duringStoreWait(blocked.StoreID, func(operationCtx context.Context) error {
-		_, err := wallet.RecordFinanceAgreementProposal(operationCtx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
+		_, err := proposalHTTP(operationCtx, commandServer.URL, proposer, blocked)
 		return err
 	}, func() {
 		executeFixture(t, ctx, owner, "REVOKE SELECT ON wlt.customer_wallet_balances FROM bthwani_wlt_runtime")
@@ -120,7 +121,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		t.Fatalf("expected rollback after runtime grant changed during Store wait: %v", err)
 	}
 	err = duringStoreWait(blocked.StoreID, func(operationCtx context.Context) error {
-		_, err := wallet.RecordFinanceAgreementProposal(operationCtx, executor, identityOrigin, dshOrigin, proposer, blocked, false)
+		_, err := proposalHTTP(operationCtx, commandServer.URL, proposer, blocked)
 		return err
 	}, func() {
 		executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET relation='MARKETPLACE' WHERE id='proposal-lock'")
@@ -131,7 +132,7 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	missing := wallet.AgreementDecision{StoreID: blocked.StoreID, Version: 1, ProposalOperationID: blocked.OperationID,
 		OperationID: "review-missing-01", Decision: "FINANCE_APPROVED", Reason: "synthetic review"}
 	err = duringStoreWait(missing.StoreID, func(operationCtx context.Context) error {
-		_, err := wallet.RecordFinanceAgreementDecision(operationCtx, executor, identityOrigin, dshOrigin, proposer, missing, false)
+		_, err := decisionHTTP(operationCtx, commandServer.URL, "operators", proposer, missing)
 		return err
 	}, func() {
 		executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id='finance-proposer' AND permission='finance'")
@@ -149,8 +150,83 @@ func verifyProposalCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	t.Log("WLT_PROPOSAL_COMMAND_AUTHORITY_PASS real_http=true current_identity=true real_dsh=true mutable_relation_rollback=true conflict_disclosure_denied=true exact_replay=true exact_yer=true no_decision=true")
 }
 
-func assertProposalHTTP(t *testing.T, ctx context.Context, origin, bearer string, input wallet.AgreementProposal, status int, outcome string) {
-	t.Helper()
+// These tests exercise the same HTTP entrypoint as the application SDK.
+// A transport error or malformed response is never counted as an owner denial.
+func agreementCommandHTTP(ctx context.Context, origin, bearer, path, kind string, input, expected map[string]any) (string, error) {
+	payload, err := json.Marshal(input)
+	if err != nil {
+		return "", err
+	}
+	request, err := http.NewRequestWithContext(ctx, http.MethodPost, origin+path, bytes.NewReader(payload))
+	if err != nil {
+		return "", err
+	}
+	request.Header.Set("Authorization", "Bearer "+bearer)
+	request.Header.Set("Content-Type", "application/json")
+	client := &http.Client{CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }}
+	response, err := client.Do(request)
+	if err != nil {
+		return "", err
+	}
+	defer response.Body.Close()
+	body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
+	if err != nil {
+		return "", err
+	}
+	if len(body) > 4096 || response.Header.Get("Cache-Control") != "no-store" || response.Header.Get("Content-Type") != "application/json" || response.Header.Get("Location") != "" {
+		return "", fmt.Errorf("invalid agreement HTTP representation: %d", response.StatusCode)
+	}
+	var got map[string]any
+	if err := json.Unmarshal(body, &got); err != nil {
+		return "", err
+	}
+	if response.StatusCode == http.StatusOK {
+		state, ok := got["state"].(string)
+		if !ok || (state != "RECORDED" && state != "REPLAYED") || len(got) != len(expected)+1 {
+			return "", fmt.Errorf("invalid agreement receipt: %s", body)
+		}
+		for field, value := range expected {
+			if got[field] != value {
+				return "", fmt.Errorf("agreement receipt mismatch: %s", body)
+			}
+		}
+		return state, nil
+	}
+	if len(got) != 1 {
+		return "", fmt.Errorf("invalid agreement rejection: %s", body)
+	}
+	switch response.StatusCode {
+	case 400:
+		if got["error"] == "INVALID_REQUEST" {
+			return "", wallet.ErrAgreementInvalid
+		}
+	case 401:
+		if got["error"] == "UNAUTHORIZED" && response.Header.Get("WWW-Authenticate") == "Bearer realm=\"wlt\"" {
+			return "", wallet.ErrAgreementUnauthorized
+		}
+	case 403:
+		if got["error"] == "FORBIDDEN" {
+			return "", wallet.ErrAgreementForbidden
+		}
+	case 409:
+		if got["error"] == kind+"_CONFLICT" {
+			return "", wallet.ErrAgreementConflict
+		}
+	case 503:
+		if got["error"] == kind+"_UNCONFIRMED" {
+			return "", wallet.ErrAgreementUnconfirmed
+		}
+	}
+	return "", fmt.Errorf("uncontracted agreement result: HTTP %d: %s", response.StatusCode, body)
+}
+
+func decisionHTTP(ctx context.Context, origin, audience, bearer string, d wallet.AgreementDecision) (string, error) {
+	return agreementCommandHTTP(ctx, origin, bearer, "/v1/"+audience+"/stores/"+d.StoreID+"/commercial-agreement/decisions", "DECISION",
+		map[string]any{"version": d.Version, "proposalOperationId": d.ProposalOperationID, "operationId": d.OperationID, "decision": d.Decision, "reason": d.Reason},
+		map[string]any{"storeId": d.StoreID, "version": float64(d.Version), "proposalOperationId": d.ProposalOperationID, "operationId": d.OperationID})
+}
+
+func proposalHTTP(ctx context.Context, origin, bearer string, input wallet.AgreementProposal) (string, error) {
 	document := map[string]any{
 		"expectedVersion": input.ExpectedVersion, "operationId": input.OperationID, "feeModel": input.FeeModel,
 		"collector": input.Collector, "commissionBasisPoints": input.CommissionBasisPoints, "subscriptionPeriodDays": input.SubscriptionPeriodDays,
@@ -159,38 +235,29 @@ func assertProposalHTTP(t *testing.T, ctx context.Context, origin, bearer string
 	if input.SubscriptionAmountYER != nil {
 		document["subscriptionAmountYer"] = strconv.FormatInt(*input.SubscriptionAmountYER, 10)
 	}
-	payload, err := json.Marshal(document)
-	if err != nil {
-		t.Fatal(err)
-	}
-	request, err := http.NewRequestWithContext(ctx, http.MethodPost,
-		origin+"/v1/operators/stores/"+input.StoreID+"/commercial-agreement/proposals", bytes.NewReader(payload))
-	if err != nil {
-		t.Fatal(err)
-	}
-	request.Header.Set("Authorization", "Bearer "+bearer)
-	request.Header.Set("Content-Type", "application/json")
-	response, err := http.DefaultClient.Do(request)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer response.Body.Close()
-	body, err := io.ReadAll(io.LimitReader(response.Body, 4097))
-	if err != nil || response.StatusCode != status || response.Header.Get("Cache-Control") != "no-store" {
-		t.Fatalf("proposal HTTP %d want %d: %s %v", response.StatusCode, status, body, err)
-	}
-	var got map[string]any
-	if err := json.Unmarshal(body, &got); err != nil {
-		t.Fatal(err)
+	return agreementCommandHTTP(ctx, origin, bearer, "/v1/operators/stores/"+input.StoreID+"/commercial-agreement/proposals", "PROPOSAL", document,
+		map[string]any{"storeId": input.StoreID, "version": float64(input.ExpectedVersion + 1), "operationId": input.OperationID})
+}
+
+func assertProposalHTTP(t *testing.T, ctx context.Context, origin, bearer string, input wallet.AgreementProposal, status int, outcome string) {
+	t.Helper()
+	state, err := proposalHTTP(ctx, origin, bearer, input)
+	var expected error
+	switch status {
+	case 200:
+	case 403:
+		expected = wallet.ErrAgreementForbidden
+	case 409:
+		expected = wallet.ErrAgreementConflict
+	case 503:
+		expected = wallet.ErrAgreementUnconfirmed
+	default:
+		t.Fatalf("unsupported proposal expectation %d", status)
 	}
 	if status != 200 {
-		if len(got) != 1 || got["error"] != outcome {
-			t.Fatalf("incorrect proposal rejection: %s", body)
-		}
-		return
+		outcome = ""
 	}
-	if len(got) != 4 || got["storeId"] != input.StoreID || got["version"] != float64(input.ExpectedVersion+1) ||
-		got["operationId"] != input.OperationID || got["state"] != outcome {
-		t.Fatalf("incorrect proposal receipt: %s", body)
+	if state != outcome || !errors.Is(err, expected) {
+		t.Fatalf("proposal %s result %q %v; expected %q %v", input.StoreID, state, err, outcome, expected)
 	}
 }

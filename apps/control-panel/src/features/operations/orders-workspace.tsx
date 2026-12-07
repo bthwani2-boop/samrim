@@ -1,17 +1,82 @@
-import styles from "../operator-shell/operator-shell.module.css";
+"use client";
 
-export default function OrdersWorkspace({ title = "العمليات والطلبات" }: Readonly<{ title?: string }>) {
+import { createBrowserOperatorOrderPreparation, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import Link from "next/link";
+import styles from "../operator-shell/operator-shell.module.css";
+import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import { OperatorOwnerView } from "../session/operator-owner-view";
+import { parseOrderSelection } from "./order-selection";
+
+const stageLabels: Record<OrderPreparation["stage"], string> = {
+  CREATED: "تم إنشاء الطلب",
+  MERCHANT_ACCEPTED: "قبله التاجر",
+  PREPARING: "قيد التجهيز",
+  READY_FOR_DISPATCH: "جاهز للإرسال",
+  READY_FOR_STORE_CAPTAIN: "جاهز لكابتن المتجر",
+  READY_FOR_PICKUP: "جاهز للاستلام",
+};
+
+type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>;
+
+async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  if (!access.grants.includes("operations")) {
+    return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات الحالية." reason="access-unverified" />;
+  }
+
+  const selection = parseOrderSelection(await searchParams);
+  let snapshot: OrderPreparation | undefined;
+  let notice = "";
+  if (selection.kind === "invalid") {
+    notice = "أدخل معرّف المتجر ومعرّف الطلب الصحيحين.";
+  } else if (selection.kind === "selected") {
+    try {
+      signal.throwIfAborted();
+      const origin = dshDevelopmentBrowserOrigin;
+      if (!origin) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+      snapshot = (await createBrowserOperatorOrderPreparation(identityDevelopmentBrowserOrigin, origin, access.session)(signal, selection.storeId, selection.orderId)).value;
+    } catch (error) {
+      signal.throwIfAborted();
+      if (error instanceof DshPublicError && (error.status === 401 || error.status === 403)) {
+        notice = "صلاحية قراءة الطلب غير متاحة في الجلسة الحالية.";
+      } else if (error instanceof DshPublicError && error.status === 404) {
+        notice = "لم يُعثر على الطلب في المتجر المحدد.";
+      } else {
+        notice = "تعذّرت قراءة مرحلة التجهيز من خدمة الطلبات.";
+      }
+    }
+  }
+
+  const storeId = selection.kind === "selected" ? selection.storeId : "";
+  const orderId = selection.kind === "selected" || selection.kind === "needs-store" ? selection.orderId : "";
+
   return (
     <main className={styles.workspace} aria-labelledby="operations-heading">
-      <h1 id="operations-heading">{title}</h1>
-      <p>أدوات التشغيل مرتبطة بصلاحية operations الحالية لدى Identity وحقائق DSH.</p>
-      <h2>القدرات المتصلة</h2>
+      <h1 id="operations-heading">العمليات والطلبات</h1>
+      <form action="/operations" method="get" aria-label="قراءة مرحلة تجهيز الطلب"
+        style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: "0.75rem", marginBlock: "1rem" }}>
+        <label style={{ display: "grid", gap: "0.25rem" }}>
+          معرّف المتجر
+          <input name="storeId" dir="ltr" required maxLength={64} defaultValue={storeId} style={{ minHeight: 44 }} />
+        </label>
+        <label style={{ display: "grid", gap: "0.25rem" }}>
+          معرّف الطلب
+          <input name="orderId" dir="ltr" required maxLength={38} defaultValue={orderId} style={{ minHeight: 44 }} />
+        </label>
+        <button type="submit" style={{ minHeight: 44 }}>قراءة مرحلة التجهيز</button>
+      </form>
+      {notice ? <p role="alert">{notice}</p> : null}
+      {snapshot ? <section aria-label="مرحلة التجهيز المؤكدة">
+        <h2>مرحلة التجهيز المؤكدة</h2>
+        <p><code dir="ltr">{snapshot.orderId}</code> — {stageLabels[snapshot.stage]}</p>
+      </section> : null}
       <ul className={styles.sectionGrid}>
         <li>
-          <a className={styles.sectionCard} href="/operations/store-availability">
+          <Link prefetch={false} className={styles.sectionCard} href="/operations/store-availability">
             <strong>جدول وإتاحة متجر</strong>
             <span>التحقق من ساعات التشغيل والإيقاف المؤقت ووقت التجهيز عبر DSH.</span>
-          </a>
+          </Link>
         </li>
       </ul>
       <section aria-label="قدرات غير مفعلة">
@@ -21,4 +86,8 @@ export default function OrdersWorkspace({ title = "العمليات والطلب
       </section>
     </main>
   );
+}
+
+export default function OrdersWorkspace(props: Input) {
+  return <OperatorOwnerView input={props} load={load} />;
 }

@@ -4,9 +4,6 @@ import (
 	"context"
 	"errors"
 	"net/http"
-	"net/url"
-	"regexp"
-	"strings"
 	"time"
 )
 
@@ -21,8 +18,6 @@ func NewPersistentSessionHandler(owner PersistentOwner) http.Handler {
 const PersistentStartPath = "/v1/sessions/persistent"
 const PersistentRefreshPath = "/v1/sessions/refresh"
 
-var sessionContextEncoding = regexp.MustCompile(`^(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$`)
-
 // The optional context constrains refresh-family rotation and retirement.
 // It never supplies a principal or grants authority. Decode one ASCII header.
 func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
@@ -30,20 +25,16 @@ func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
 	if len(values) == 0 {
 		return nil, true
 	}
-	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) || len(values) != 1 ||
-		len(values[0]) > 400 || strings.ContainsFunc(values[0], func(c rune) bool { return c < 33 || c > 126 }) {
+	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) {
 		return nil, false
 	}
-	role, encoded, ok := strings.Cut(values[0], ":")
-	actor, err := url.PathUnescape(encoded)
-	if !ok || err != nil || !sessionContextEncoding.MatchString(encoded) || !validSessionContext(actor, role) {
-		return nil, false
-	}
-	return &SessionContext{ActorID: actor, Role: role}, true
+	return parseSessionContext(values, false)
 }
 
 func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	w.Header().Set("Pragma", "no-cache")
 	w.Header().Set("X-Frame-Options", "DENY")
 	if r.URL.Path != PersistentStartPath && r.URL.Path != PersistentRefreshPath {

@@ -6,10 +6,11 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { formatExactYer } from "../../components/format-exact-yer";
+import type { PrivatePresentationScope } from "../access/private-presentation-scope";
+import { usePrivatePresentation } from "../access/use-private-presentation";
+import type { CartReadState } from "./cart-operations";
 import { previewLineSubtotalYer, summarizeCartPreview } from "./cart-preview";
-import { type CartDisplayScope, pendingCartChange } from "./cart-session";
-import { type CartReadState, readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
-import { useCartForeground } from "./use-cart-foreground";
+import { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } from "./cart-transport";
 
 export default function CartScreen() {
   const { theme } = useMobileAppearance();
@@ -27,23 +28,23 @@ export default function CartScreen() {
     activeSelection.current = selection;
     setClearSelection(selection);
   }, []);
-  const refresh = useRef<(() => void) | null>(null);
+  const refresh = useRef<((message?: string) => void) | null>(null);
   const cartRead = useRef<AbortController | null>(null);
   const estimateRead = useRef<AbortController | null>(null);
   const mutation = useRef<AbortController | null>(null);
   const generation = useRef(0);
-  const displayScope = useRef<CartDisplayScope | null>(null);
+  const displayScope = useRef<PrivatePresentationScope | null>(null);
   const view = snapshot?.kind === "ready" && (snapshot !== currentView.current || snapshot.cart.storeId !== storeId || !displayScope.current?.isCurrent()) ? null : snapshot;
-  const pending = view?.kind === "ready" ? pendingCartChange(view.cart.actorId, storeId) : undefined;
+  const pending = view?.kind === "ready" ? view.pending : undefined;
 
-  useCartForeground(useCallback(scope => {
+  usePrivatePresentation(useCallback(scope => {
     displayScope.current = scope;
     const epoch = ++generation.current;
     currentView.current = null;
     setView(null);
     setError("");
     setBusy(false);
-    function load() {
+    function load(message = "") {
       if (generation.current !== epoch || mutation.current) return;
       cartRead.current?.abort();
       estimateRead.current?.abort();
@@ -53,7 +54,7 @@ export default function CartScreen() {
       setView(null);
       selectCleanup(null);
       setOwnerMerchandise(null);
-      setError("");
+      setError(message);
       void readVerifiedCart(storeId, controller.signal).then(next => {
         if (!controller.signal.aborted && generation.current === epoch &&
             (next.kind !== "ready" || scope.admitExpiry(next.expiresAt))) {
@@ -101,7 +102,7 @@ export default function CartScreen() {
     const actor = view.cart.actorId;
     const version = view.cart.version;
     setOwnerMerchandise(null);
-    void readVerifiedCartMerchandiseEstimate(storeId, version, actor, controller.signal)
+    void readVerifiedCartMerchandiseEstimate(storeId, version, actor, controller.signal, view.familyId)
       .then(result => {
         if (controller.signal.aborted || currentView.current !== view || displayScope.current !== scope || !scope.isCurrent()) return;
         if (result.kind === "signed-out") {
@@ -133,28 +134,25 @@ export default function CartScreen() {
     setOwnerMerchandise(null);
     setError("");
     try {
-      const result = await replaceVerifiedCart(storeId, change, actorId, controller.signal);
+      const result = await replaceVerifiedCart(storeId, change, actorId, controller.signal, view.familyId);
       if (controller.signal.aborted || generation.current !== epoch || !displayScope.current?.admitExpiry(result.expiresAt)) return;
-      currentView.current = { kind: "ready", cart: result.cart, expiresAt: result.expiresAt };
+      currentView.current = { kind: "ready", cart: result.cart, expiresAt: result.expiresAt,
+        ...(result.familyId ? { familyId: result.familyId } : {}) };
       setView(currentView.current);
     } catch (reason) {
       if (controller.signal.aborted || generation.current !== epoch) return;
       const code = reason instanceof DshCartError ? reason.code : "OPERATION_RESULT_UNKNOWN";
-      if (code === "OPERATION_RESULT_UNKNOWN" || code === "CART_PENDING_RECONCILIATION") {
-        setError("لم تتأكد نتيجة التعديل. أعد تأكيد نفس العملية قبل إجراء تعديل جديد.");
-      } else {
-        if (code === "UNAUTHORIZED" || code === "CART_VERSION_OR_OPERATION_CONFLICT" ||
-          code === "STORE_OR_OFFER_NOT_AVAILABLE") {
-          // A definitive rejection withdraws the old snapshot's command authority.
-          currentView.current = { kind: code === "UNAUTHORIZED" ? "signed-out" : "unavailable" };
-          setView(currentView.current);
-        }
-        setError(code === "CART_VERSION_OR_OPERATION_CONFLICT"
-          ? "تغيّرت السلة. حدّث البيانات قبل إعادة التعديل."
-          : code === "STORE_OR_OFFER_NOT_AVAILABLE"
-            ? "المتجر أو المنتج لم يعد متاحًا بهذه الكمية. حدّث السلة، وإذا لم يعد المتجر متاحًا ففرّغها بالكامل."
-            : code === "UNAUTHORIZED" ? "انتهت جلسة العميل. أعد تسجيل الدخول."
-              : "تعذّر تحديث السلة.");
+      const message = code === "UNAUTHORIZED" ? "انتهت جلسة العميل. أعد تسجيل الدخول."
+        : code === "CART_VERSION_OR_OPERATION_CONFLICT" ? "تغيّرت السلة. جارٍ تحديثها قبل أي تعديل."
+          : code === "STORE_OR_OFFER_NOT_AVAILABLE" ? "لم يعد المنتج أو الكمية المطلوبة متاحًا."
+            : "لم تتأكد نتيجة التعديل. تحقق من العملية الأصلية قبل تعديل السلة مرة أخرى.";
+      currentView.current = { kind: code === "UNAUTHORIZED" ? "signed-out" : "unavailable" };
+      setView(currentView.current);
+      setError(message);
+      if (code !== "UNAUTHORIZED" && mutation.current === controller) {
+        mutation.current = null;
+        setBusy(false);
+        refresh.current?.(message);
       }
     } finally {
       if (mutation.current === controller) {
@@ -165,7 +163,7 @@ export default function CartScreen() {
   }
 
   function changeQuantity(offerId: string, quantity: number) {
-    if (view?.kind !== "ready" || pendingCartChange(view.cart.actorId, storeId) || busy) return;
+    if (view?.kind !== "ready" || view.pending || busy) return;
     const cart = view.cart;
     const lines = cart.lines.filter(item => item.offerId !== offerId)
       .map(item => ({ offerId: item.offerId, quantity: item.quantity }));
@@ -183,7 +181,7 @@ export default function CartScreen() {
 
   function confirmCleanup(selection: CleanupSelection) {
     if (activeSelection.current !== selection || view?.kind !== "ready" ||
-      currentView.current !== view || selection.cart !== view.cart || busy || pendingCartChange(view.cart.actorId, storeId)) return;
+      currentView.current !== view || selection.cart !== view.cart || busy || view.pending) return;
     const lines = selection.kind === "all" ? [] : selection.cart.lines
       .filter(line => line.previewAvailable)
       .map(line => ({ offerId: line.offerId, quantity: line.quantity }));
@@ -242,7 +240,7 @@ export default function CartScreen() {
                 </View>
               </View>
             ))}
-            {view.cart.lines.length > 0 && !busy && !pending && !error ? (
+            {view.cart.lines.length > 0 && !busy && !pending ? (
               clearSelection?.cart === view.cart ? (
                 <View style={{ gap: 8 }}>
                   <Text accessibilityLiveRegion="polite" style={{ color: theme.color }}>
@@ -327,7 +325,7 @@ export default function CartScreen() {
           الانتقال إلى الحساب
         </Link> : null}
         {view?.kind === "ready" && view.cart.lines.length > 0 &&
-          !busy && !pending && !error ? (
+          !busy && !pending ? (
             <Link href={{ pathname: "/checkout", params: { storeId } }}
               style={{ color: theme.interactiveText }}>
               مراجعة السلة قبل الطلب

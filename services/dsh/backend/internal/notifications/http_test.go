@@ -33,15 +33,15 @@ type testStore struct {
 	err       error
 }
 
-func (s *testStore) List(_ context.Context, a, id string) (Page, error) {
+func (s *testStore) List(_ context.Context, a identityaccess.VerifiedActor, id string, _ bool) (Page, error) {
 	s.calls++
-	s.actor, s.id = a, id
-	return Page{ActorID: a, Items: []Item{}}, s.err
+	s.actor, s.id = a.Subject, id
+	return Page{ActorID: a.Subject, Items: []Item{}}, s.err
 }
-func (s *testStore) MarkRead(_ context.Context, a, id string) (Receipt, error) {
+func (s *testStore) MarkRead(_ context.Context, a identityaccess.VerifiedActor, id string) (Receipt, error) {
 	s.calls++
-	s.actor, s.id = a, id
-	return Receipt{ActorID: a, ID: id, Read: true}, s.err
+	s.actor, s.id = a.Subject, id
+	return Receipt{ActorID: a.Subject, ID: id, Read: true}, s.err
 }
 func TestInboxBoundary(t *testing.T) {
 	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
@@ -68,6 +68,9 @@ func TestInboxBoundary(t *testing.T) {
 		{"query empty", "GET", InboxPath + "?", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"actor selector", "GET", InboxPath + "?actorId=recipient-b", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"duplicate", "GET", InboxPath + "?after=captain-standing-2&after=captain-standing-3", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"readiness requested", "GET", InboxPath + "?includeOrderReadiness=1", "", "Bearer " + testfixture.Bearer("valid"), []identityaccess.VerifiedActor{a, a}, nil, 200, 1, "recipient-a"},
+		{"invalid readiness selector", "GET", InboxPath + "?includeOrderReadiness=true", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
+		{"ack with readiness selector", "POST", InboxPath + "/captain-standing-2/read?includeOrderReadiness=1", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"bad version", "POST", InboxPath + "/captain-standing-1/read", "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 404, 0, "NOT_FOUND"},
 		{"body", "POST", InboxPath + "/captain-standing-2/read", "{}", "Bearer " + testfixture.Bearer("valid"), nil, nil, 400, 0, "INVALID_REQUEST"},
 		{"method", "PUT", InboxPath, "", "Bearer " + testfixture.Bearer("valid"), nil, nil, 405, 0, "METHOD_NOT_ALLOWED"},
@@ -181,5 +184,91 @@ func TestInboxCancellationDuringIdentity(t *testing.T) {
 				}
 			})
 		}
+	}
+}
+
+type grantIdentity struct {
+	testIdentity
+	operation string
+	selected  []string
+}
+
+func (i *grantIdentity) ResolveBrowserOwnerGrant(ctx context.Context, grant, operation string) (identityaccess.VerifiedActor, error) {
+	i.selected = append(i.selected, operation)
+	if grant != strings.Repeat("A", 91) || operation != i.operation {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	return i.testIdentity.ResolveCurrentSession(ctx, grant)
+}
+
+func TestBrowserInboxGrantsBoundToRouteAndRechecked(t *testing.T) {
+	for _, role := range []identityaccess.ActorRole{identityaccess.CustomerRole, identityaccess.CaptainRole} {
+		for _, tc := range []struct{ method, path, operation string }{
+			{"GET", InboxPath, "listCurrentActorNotifications"},
+			{"POST", InboxPath + "/captain-standing-2/read", "markCurrentActorNotificationRead"},
+		} {
+			a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: role}
+			for _, mode := range []string{"ok", "wrong-operation", "revoked-after"} {
+				t.Run(string(role)+"/"+tc.method+"/"+mode, func(t *testing.T) {
+					identity := &grantIdentity{testIdentity: testIdentity{actors: []identityaccess.VerifiedActor{a, a}}, operation: tc.operation}
+					want, calls, checks := 200, 1, 2
+					if mode == "wrong-operation" {
+						identity.operation = "getCurrentCaptainStanding"
+						want, calls, checks = 401, 0, 1
+					}
+					if mode == "revoked-after" {
+						identity.actors = identity.actors[:1]
+						want = 401
+						if tc.method == "POST" {
+							want = 503
+						}
+					}
+					store := &testStore{}
+					request := httptest.NewRequest(tc.method, tc.path, nil)
+					request.Header.Set("Authorization", "Bearer "+strings.Repeat("A", 91))
+					request.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+					w := httptest.NewRecorder()
+					NewHandler(identity, store).ServeHTTP(w, request)
+					if w.Code != want || store.calls != calls || len(identity.selected) != checks {
+						t.Fatalf("status=%d store=%d selected=%v response=%s", w.Code, store.calls, identity.selected, w.Body.String())
+					}
+					for _, operation := range identity.selected {
+						if operation != tc.operation {
+							t.Fatal("grant selected by caller instead of route")
+						}
+					}
+				})
+			}
+		}
+	}
+}
+
+func TestInboxRejectsEmptyQueryFieldsBeforeAuthority(t *testing.T) {
+	a := identityaccess.VerifiedActor{Subject: "recipient-a", Role: identityaccess.CustomerRole}
+	for _, tc := range []struct {
+		query string
+		want  int
+	}{
+		{"&", 400},
+		{"&after=captain-standing-2", 400},
+		{"after=captain-standing-2&", 400},
+		{"after=captain-standing-2&&includeOrderReadiness=1", 400},
+		{"after=captain-standing-2&includeOrderReadiness=1", 200},
+	} {
+		t.Run(tc.query, func(t *testing.T) {
+			identity := &testIdentity{actors: []identityaccess.VerifiedActor{a, a}}
+			store := &testStore{}
+			r := httptest.NewRequest(http.MethodGet, InboxPath+"?"+tc.query, nil)
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("valid"))
+			w := httptest.NewRecorder()
+			NewHandler(identity, store).ServeHTTP(w, r)
+			wantIdentity, wantStore := 0, 0
+			if tc.want == 200 {
+				wantIdentity, wantStore = 2, 1
+			}
+			if w.Code != tc.want || identity.calls != wantIdentity || store.calls != wantStore {
+				t.Errorf("status=%d identity=%d store=%d", w.Code, identity.calls, store.calls)
+			}
+		})
 	}
 }

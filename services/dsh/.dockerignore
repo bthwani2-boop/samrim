@@ -10,7 +10,4 @@
 !backend/internal/
 !backend/internal/**/
 !backend/internal/**/*.go
-!database/
-!database/schema/
-!database/schema/*.sql
 **/*_test.go

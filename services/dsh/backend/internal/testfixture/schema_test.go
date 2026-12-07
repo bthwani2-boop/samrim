@@ -203,3 +203,24 @@ func TestJoinedIdentityDSNAdmission(t *testing.T) {
 		}
 	}
 }
+
+func TestFixtureLoginRequiresExactLocalOwner(t *testing.T) {
+	for _, tc := range []struct {
+		name  string
+		login fixtureLogin
+		want  bool
+	}{
+		{"exact regression", fixtureLogin{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", "bthwani_dsh_regression_owner", true}, true},
+		{"assumed role", fixtureLogin{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", "other", true}, false},
+		{"nonlocal or elevated", fixtureLogin{"bthwani_dsh_regression_test", "bthwani_dsh_regression_owner", "bthwani_dsh_regression_owner", false}, false},
+		{"wrong database", fixtureLogin{"bthwani_dsh_merchant_test", "bthwani_dsh_regression_owner", "bthwani_dsh_regression_owner", true}, false},
+		{"wrong role", fixtureLogin{"bthwani_dsh_regression_test", "other", "other", true}, false},
+		{"empty proof", fixtureLogin{}, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := tc.login.matches("bthwani_dsh_regression_test", "bthwani_dsh_regression_owner"); got != tc.want {
+				t.Fatalf("regression admission: got %t want %t", got, tc.want)
+			}
+		})
+	}
+}

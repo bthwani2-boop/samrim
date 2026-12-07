@@ -4,6 +4,8 @@ import (
 	"math"
 	"net/http/httptest"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func testEstimateCart(price string, quantity int64, available bool) Snapshot {
@@ -36,6 +38,9 @@ func TestEstimateFailsClosedOnUnavailableAndOverflow(t *testing.T) {
 		{"unavailable", testEstimateCart("550", 1, false), "CART_LINE_UNAVAILABLE"},
 		{"invalid amount", testEstimateCart("not-a-price", 1, true), "CART_LINE_UNAVAILABLE"},
 		{"zero amount", testEstimateCart("0", 1, true), "CART_LINE_UNAVAILABLE"},
+		{"signed amount alias", testEstimateCart("+1", 1, true), "CART_LINE_UNAVAILABLE"},
+		{"zero padded amount alias", testEstimateCart("01", 1, true), "CART_LINE_UNAVAILABLE"},
+		{"zero padded maximum", testEstimateCart("09223372036854775807", 1, true), "CART_LINE_UNAVAILABLE"},
 		{"quantity", testEstimateCart("1", 0, true), "CART_LINE_UNAVAILABLE"},
 		{"multiplication overflow", testEstimateCart("9223372036854775807", 2, true), "MERCHANDISE_AMOUNT_OUT_OF_RANGE"},
 		{"addition overflow", Snapshot{Version: 3, Lines: []Line{
@@ -45,7 +50,7 @@ func TestEstimateFailsClosedOnUnavailableAndOverflow(t *testing.T) {
 		{"uncommitted version", Snapshot{Version: 0, Lines: []Line{
 			{PreviewUnitYER: "1", Quantity: 1, PreviewAvailable: true},
 		}}, "CART_VERSION_CONFLICT"},
-		{"unsafe version", Snapshot{Version: maxJSONSafeInteger + 1, Lines: []Line{
+		{"unsafe version", Snapshot{Version: jsonwire.MaxExactInteger + 1, Lines: []Line{
 			{PreviewUnitYER: "1", Quantity: 1, PreviewAvailable: true},
 		}}, "CART_VERSION_CONFLICT"},
 		{"invalid integer", testEstimateCart("9223372036854775808", 1, true), "CART_LINE_UNAVAILABLE"},

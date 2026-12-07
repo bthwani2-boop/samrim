@@ -1,9 +1,10 @@
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { catalogPageItems, catalogText } from "./catalog-admission.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 
 export interface CatalogCategory {
@@ -36,8 +37,8 @@ export interface CatalogCategoryReceipt {
 }
 
 function parseCategory(value: unknown, vertical: string): CatalogCategory | undefined {
-  const v = ownerRecord(value);
-  if (!v || !exactOwnerKeys(v, ["id", "verticalId", "parentId", "name", "active", "version"]) ||
+  const v = captureJsonRecord(value);
+  if (!v || !exactJsonKeys(v, ["id", "verticalId", "parentId", "name", "active", "version"]) ||
       !isPublicId(v.id) || v.verticalId !== vertical ||
       (v.parentId !== null && (!isPublicId(v.parentId) || v.parentId === v.id)) ||
       !catalogText(v.name, 160) || typeof v.active !== "boolean" ||
@@ -46,18 +47,18 @@ function parseCategory(value: unknown, vertical: string): CatalogCategory | unde
 }
 
 export function parseCatalogCategoryPage(value: unknown, actor: string, vertical: string, after = ""): CatalogCategoryPage | undefined {
-  const v = ownerRecord(value);
+  const v = captureJsonRecord(value);
   if (!isIdentityActorId(actor) || !isPublicId(vertical) || (after !== "" && !isPublicId(after)) ||
-      !v || !exactOwnerKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"]) ||
+      !v || !exactJsonKeys(v, Object.hasOwn(v, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"]) ||
       v.actorId !== actor || v.verticalId !== vertical) return;
   const page = catalogPageItems(v, after, value => parseCategory(value, vertical));
   return page && { actorId: actor, verticalId: vertical, ...page };
 }
 
 export function prepareCatalogCategoryChange(id: string, value: unknown): CatalogCategoryChange | undefined {
-  const v = ownerRecord(value);
-  if (!isPublicId(id) || !v || !exactOwnerKeys(v, ["operationId", "expectedVersion", "parentId", "name", "active", "reason"]) ||
-      typeof v.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(v.operationId) ||
+  const v = captureJsonRecord(value);
+  if (!isPublicId(id) || !v || !exactJsonKeys(v, ["operationId", "expectedVersion", "parentId", "name", "active", "reason"]) ||
+      !isDshOperationId(v.operationId) ||
       typeof v.expectedVersion !== "number" || !Number.isSafeInteger(v.expectedVersion) ||
       v.expectedVersion < 0 || v.expectedVersion >= Number.MAX_SAFE_INTEGER ||
       (v.parentId !== null && (!isPublicId(v.parentId) || v.parentId === id)) ||
@@ -76,13 +77,13 @@ export async function listOperatorCatalogCategories(origin: string, actor: strin
   return page;
 }
 
-/** The browser relay and direct DSH transport admit the identical immutable result. */
+/** Native bearer and direct browser-grant transports admit the identical immutable owner result. */
 export function parseCatalogCategoryReceipt(value: unknown, actor: string, vertical: string, id: string, input: CatalogCategoryChange): CatalogCategoryReceipt | undefined {
   const change = prepareCatalogCategoryChange(id, input);
   if (!isIdentityActorId(actor) || !isPublicId(vertical) || !change) return;
-  const raw = ownerRecord(value);
+  const raw = captureJsonRecord(value);
   const category = parseCategory(raw?.category, vertical);
-  if (!raw || !exactOwnerKeys(raw, ["actorId", "operationId", "category", "replay"]) ||
+  if (!raw || !exactJsonKeys(raw, ["actorId", "operationId", "category", "replay"]) ||
       raw.actorId !== actor || raw.operationId !== change.operationId || typeof raw.replay !== "boolean" ||
       !category || category.id !== id || category.parentId !== change.parentId || category.name !== change.name ||
       category.active !== change.active || category.version !== change.expectedVersion + 1) return;

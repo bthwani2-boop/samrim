@@ -2,7 +2,6 @@
 
 ARTIFACT_CLASS: DOMAIN_GOVERNANCE_DRAFT
 SEMANTIC_OWNER: governance/product.md
-STATUS: ACTIVE_FOR_PROGRESSIVE_DEVELOPMENT
 IMPLEMENTATION_STATE_AUTHORITY: NONE
 
 ## Purpose and Product target
@@ -44,7 +43,7 @@ This is the single admission census. Stable evidence-routing IDs retain historic
 
 Current non-goals: standalone loyalty, social reviews/community, generic support/ticketing, advanced route optimization, generic analytics or notification Product, broad customer-profile/privacy orchestration, generic Merchant organization/team beyond bounded Store grants, generic multi-tenant SaaS beyond admitted Store Web hosting, ERP/POS replacement, speculative multi-currency, scheduled Customer Orders, point-to-point courier requests, generic returns/exchanges, electronics warranty claims, paid Customer membership, mandatory daily Store check-in and predictive/numeric Store capacity. Prescription-required or specially regulated pharmacy fulfillment needs explicit legal/operational admission; ordinary lawful pharmacy commerce does not activate it.
 
-Under [progressive admission](README.md#progressive-capability-admission--2026-11-14-human-approval), new proposals may be analyzed, specified and implemented in bounded development without a separate preliminary vote. Actual Product adoption needs demonstrated current need, distinct responsibility not better owned by an existing capability, one owner/writer/readback, actors/surfaces, contracts, authorization, privacy/legal scope, failure/recovery and measurable acceptance. Consequential commercial/legal choices require their actual authority; no implicit binding terms or production activation. Changing a supported configurable default is not a new capability. The original 26 IDs are traceability, not a ceiling.
+Analysis, specification and implementation of new proposals remain subject to the current [capability admission decision](README.md#capability-admission--continuous-engineering-and-evidence-based-readiness). Actual Product adoption needs demonstrated current need, distinct responsibility not better owned by an existing capability, one owner/writer/readback, actors/surfaces, contracts, authorization, privacy/legal scope, failure/recovery and measurable acceptance. Consequential commercial/legal choices require their actual authority; no implicit binding terms or production activation. Changing a supported configurable default is not a new capability. The original 26 IDs are traceability, not a ceiling.
 
 Archive, competitor and OSS existence are research, not approval. Do not revive retired acquisition/onboarding roles, enrollment surfaces or reward writers. Preserve independently verified binding historical liabilities with their actual owners.
 

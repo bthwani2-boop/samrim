@@ -188,7 +188,7 @@ test("policy commands require exact own data fields without evaluating getters o
   const symbol = { ...change, [Symbol("extra")]: 1 };
   const custom = { ...change, toJSON() { evaluated++; return change; } };
   const calls = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid command dispatched"));
-  for (const value of [Object.create(change), getter, hidden, symbol, custom]) {
+  for (const value of [Object.create(change), Object.assign(Object.create({ toJSON() { evaluated++; return change; } }), change), getter, hidden, symbol, custom]) {
     assert.equal(validOperatorStoreRegistrationChange(value), false);
     await assert.rejects(changeOperatorStoreRegistrationPolicy(origin, city, relation, bearer, value),
       { code: "INVALID_STORE_REGISTRATION" });
@@ -218,4 +218,63 @@ test("registration revision reserves the final exact successor for closure", () 
   assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max - 1 }, city, relation), true);
   assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max }, city, relation), false);
   assert.equal(isOperatorStoreRegistrationPolicy({ ...policy, version: max, enabled: false }, city, relation), true);
+});
+
+test("registration history cannot admit accessor or inherited owner evidence", async () => {
+  const { isStoreRegistrationPolicyHistoryPage } = await import("./operator-store-registration-policy-history.ts");
+  let evaluated=0;
+  const row={version:2,enabled:true,termsVersion:"v01",changedByActor:"operator-a",changeReason:"Reviewed",updatedAt:"2026-11-23T00:00:00Z"};
+  const document={cityId:"sanaa",relation:"DIRECT",entries:[row]};
+  assert.equal(isStoreRegistrationPolicyHistoryPage(document,"sanaa","DIRECT"),true);
+  const getter=Object.defineProperty({...row},"version",{enumerable:true,get(){evaluated++;return 2;}});
+  for(const entries of [[getter],new Array(1),Object.assign([row],{extra:1}),[Object.assign(Object.create({}),row)]]) {
+    assert.equal(isStoreRegistrationPolicyHistoryPage({...document,entries},"sanaa","DIRECT"),false);
+  }
+  assert.equal(evaluated,0);
+});
+
+test("registration evidence is consistent across Merchant choices, Operator commands and immutable history", async () => {
+  const { parseMerchantRegistrationOptions, validMerchantStoreRegistration } = await import("./merchant-registration.ts");
+  const { isStoreRegistrationPolicyHistoryPage } = await import("./operator-store-registration-policy-history.ts");
+  const choice = { cityId: city, relation, policyVersion: 1, termsVersion: change.termsVersion, termsText: change.termsText };
+  const registration = { operationId: "register-store-001", name: "Fixture", cityId: city, verticalId: "grocery",
+    relation, latitude: 15, longitude: 44, policyVersion: 1, termsVersion: choice.termsVersion, acceptedTerms: true };
+  const { cityId, relation: storedRelation, termsText, ...history } = policy;
+  const options = candidate => ({ choices: [candidate], verticals: ["grocery"] });
+  const historyAdmitted = row => isStoreRegistrationPolicyHistoryPage({ cityId, relation: storedRelation, entries: [row] }, cityId, storedRelation);
+  for (const [termsVersion, admitted] of [["abc",true],["a".repeat(80),true],["ab",false],["a".repeat(81),false],["abc\n",false],["ABC",false],["abc\u0000",false],["abc\u2028",false]]) {
+    assert.equal(validOperatorStoreRegistrationChange({...change,termsVersion}), admitted, "command version "+JSON.stringify(termsVersion));
+    assert.equal(isOperatorStoreRegistrationPolicy({...policy,termsVersion},city,relation),admitted);
+    assert.equal(validMerchantStoreRegistration({...registration,termsVersion}),admitted);
+    assert.equal(historyAdmitted({...history,termsVersion}),admitted);
+    if(admitted) assert.deepEqual(parseMerchantRegistrationOptions(options({...choice,termsVersion})),options({...choice,termsVersion}));
+    else assert.throws(()=>parseMerchantRegistrationOptions(options({...choice,termsVersion})),{code:"OWNER_RESPONSE_INVALID"});
+  }
+  for (const [termsText, admitted] of [["\u{1f600}".repeat(4000),true],["\u0085",false],["a\u0000b",false],["\ud800",false],["x".repeat(4001),false],[" "+ "x".repeat(4000),false]]) {
+    assert.equal(validOperatorStoreRegistrationChange({...change,termsText}),admitted);
+    assert.equal(isOperatorStoreRegistrationPolicy({...policy,termsText},city,relation),admitted);
+    if(admitted) assert.deepEqual(parseMerchantRegistrationOptions(options({...choice,termsText})),options({...choice,termsText}));
+    else assert.throws(()=>parseMerchantRegistrationOptions(options({...choice,termsText})),{code:"OWNER_RESPONSE_INVALID"});
+  }
+  for (const [version,enabled,admitted] of [[1,true,true],[Number.MAX_SAFE_INTEGER,false,true],[Number.MAX_SAFE_INTEGER,true,false],[0,true,false]]) {
+    assert.equal(isOperatorStoreRegistrationPolicy({...policy,version,enabled},city,relation),admitted);
+    assert.equal(historyAdmitted({...history,version,enabled}),admitted);
+  }
+  assert.equal(validOperatorStoreRegistrationChange({...change,reason:" \u0085Reviewed "}),true);
+  assert.equal(historyAdmitted({...history,changeReason:" Reviewed "}),false);
+  assert.equal(historyAdmitted({...history,changeReason:"Reviewed\u0085"}),false);
+  assert.equal(historyAdmitted({...history,changeReason:"Review\u0001ed"}),false);
+  for (const [updatedAt, admitted] of [
+    ["0000-01-01T00:00:00Z",false],
+    ["0001-01-01T00:00:00Z",false],
+    ["0001-01-01T03:00:00.000000000Z",true],
+    ["0001-01-01T03:00:00+03:00",false],
+    ["0001-01-01T00:00:00.000000001Z",true],
+    ["0001-01-01T00:00:00+03:00",false],
+    ["9999-12-31T23:59:59-03:00",false],
+    ["9999-12-31T23:59:59.999999999Z",true],
+  ]) {
+    assert.equal(isOperatorStoreRegistrationPolicy({...policy,updatedAt},city,relation),admitted,"policy timestamp "+updatedAt);
+    assert.equal(historyAdmitted({...history,updatedAt}),admitted,"history timestamp "+updatedAt);
+  }
 });

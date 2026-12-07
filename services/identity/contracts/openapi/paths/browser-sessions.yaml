@@ -1,0 +1,574 @@
+paths:
+  /v1/browser/sessions/owner-grant:
+    post:
+      operationId: issueBrowserOwnerGrant
+      description: Issues a grant scoped to one admitted DSH or WLT operation for the currently observed role and session family. The grant expires within 30 seconds and is invalidated by access rotation or revocation.
+      security: [{"BrowserCustomerAccess":[]},{"BrowserCaptainAccess":[]},{"BrowserMerchantAccess":[]},{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+        - {$ref: "../identity.openapi.yaml#/components/parameters/BrowserOwnerOperation"}
+      responses:
+        '200':
+          description: Short-lived opaque grant for the requested owner operation. Keep it only in memory.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [grant, expiresAt]
+                properties:
+                  grant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
+                  expiresAt: {$ref: '../identity.openapi.yaml#/components/schemas/IdentityCredentialExpiry'}
+        '400':
+          description: Malformed credentials, session context, operation or request envelope.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: INVALID_REQUEST}}}
+        '401':
+          description: Current role access denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: UNAUTHORIZED}}}
+        '403':
+          description: Browser transport, operation role or required session context denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: FORBIDDEN}}}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "POST"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Observed actor or session family differs from the installed family. No grant issued.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: SESSION_CONTEXT_CHANGED}}}
+        '503':
+          description: Identity owner unavailable; no successful grant established.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: OWNER_UNAVAILABLE}}}
+  /v1/internal/browser/owner-session:
+    get:
+      operationId: resolveBrowserOwnerGrant
+      description: Resolves the destination-, role- and operation-bound owner grant. The server transport requires the grant in a single Authorization Bearer header and checks the current family before returning the principal.
+      security: [{"BrowserOwnerGrant":[]}]
+      parameters:
+        - {$ref: "../identity.openapi.yaml#/components/parameters/BrowserOwnerOperation"}
+      responses:
+        '200':
+          description: Current actor, role and earliest expiry. WLT agreement resolutions include a separate DSH read grant sealed for the same access and no later expiry; Operator WLT resolutions also prove current explicit Finance permission.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - {$ref: "../identity.openapi.yaml#/components/schemas/Principal"}
+                  - {$ref: "../identity.openapi.yaml#/components/schemas/MerchantAgreementPrincipal"}
+                  - {$ref: "../identity.openapi.yaml#/components/schemas/FinanceAgreementPrincipal"}
+        '400':
+          description: Malformed request envelope or operation selector.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: INVALID_REQUEST}}}
+        '401':
+          description: Owner grant denied or expired, or current access no longer authorized.
+          headers:
+            WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: UNAUTHORIZED}}}
+        '403':
+          description: Native or server transport admission or current operation-specific Operator permission denied.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: FORBIDDEN}}}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "GET"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Identity owner unavailable; no principal established.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                allOf:
+                  - {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+                  - {properties: {error: {const: OWNER_UNAVAILABLE}}}
+  /v1/browser/operators/passkey/bootstrap/options:
+    post:
+      operationId: beginBrowserOperatorBootstrap
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/200'
+        '400':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/400'
+        '401':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/401'
+        '403':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/403'
+        '405':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/405'
+        '503':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap~1options/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/bootstrap:
+    post:
+      operationId: finishBrowserOperatorBootstrap
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/requestBody'
+      responses:
+        '201':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/201'
+        '400':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/400'
+        '401':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/401'
+        '403':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/403'
+        '405':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/405'
+        '503':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1bootstrap/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/recovery/options:
+    post:
+      operationId: beginBrowserOperatorRecovery
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/200'
+        '400':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/400'
+        '401':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/401'
+        '403':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/403'
+        '405':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/405'
+        '503':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery~1options/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/operators/passkey/recovery:
+    post:
+      operationId: finishBrowserOperatorRecovery
+      description: Proof-bound isolated Operator enrollment only from the canonical Operator origin, with exact browser metadata and the CSRF marker. Separate Identity owner enablement and offline owner-issued proof are required. No session, bearer, or refresh credential is returned. Installed live or refresh credentials require sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/requestBody'
+      responses:
+        '200':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/200'
+        '400':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/400'
+        '401':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/401'
+        '403':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/403'
+        '405':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/405'
+        '503':
+          $ref: './operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery/post/responses/503'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+  /v1/browser/sessions/passkey/options:
+    post:
+      operationId: beginBrowserOperatorPasskey
+      description: Begin the existing Operator assertion ceremony only from the original http://localhost:13000 origin. Requires exact cross-site CORS metadata and CSRF marker. No credential or role is created. The ceremony is bound to browser issuance and cannot be exchanged on the native path.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      responses:
+        '200':
+          $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1authentication~1options/post/responses/200'
+        '400':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/401'
+        '403':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/403'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+        '405':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/405'
+        '503':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/503'
+  /v1/browser/sessions/passkey:
+    post:
+      operationId: finishBrowserOperatorPasskey
+      description: Verify the original Operator passkey using the existing canonical WebAuthn owner. Consume the browser-bound ceremony, record credential counter and audit, and issue the final persistent browser family atomically. Install host-only Secure HttpOnly SameSite None Partitioned cookies. Never return a bearer or refresh secret in JSON. Installed live access or refresh requires sign-out.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        $ref: './operator-passkey-access.yaml#/paths/~1v1~1operators~1passkey~1authentication/post/requestBody'
+      responses:
+        '200':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/200'
+        '400':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/401'
+        '403':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/403'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/409'
+        '405':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/405'
+        '503':
+          $ref: '#/paths/~1v1~1browser~1sessions~1phone-verification/post/responses/503'
+  /v1/browser/sessions/phone-verification:
+    post:
+      operationId: verifyBrowserPhoneSession
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires same-site CORS fetch metadata and the CSRF marker. No native bearer fallback. Consumes the phone proof through the existing role admission owner and installs the scoped access and refresh cookies. A current access credential or any installed refresh credential requires sign-out. An access-only credential that Identity denies does not block login.
+      security: []
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [ticket, code]
+              properties:
+                ticket: {type: string, pattern: "^[a-f0-9]{48}$"}
+                code: {type: string, pattern: "^[0-9]{6}$"}
+      responses:
+        '200':
+          description: Current session state, without secrets in JSON.
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/BrowserSessionState"}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          description: Malformed request or installed credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '401':
+          description: Current scoped credentials or identity proof denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser transport or role admission denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Installed session or context conflict; no replacement credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Owner unavailable; no successful result established.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "POST"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/browser/operators/{actorId}/permissions:
+    get:
+      operationId: reviewBrowserOriginalOperatorPermissions
+      description: Read the same canonical Operator permission revisions using the current browser family. Only the original Operator is admitted. Cross-actor review requires the existing isolated administration flag. The target is never the acting principal.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/parameters/0'}
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      responses:
+        '200':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/200'
+        '400':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1owner-grant/post/responses/401'
+        '403':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/403'
+        '404':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/404'
+        '409':
+          description: Initiating browser family changed.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: GET}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions/get/responses/503'
+  /v1/browser/operators/{actorId}/permissions/{permission}:
+    patch:
+      operationId: manageBrowserOriginalOperatorPermission
+      description: The same canonical permission command and SQL writer as native Operator administration, admitted only with the original Operator's current browser family and existing isolated administration flag. Family admission and target mutation share the actor lock and transaction. Self-grant or self-revoke is forbidden. An exact operation retry never adds another audit entry.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/parameters/0'}
+        - {$ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/parameters/1'}
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      requestBody:
+        $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/requestBody'
+      responses:
+        '200':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/200'
+        '400':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1owner-grant/post/responses/401'
+        '403':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/403'
+        '404':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/404'
+        '409':
+          description: Initiating browser family changed or permission command conflict.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: PATCH}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          $ref: './internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions~1{permission}/patch/responses/503'
+  /v1/browser/operators/me/access:
+    get:
+      operationId: getBrowserOperatorAccess
+      description: Read the exact installed Operator family, current effective workspace grants and original Operator marker from one consistent Identity snapshot. Presentation only; never DSH or WLT authorization. No native bearer or actor-selected authority.
+      security: [{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: true, schema: {type: string}}
+      responses:
+        '200':
+          description: Current verified Operator access projection.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/BrowserOperatorWorkspaceAccess'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/400'
+        '401':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/401'
+        '403':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/403'
+        '409':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/409'
+        '503':
+          $ref: '#/paths/~1v1~1browser~1sessions~1current/get/responses/503'
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: GET}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/browser/sessions/current:
+    get:
+      operationId: getBrowserSession
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires exact role-bound CORS fetch metadata and the CSRF marker (same-site for phone roles and cross-site for the original Operator origin). No native bearer fallback. Observes the matching cookie family or guest state; never rotates credentials.
+      security: [{},{"BrowserCustomerAccess":[]},{"BrowserMerchantAccess":[]},{"BrowserCaptainAccess":[]},{"BrowserOperatorAccess":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+      responses:
+        '200':
+          description: Current session state, without secrets in JSON.
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/BrowserSessionState"}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          description: Malformed request or installed credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '401':
+          description: Current scoped credentials or identity proof denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser transport or role admission denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Installed session or context conflict; no replacement credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Owner unavailable; no successful result established.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "GET, DELETE"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+    delete:
+      operationId: revokeBrowserSession
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires exact role-bound CORS fetch metadata and the CSRF marker (same-site for phone roles and cross-site for the original Operator origin). No native bearer fallback. Retires only the matching installed family with expected actor context, or explicitly recovers a denied access session using its refresh credential.
+      security: [{"BrowserCustomerAccess":[]},{"BrowserMerchantAccess":[]},{"BrowserCaptainAccess":[]},{"BrowserOperatorAccess":[]},{"BrowserCustomerRefresh":[]},{"BrowserMerchantRefresh":[]},{"BrowserCaptainRefresh":[]},{"BrowserOperatorRefresh":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: false, description: "Expected family using role, percent-encoded actor, and lowercase UUID separated by colons.", schema: {type: string}}
+      responses:
+        '204':
+          description: Installed family retired or already absent; no response body.
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          description: Malformed request or installed credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '401':
+          description: Current scoped credentials or identity proof denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser transport or role admission denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Installed session or context conflict; no replacement credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Owner unavailable; no successful result established.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "GET, DELETE"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+  /v1/browser/sessions/refresh:
+    post:
+      operationId: renewBrowserSession
+      description: Only an exact configured isolated browser origin and Identity host are admitted; requires exact role-bound CORS fetch metadata and the CSRF marker (same-site for phone roles and cross-site for the original Operator origin). No native bearer fallback. Rotates the matching persistent family, optionally checking expected context, and replaces both cookies.
+      security: [{"BrowserCustomerRefresh":[]},{"BrowserMerchantRefresh":[]},{"BrowserCaptainRefresh":[]},{"BrowserOperatorRefresh":[]}]
+      parameters:
+        - {name: X-Bthwani-Session, in: header, required: true, schema: {type: string, const: "1"}}
+        - {name: X-Session-Context, in: header, required: false, description: "Expected family using role, percent-encoded actor, and lowercase UUID separated by colons.", schema: {type: string}}
+      responses:
+        '200':
+          description: Current session state, without secrets in JSON.
+          content: {application/json: {schema: {$ref: "../identity.openapi.yaml#/components/schemas/BrowserSessionState"}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '400':
+          description: Malformed request or installed credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '401':
+          description: Current scoped credentials or identity proof denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '403':
+          description: Browser transport or role admission denied.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '409':
+          description: Installed session or context conflict; no replacement credentials.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '503':
+          description: Owner unavailable; no successful result established.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}}}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+        '405':
+          description: Unsupported method.
+          content: {application/json: {schema: {$ref: '../identity.openapi.yaml#/components/schemas/MethodNotAllowed'}}}
+          headers:
+            Allow: {required: true, schema: {type: string, const: "POST"}}
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}

@@ -1,26 +1,29 @@
-import { listPublicCities } from "@bthwani/dsh";
+"use client";
+
+import { dshDevelopmentBrowserOrigin, listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
+import { readOperatorPublicationReview } from "../../../../src/features/stores/operator-publication-review";
 import { parsePublicationReviewScope, publicationReviewHref } from "../../../../src/features/stores/publication-review-query";
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
-import { readOperatorPublicationReview } from "../../../../src/server/operator-publication-review";
 
-export const dynamic = "force-dynamic";
 
-export default async function Page({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
+async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const input = await searchParams;
-  const review = await readOperatorPublicationReview(input);
+  const review = await readOperatorPublicationReview(input, browserAccess, signal);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
-    description="تتطلب القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
   const restartScope = review.kind === "invalid" && input.after !== undefined
     ? parsePublicationReviewScope({ ...input, after: undefined })
     : null;
   const scope = "scope" in review ? review.scope : restartScope;
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = dshDevelopmentBrowserOrigin;
   const cityDirectory = scope && origin
-    ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.timeout(3000) }).catch(() => null)
+    ? await listPublicCities(origin, { limit: 50, signal: AbortSignal.any([signal, AbortSignal.timeout(3000)]) }).catch(() => null)
     : null;
   const cities = cityDirectory?.items ?? [];
   const cityOptionsId = cities.length ? "publication-review-city-options" : undefined;
@@ -29,7 +32,7 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     <h1>مراجعة المتاجر غير المنشورة</h1>
     <p>قائمة من DSH للمتاجر المسجلة وغير المنشورة، وليست سجل طلبات موافقة أو قرارات نشر. تعرض حقائق التأسيس فقط؛ الاتفاق المالي والتحقق القانوني واعتماد الكتالوج والتوصيل ما زالت شروطًا مستقلة.</p>
     <form action="/merchants/joining" method="get" style={{ display: "flex", flexWrap: "wrap", gap: 12, alignItems: "end" }}>
-      <label>المدينة <input name="city" required pattern="[a-z0-9\-]{1,64}" maxLength={64}
+      <label>المدينة <input name="city" required pattern={publicIdInputPattern} maxLength={64}
         list={cityOptionsId} aria-describedby="publication-review-city-help" dir="ltr"
         defaultValue={scope?.city ?? ""} style={{ minHeight: 44 }} /></label>
       {cityOptionsId && <datalist id={cityOptionsId}>
@@ -47,7 +50,7 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
     </p>
     {review.kind === "invalid" ? <p role="alert">
       {restartScope?.city ? <>رابط الصفحة غير صالح لهذه المدينة وطريقة العمل.{" "}
-        <a href={publicationReviewHref(restartScope)}>افتح الصفحة الأولى</a></> : "نطاق المراجعة غير صالح."}
+        <Link prefetch={false} href={publicationReviewHref(restartScope)}>افتح الصفحة الأولى</Link></> : "نطاق المراجعة غير صالح."}
     </p> : null}
     {review.kind === "unavailable" ? <p role="alert">تعذّرت قراءة المتاجر من DSH. حاول مجددًا.</p> : null}
     {review.kind === "ready" && <section aria-label="حقائق مراجعة المتاجر">
@@ -59,11 +62,13 @@ export default async function Page({ searchParams }: Readonly<{ searchParams: Pr
             <span>المعرّف: <code dir="ltr">{store.id}</code></span>
             <span>النشاط: {store.verticalId}</span>
             <PublicationReviewFacts store={store} />
-            <a href={publicationReviewHref(review.scope, store.id)}>فتح ملف {store.name}</a>
+            <Link prefetch={false} href={publicationReviewHref(review.scope, store.id)}>فتح ملف {store.name}</Link>
           </li>
         ))}</ul>}
-      {review.scope.after && <a href={publicationReviewHref({ city: review.scope.city, relation: review.scope.relation })}>أول صفحة</a>}
-      {review.page.nextCursor && <a href={publicationReviewHref({ ...review.scope, after: review.page.nextCursor })}>الصفحة التالية</a>}
+      {review.scope.after && <Link prefetch={false} href={publicationReviewHref({ city: review.scope.city, relation: review.scope.relation })}>أول صفحة</Link>}
+      {review.page.nextCursor && <Link prefetch={false} href={publicationReviewHref({ ...review.scope, after: review.page.nextCursor })}>الصفحة التالية</Link>}
     </section>}
   </main>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

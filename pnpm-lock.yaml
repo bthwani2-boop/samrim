@@ -175,7 +175,7 @@ overrides:
   smol-toml: 1.9.0
   brace-expansion: 5.0.12
   node-forge: 1.4.4
-  minimatch: 11.0.8
+  minimatch: 11.0.10
   undici: 7.30.1
   '@expo/cli>zod': 4.6.7
 
@@ -209,6 +209,9 @@ importers:
       parse5:
         specifier: 8.1.1
         version: 8.1.1
+      playwright:
+        specifier: 1.63.0
+        version: 1.63.0
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -230,6 +233,9 @@ importers:
       '@bthwani/dsh':
         specifier: workspace:*
         version: link:../../services/dsh
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../../packages/http-json
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
@@ -239,6 +245,9 @@ importers:
       '@bthwani/wlt':
         specifier: workspace:*
         version: link:../../services/wlt
+      '@expo/metro-runtime':
+        specifier: 58.0.17
+        version: 58.0.17(expo@58.1.0)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@expo/ui':
         specifier: 58.0.30
         version: 58.0.30(@babel/core@7.29.7(supports-color@8.1.1))(expo@58.1.0)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -283,7 +292,7 @@ importers:
         version: 58.1.10(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
       expo-router:
         specifier: 58.0.33
-        version: 58.0.33(953577a6cae200f89dabf493eceaaece)
+        version: 58.0.33(58034295db7513e101f49cb56a643a72)
       expo-secure-store:
         specifier: 58.0.3
         version: 58.0.3(expo@58.1.0)
@@ -311,6 +320,9 @@ importers:
       react:
         specifier: 19.3.0
         version: 19.3.0
+      react-dom:
+        specifier: 19.3.0
+        version: 19.3.0(react@19.3.0)
       react-native:
         specifier: 0.88.1
         version: 0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
@@ -329,6 +341,9 @@ importers:
       react-native-screens:
         specifier: 4.30.1
         version: 4.30.1(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
+      react-native-web:
+        specifier: 0.21.4
+        version: 0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0)
       react-native-worklets:
         specifier: 0.13.0
         version: 0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)
@@ -363,6 +378,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../../packages/recovery-lock
       '@bthwani/wlt':
         specifier: workspace:*
         version: link:../../services/wlt
@@ -378,9 +396,6 @@ importers:
       react-dom:
         specifier: 19.3.0
         version: 19.3.0(react@19.3.0)
-      server-only:
-        specifier: 0.0.1
-        version: 0.0.1
     devDependencies:
       '@types/node':
         specifier: 24.10.1
@@ -409,6 +424,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../../packages/recovery-lock
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -471,7 +489,7 @@ importers:
         version: 58.1.10(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
       expo-router:
         specifier: 58.0.33
-        version: 58.0.33(953577a6cae200f89dabf493eceaaece)
+        version: 58.0.33(58034295db7513e101f49cb56a643a72)
       expo-secure-store:
         specifier: 58.0.3
         version: 58.0.3(expo@58.1.0)
@@ -551,6 +569,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../../packages/recovery-lock
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -622,7 +643,7 @@ importers:
         version: 58.1.10(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
       expo-router:
         specifier: 58.0.33
-        version: 58.0.33(953577a6cae200f89dabf493eceaaece)
+        version: 58.0.33(58034295db7513e101f49cb56a643a72)
       expo-secure-store:
         specifier: 58.0.3
         version: 58.0.3(expo@58.1.0)
@@ -692,12 +713,22 @@ importers:
         version: 7.0.2
 
   packages/device-readiness:
+    dependencies:
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../http-json
     devDependencies:
       typescript:
         specifier: 7.0.2
         version: 7.0.2
 
   packages/http-json:
+    devDependencies:
+      typescript:
+        specifier: 7.0.2
+        version: 7.0.2
+
+  packages/recovery-lock:
     devDependencies:
       typescript:
         specifier: 7.0.2
@@ -711,6 +742,9 @@ importers:
       '@bthwani/device-readiness':
         specifier: workspace:*
         version: link:../device-readiness
+      '@bthwani/http-json':
+        specifier: workspace:*
+        version: link:../http-json
       '@tamagui/config':
         specifier: 3.3.1
         version: 3.3.1(43d061b45bb669db667feb054bfbf3fc)
@@ -726,7 +760,7 @@ importers:
         version: 58.1.10(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
       expo-router:
         specifier: 58.0.33
-        version: 58.0.33(953577a6cae200f89dabf493eceaaece)
+        version: 58.0.33(58034295db7513e101f49cb56a643a72)
       react:
         specifier: 19.3.0
         version: 19.3.0
@@ -4721,8 +4755,8 @@ packages:
     resolution: {integrity: sha512-OqbOk5oEQeAZ8WXWydlu9HJjz9WVdEIvamMCcXmuqUYjTknH/sqsWvhQ3vgwKFRR1HpjvNBKQ37nbJgYzGqGcg==}
     engines: {node: '>=6'}
 
-  minimatch@11.0.8:
-    resolution: {integrity: sha512-nFQuYSTVrGvysVBps5Ih+0BdnYFN/Cj3C816r6+p7yK+FHrVLGE4O4N9AFwykrlNlvM2HYt+Rad1Uiro6h88Ig==}
+  minimatch@11.0.10:
+    resolution: {integrity: sha512-L3/cjhQ5E6lft0VCp/2mO3Ic74RnutKy3rz7iGwp/6w1hKcO262g2rbfacFyw6eBig5OdI0nu5PpuA0/WQs9Tw==}
     engines: {node: 20 || >=22}
 
   minimist@1.2.8:
@@ -6314,7 +6348,7 @@ snapshots:
       wrap-ansi: 7.0.0
       ws: 8.23.1
     optionalDependencies:
-      expo-router: 58.0.33(953577a6cae200f89dabf493eceaaece)
+      expo-router: 58.0.33(58034295db7513e101f49cb56a643a72)
       react-native: 0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1)
     transitivePeerDependencies:
       - '@expo/metro-runtime'
@@ -6402,7 +6436,7 @@ snapshots:
       chalk: 4.1.2
       debug: 4.4.3(supports-color@8.1.1)
       ignore: 5.3.2
-      minimatch: 11.0.8
+      minimatch: 11.0.10
       resolve-from: 5.0.0
       semver: 7.8.5
     transitivePeerDependencies:
@@ -6603,7 +6637,7 @@ snapshots:
       react: 19.3.0
     optionalDependencies:
       '@expo/metro-runtime': 58.0.17(expo@58.1.0)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
-      expo-router: 58.0.33(953577a6cae200f89dabf493eceaaece)
+      expo-router: 58.0.33(58034295db7513e101f49cb56a643a72)
       react-dom: 19.3.0(react@19.3.0)
     transitivePeerDependencies:
       - supports-color
@@ -10399,7 +10433,7 @@ snapshots:
       - supports-color
       - typescript
 
-  expo-router@58.0.33(953577a6cae200f89dabf493eceaaece):
+  expo-router@58.0.33(58034295db7513e101f49cb56a643a72):
     dependencies:
       '@expo/log-box': 58.0.15(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@expo/metro-runtime': 58.0.17(expo@58.1.0)(react-dom@19.3.0(react@19.3.0))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
@@ -11100,7 +11134,7 @@ snapshots:
 
   mimic-fn@2.1.0: {}
 
-  minimatch@11.0.8:
+  minimatch@11.0.10:
     dependencies:
       '@isaacs/nonrecursive-glob-match': 1.1.0
       brace-expansion: 5.0.12
@@ -11256,7 +11290,7 @@ snapshots:
       lines-and-columns: 2.0.3
       log-symbols: 4.1.0
       mimic-fn: 2.1.0
-      minimatch: 11.0.8
+      minimatch: 11.0.10
       minimist: 1.2.8
       npm-run-path: 4.0.1
       once: 1.4.0
@@ -11428,13 +11462,11 @@ snapshots:
 
   picomatch@4.0.7(patch_hash=65e03e2b76e153ef5bc89029bae16399bf265258be49001171510ff8b1199afa): {}
 
-  playwright-core@1.63.0:
-    optional: true
+  playwright-core@1.63.0: {}
 
   playwright@1.63.0:
     dependencies:
       playwright-core: 1.63.0
-    optional: true
 
   plist@3.1.1:
     dependencies:

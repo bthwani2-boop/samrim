@@ -15,6 +15,7 @@ paths:
       description: Requires a current Identity Operator bearer with platform_policies authority. An unconfigured policy returns version zero and enabled=false. No separate registration engine or implicit approval is created.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: DSH-owned current policy, including versioned immutable registration terms
@@ -41,6 +42,7 @@ paths:
       description: Only a currently authorized Operator with platform_policies may enable or disable new Store registration. DSH checks current version, active city and immutable terms text atomically. This never publishes existing Stores, changes Identity roles or grants financial rights. Same actor and operation ID with an identical payload replays the original result.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -90,6 +92,7 @@ paths:
       description: Requires a current Identity Operator session with platform_policies. Entries cover recorded commands only; versions preceding the audit migration are not fabricated. Read-only and scoped to city and relation.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - in: query
           name: limit
@@ -99,7 +102,7 @@ paths:
           schema: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
       responses:
         '200':
-          description: Descending immutable audit entries with an optional older-version cursor
+          description: Requested city and relation with descending immutable audit entries and an optional older-version cursor. An empty page is historical evidence only, not proof of current admission.
           headers:
             Cache-Control:
               schema: { type: string, const: no-store }

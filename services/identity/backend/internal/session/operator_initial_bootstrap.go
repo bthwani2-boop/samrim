@@ -32,19 +32,6 @@ func (u *initialOperatorUser) WebAuthnName() string                       { retu
 func (u *initialOperatorUser) WebAuthnDisplayName() string                { return "BThwani Operator" }
 func (u *initialOperatorUser) WebAuthnCredentials() []webauthn.Credential { return nil }
 
-func decodeInitialProof(proof string) ([32]byte, bool) {
-	var raw [32]byte
-	if len(proof) != 43 {
-		return raw, false
-	}
-	decoded, err := base64.RawURLEncoding.Strict().DecodeString(proof)
-	if err != nil || len(decoded) != len(raw) || base64.RawURLEncoding.EncodeToString(decoded) != proof {
-		return raw, false
-	}
-	copy(raw[:], decoded)
-	return raw, true
-}
-
 func (s *OperatorPasskeyAuth) initialOwnerAvailable() bool {
 	return s != nil && s.owner != nil && s.rp != nil &&
 		s.initialRootOrigin != "" &&
@@ -160,7 +147,7 @@ func (s *OperatorPasskeyAuth) BeginInitialOperatorRegistration(ctx context.Conte
 	if !s.initialOwnerAvailable() {
 		return OperatorInitialRegistrationOptions{}, ErrInitialOperatorBootstrapUnavailable
 	}
-	raw, ok := decodeInitialProof(proof)
+	raw, ok := decodeOpaque256(proof)
 	if !ok {
 		return OperatorInitialRegistrationOptions{}, ErrUnauthorized
 	}
@@ -237,11 +224,11 @@ func (s *OperatorPasskeyAuth) FinishInitialOperatorRegistration(ctx context.Cont
 	if !s.initialOwnerAvailable() {
 		return ErrInitialOperatorBootstrapUnavailable
 	}
-	raw, ok := decodeInitialProof(proof)
+	raw, ok := decodeOpaque256(proof)
 	if !ok {
 		return ErrUnauthorized
 	}
-	ceremony, ok := decodeInitialProof(ceremonyID)
+	ceremony, ok := decodeOpaque256(ceremonyID)
 	if !ok || len(credentialJSON) == 0 || len(credentialJSON) > 65536 {
 		return ErrUnauthorized
 	}

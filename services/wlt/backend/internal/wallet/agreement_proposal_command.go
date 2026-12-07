@@ -31,8 +31,8 @@ type AgreementProposalReceipt struct {
 }
 
 func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) {
-	if !storeIDRule.MatchString(input.StoreID) || !agreementOperationID.MatchString(input.OperationID) ||
-		input.ExpectedVersion < 0 || input.ExpectedVersion >= 9007199254740991 ||
+	if !storeIDRule.MatchString(input.StoreID) || !financialIDPattern.MatchString(input.OperationID) ||
+		input.ExpectedVersion < 0 || input.ExpectedVersion >= maxFinancialVersion ||
 		!validAgreementReason(input.Reason) || len(input.FulfillmentModes) < 1 || len(input.FulfillmentModes) > 3 {
 		return AgreementProposal{}, false
 	}
@@ -57,25 +57,14 @@ func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) 
 	return input, true
 }
 
-// RecordFinanceAgreementProposal appends proposed terms for a current
-// Finance Operator and an existing Store. Consent, review and activation
-// follow separate WLT transitions.
-func RecordFinanceAgreementProposal(ctx context.Context, db *sql.DB, identityOrigin, dshOrigin, token string, input AgreementProposal, containerMode bool) (AgreementProposalReceipt, error) {
-	peers, err := newAgreementPeers(identityOrigin, dshOrigin, containerMode)
-	if err != nil {
-		return AgreementProposalReceipt{}, err
-	}
-	return recordAgreementProposal(ctx, db, peers, token, input)
-}
-
-func recordAgreementProposal(ctx context.Context, db *sql.DB, peers agreementPeers, token string, input AgreementProposal) (AgreementProposalReceipt, error) {
+func recordAgreementProposal(ctx context.Context, db *sql.DB, peers ownerPeers, token string, input AgreementProposal) (AgreementProposalReceipt, time.Time, error) {
 	proposal, valid := freezeAgreementProposal(input)
 	if db == nil || !valid {
-		return AgreementProposalReceipt{}, ErrAgreementInvalid
+		return AgreementProposalReceipt{}, time.Time{}, ErrAgreementInvalid
 	}
-	authority, err := agreementCommandAuthority(peers, token, proposal.StoreID, financeStage)
+	authority, err := agreementCommandAuthority(peers, token, proposal.StoreID, financeProposal)
 	if err != nil {
-		return AgreementProposalReceipt{}, err
+		return AgreementProposalReceipt{}, time.Time{}, err
 	}
 	return executeAgreementCommand(ctx, db, authority, func(ctx context.Context, tx *sql.Tx, actor principal, standing financialStanding) (AgreementProposalReceipt, error) {
 		var receipt AgreementProposalReceipt

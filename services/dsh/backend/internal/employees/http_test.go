@@ -3,12 +3,14 @@ package employees
 import (
 	"context"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 type employeeRecheckIdentity struct {
@@ -223,7 +225,7 @@ func TestEmployeeFailureResponseContract(t *testing.T) {
 		})
 	}
 	w := httptest.NewRecorder()
-	reply(w, http.StatusOK, make(chan int))
+	jsonwire.WriteJSON(w, http.StatusOK, make(chan int), jsonwire.EmployeeResponse)
 	if w.Code != 503 || w.Body.String() != "{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}" ||
 		w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "" {
 		t.Fatalf("failed serialization=%d %v %s", w.Code, w.Header(), w.Body)
@@ -341,6 +343,73 @@ func TestEmployeeProfileHistorySelector(t *testing.T) {
 		got, before, ok := profileHistorySelectors(r)
 		if ok != tc.ok || (ok && (got != id || before != tc.before)) {
 			t.Fatalf("%s: %s %d %t", tc.query, got, before, ok)
+		}
+	}
+}
+
+type employeeBrowserRecheck struct {
+	employeeRecheckIdentity
+	operation string
+	calls     int
+}
+
+func (i *employeeBrowserRecheck) ResolveBrowserOwnerGrant(_ context.Context, _, operation string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if operation != i.operation {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	if i.grantErr != nil {
+		return identityaccess.VerifiedActor{}, i.grantErr
+	}
+	return i.actor, i.readErr
+}
+func (i *employeeBrowserRecheck) RequireOperatorPermission(context.Context, string, string, string) error {
+	// Browser credentials must never be forwarded to the native permission endpoint.
+	return errors.New("unexpected native permission request")
+}
+func TestCompanyBrowserEmployeeAuthorityRechecked(t *testing.T) {
+	i := &employeeBrowserRecheck{employeeRecheckIdentity: employeeRecheckIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, operation: "listCompanyEmployees"}
+	access := employeeAccess{identity: i, actor: "operator-a", operation: i.operation, token: "synthetic"}
+	if err := access.confirm(t.Context()); err != nil {
+		t.Fatal(err)
+	}
+	i.grantErr = identityaccess.ErrForbidden
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrForbidden) {
+		t.Fatal("withdrawn HR authority survived", err)
+	}
+	i.grantErr = nil
+	access.operation = "getCompanyEmployee"
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrUnauthorized) {
+		t.Fatal("foreign operation survived", err)
+	}
+	access.operation = i.operation
+	i.actor.Role = identityaccess.MerchantRole
+	if err := access.confirm(t.Context()); !errors.Is(err, identityaccess.ErrForbidden) {
+		t.Fatal("foreign role survived", err)
+	}
+	if i.calls != 4 {
+		t.Fatal("authority was not checked every time", i.calls)
+	}
+}
+
+func TestEmployeeEmptyRequestRepresentationAcrossReads(t *testing.T) {
+	for _, op := range []struct {
+		name   string
+		handle func(employeeAccess, http.ResponseWriter, *http.Request)
+	}{
+		{"list", employeeAccess.list}, {"detail", employeeAccess.detail}, {"audit", employeeAccess.audit}, {"history", employeeAccess.history},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(op.name+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest("GET", "/v1/operators/employees", nil)
+				r.SetPathValue("id", "00000000-0000-0000-0000-000000000001")
+				alter(r)
+				w := httptest.NewRecorder()
+				op.handle(employeeAccess{}, w, r)
+				if w.Code != 400 {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
 		}
 	}
 }

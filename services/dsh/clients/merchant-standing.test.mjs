@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
-import { readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
+import { readBrowserMerchantDSHStanding, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
 
 const bearer = Buffer.alloc(32, 17).toString("base64url");
 const actorId = "merchant-synthetic";
@@ -137,4 +137,55 @@ test("Merchant standing admits data snapshots without invoking accessors or cust
   const clean = standingFrom(standing);
   assert.deepEqual(clean, standing);
   assert.notEqual(clean.stores[0], standing.stores[0]);
+});
+
+test("browser Merchant directory binds its exact owner grant and refuses foreign family results", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const first = "11111111-1111-4111-a111-111111111111";
+  const second = "22222222-2222-4222-a222-222222222222";
+  const grant = Buffer.alloc(68,7).toString("base64url");
+  const prior = Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://merchant.bthwani.localhost:8082"}});
+  t.after(()=>prior?Object.defineProperty(globalThis,"location",prior):Reflect.deleteProperty(globalThis,"location"));
+  const session = {actorId,role:"merchant",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  let familyId=first, response=standing, swap=false, renewal=false, renewalOnReply=false, denied=false;
+  const requests=[];
+  const reply = value => Response.json(value,{headers:{"Cache-Control":"no-store"}});
+  t.mock.method(globalThis,"fetch",async(raw,init)=>{
+    const url=String(raw);
+    if(url===identity+"/v1/browser/sessions/current") return reply({enabled:true,renewalRequired:renewal,session,familyId});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],"listCurrentMerchantStores");
+      assert.equal(init.headers["X-Session-Context"],"merchant:"+actorId+":"+first);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+"/v1/stores/mine");
+    assert.equal(init.method,"GET");
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    requests.push(url);
+    if(swap) familyId=second;
+    if(renewalOnReply) renewal=true;
+    return denied ? Response.json({code:"STORE_OPERATION_FORBIDDEN"},{status:403,headers:{"Cache-Control":"no-store"}}) : reply(response);
+  });
+  const signal=()=>new AbortController().signal;
+  const read=()=>readBrowserMerchantDSHStanding(identity,dsh,{...session,familyId:first},signal());
+  assert.deepEqual((await read()).value,standing);
+  response={...standing,actorId:"foreign"};
+  await assert.rejects(read(),{code:"OWNER_RESPONSE_INVALID"});
+  response=standing;
+  renewalOnReply=true;
+  await assert.rejects(read(),{code:"UNAUTHORIZED"});
+  renewal=false;
+  denied=true;
+  await assert.rejects(read(),{code:"UNAUTHORIZED"});
+  renewal=false;
+  denied=false;
+  renewalOnReply=false;
+  assert.deepEqual((await read()).value,standing);
+  swap=true;
+  await assert.rejects(read(),{code:"SESSION_CONTEXT_CHANGED"});
+  await assert.rejects(read(),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(requests.length,6);
 });

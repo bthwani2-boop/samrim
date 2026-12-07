@@ -1,8 +1,10 @@
-import { isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isPublicId, onlyKeys } from "./client-core.ts";
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityCredential } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isPublicId } from "./wire-values.ts";
 
 export type PublicationReviewItem = {
   id: string;
@@ -17,7 +19,7 @@ export type PublicationReviewItem = {
 };
 export type PublicationReviewPage = {
   cityId: string;
-  relation: StoreRegistrationRelation;
+  relation: StoreRelation;
   items: PublicationReviewItem[];
   nextCursor?: string;
 };
@@ -29,17 +31,12 @@ const booleanFields = [
 ] as const;
 const itemFields = ["id", "name", "verticalId", ...booleanFields];
 
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
-
 function isScope(city: unknown, relation: unknown): boolean {
-  return isPublicId(city) && (relation === "DIRECT" || relation === "MARKETPLACE");
+  return isPublicId(city) && isStoreRelation(relation);
 }
 
 export function publicationReviewCursorStoreId(
-  cursor: unknown, city: string, relation: StoreRegistrationRelation,
+  cursor: unknown, city: string, relation: StoreRelation,
 ): string | undefined {
   if (typeof cursor !== "string" || !isScope(city, relation)) return;
   const prefix = `${city}.${relation}.`;
@@ -55,51 +52,85 @@ function isName(value: unknown): value is string {
     && /\P{White_Space}/u.test(value) && !/[\p{Cc}\p{Cs}]/u.test(value);
 }
 
-function isReviewItem(value: unknown, previous: string): value is PublicationReviewItem {
-  return isRecord(value) && onlyKeys(value, itemFields)
-    && Object.keys(value).length === itemFields.length
-    && isPublicId(value.id) && value.id > previous
-    && isName(value.name) && isPublicId(value.verticalId)
-    && booleanFields.every(key => typeof value[key] === "boolean");
+function reviewItemFrom(input: unknown, previous: string): PublicationReviewItem | undefined {
+  const value = captureJsonRecord(input, itemFields);
+  if (!value || !isPublicId(value.id) || value.id <= previous ||
+      !isName(value.name) || !isPublicId(value.verticalId) ||
+      !booleanFields.every(key => typeof value[key] === "boolean")) return undefined;
+  return {
+    id: value.id, name: value.name, verticalId: value.verticalId,
+    cityActive: value.cityActive as boolean,
+    verticalActive: value.verticalActive as boolean,
+    locationRecorded: value.locationRecorded as boolean,
+    registrationTermsRecorded: value.registrationTermsRecorded as boolean,
+    weeklyHoursRecorded: value.weeklyHoursRecorded as boolean,
+    catalogRecorded: value.catalogRecorded as boolean,
+  };
+}
+
+function publicationReviewPageFrom(
+  input: unknown, city: string, relation: StoreRelation, after = "",
+): PublicationReviewPage | undefined {
+  const afterStoreId = after === "" ? "" : publicationReviewCursorStoreId(after, city, relation);
+  if (!isScope(city, relation) || afterStoreId === undefined) return undefined;
+  const value = captureJsonRecord(input, ["cityId", "relation", "items"], ["nextCursor"]);
+  if (!value || value.cityId !== city || value.relation !== relation) return undefined;
+  const rows = captureJsonArray(value.items, pageLimit);
+  if (!rows) return undefined;
+
+  // IDs are ASCII and the owner uses PostgreSQL C collation. Compare
+  // captured rows, never read a caller-owned property or iterator twice.
+  const items: PublicationReviewItem[] = [];
+  let previous = afterStoreId;
+  for (const raw of rows) {
+    const item = reviewItemFrom(raw, previous);
+    if (!item) return undefined;
+    previous = item.id;
+    items.push(item);
+  }
+  if (!Object.hasOwn(value, "nextCursor")) return { cityId: city, relation, items };
+  const nextCursor = value.nextCursor;
+  if (typeof nextCursor !== "string" || items.length !== pageLimit ||
+      publicationReviewCursorStoreId(nextCursor, city, relation) !== previous) return undefined;
+  return { cityId: city, relation, items, nextCursor };
 }
 
 /** Observed facts only: this projection never confers publication approval. */
 export function isPublicationReviewPage(
-  value: unknown, city: string, relation: StoreRegistrationRelation, after = "",
+  value: unknown, city: string, relation: StoreRelation, after = "",
 ): value is PublicationReviewPage {
-  const afterStoreId = after === "" ? "" : publicationReviewCursorStoreId(after, city, relation);
-  if (!isScope(city, relation) || afterStoreId === undefined
-    || !isRecord(value) || !onlyKeys(value, ["cityId", "relation", "items", "nextCursor"])
-    || value.cityId !== city || value.relation !== relation
-    || !Array.isArray(value.items) || value.items.length > pageLimit) return false;
-
-  // IDs are ASCII and the owner uses PostgreSQL C collation. The exclusive
-  // cursor and strictly increasing row IDs must agree with that order.
-  let previous = afterStoreId;
-  for (const item of value.items) {
-    if (!isReviewItem(item, previous)) return false;
-    previous = item.id;
-  }
-  return value.nextCursor === undefined
-    || (value.items.length === pageLimit && publicationReviewCursorStoreId(value.nextCursor, city, relation) === previous);
+  return publicationReviewPageFrom(value, city, relation, after) !== undefined;
 }
 
-export async function listOperatorStorePublicationReview(
-  origin: string, city: string, relation: StoreRegistrationRelation, bearer: string,
-  after?: string, signal?: AbortSignal,
-): Promise<PublicationReviewPage> {
+function reviewPath(city: string, relation: StoreRelation, after?: string): string {
   if (!isScope(city, relation) || (after !== undefined && !publicationReviewCursorStoreId(after, city, relation))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
   const path = dshOperations.listOperatorStorePublicationReview.path
     .replace("{cityID}", city).replace("{relation}", relation);
-  const result = await privateOwnerRequest(origin, after === undefined ? path : path + "?after=" + after,
-    bearer, "GET", undefined, signal);
-  if (!isPublicationReviewPage(result, city, relation, after)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return result;
+  return after === undefined ? path : path + "?after=" + after;
+}
+
+function reviewPage(result: unknown, city: string, relation: StoreRelation, after?: string): PublicationReviewPage {
+  const page = publicationReviewPageFrom(result, city, relation, after);
+  if (!page) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  return page;
+}
+
+export async function listOperatorStorePublicationReview(
+  origin: string, city: string, relation: StoreRelation, bearer: string,
+  after?: string, signal?: AbortSignal,
+): Promise<PublicationReviewPage> {
+  const path = reviewPath(city, relation, after);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  return reviewPage(await privateOwnerRequest(origin, path, bearer, "GET", undefined, signal), city, relation, after);
+}
+
+/** Direct publication evidence read using the existing owner grant lifecycle.
+ * Neither the browser nor the projection authorizes publication. */
+export function createBrowserOperatorPublicationReview(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const { execute } = createBrowserDshAccess(identityOrigin, origin, session, ["operator"]);
+  return (signal: AbortSignal, city: string, relation: StoreRelation, after?: string) =>
+    execute(signal, "listOperatorStorePublicationReview", reviewPath(city, relation, after), undefined,
+      raw => reviewPage(raw, city, relation, after));
 }

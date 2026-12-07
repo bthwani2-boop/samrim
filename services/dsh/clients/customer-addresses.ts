@@ -1,8 +1,10 @@
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isAdvisoryDistanceFee, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type CustomerAddress = Readonly<{
   id: string;
@@ -14,7 +16,7 @@ export type CustomerAddress = Readonly<{
   version: number;
 }>;
 export type CustomerAddressChange = Readonly<Omit<CustomerAddress, "id" | "version"> & { expectedVersion: number }>;
-export type CustomerAddressPage = Readonly<{ actorId: string; items: CustomerAddress[]; nextCursor?: string }>;
+export type CustomerAddressPage = Readonly<{ actorId: string; items: readonly CustomerAddress[]; nextCursor?: string }>;
 export type CustomerAddressRead = Readonly<{ actorId: string; address: CustomerAddress }>;
 export type CustomerAddressResult = Readonly<{ actorId: string; address: CustomerAddress; replay: boolean }>;
 export type DistanceFeeEstimate = Readonly<{ policyVersion: number; distanceMetres: number; feeYer: string }>;
@@ -61,8 +63,8 @@ function canonicalText(value: unknown, max: number): value is string {
   return typeof value === "string" && normalizedText(value, max) === value;
 }
 export function normalizeCustomerAddressChange(raw: unknown): CustomerAddressChange | undefined {
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, changeKeys)) return undefined;
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, changeKeys)) return undefined;
   const { cityId, label, details, latitude, longitude, expectedVersion } = value;
   const canonicalLabel = normalizedText(label, 80);
   const canonicalDetails = normalizedText(details, 300);
@@ -70,18 +72,18 @@ export function normalizeCustomerAddressChange(raw: unknown): CustomerAddressCha
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(expectedVersion, 0, Number.MAX_SAFE_INTEGER - 1)) {
     return undefined;
   }
-  return { cityId, label: canonicalLabel, details: canonicalDetails, latitude, longitude, expectedVersion };
+  return Object.freeze({ cityId, label: canonicalLabel, details: canonicalDetails, latitude, longitude, expectedVersion });
 }
 export function validCustomerAddressChange(value: unknown): value is CustomerAddressChange {
   return normalizeCustomerAddressChange(value) !== undefined;
 }
 function addressFrom(raw: unknown): CustomerAddress | undefined {
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, addressKeys)) return undefined;
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, addressKeys)) return undefined;
   const { id, cityId, label, details, latitude, longitude, version } = value;
   if (!isCustomerAddressId(id) || !isPublicId(cityId) || !canonicalText(label, 80) || !canonicalText(details, 300) ||
     !coordinate(latitude, 90) || !coordinate(longitude, 180) || !integer(version, 1)) return undefined;
-  return { id, cityId, label, details, latitude, longitude, version };
+  return Object.freeze({ id, cityId, label, details, latitude, longitude, version });
 }
 function invalidResponse(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -102,12 +104,12 @@ function ensureCurrent(signal: AbortSignal | undefined, mutating = false): void 
 }
 
 export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""): CustomerAddressPage {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || (after !== "" && !isCustomerAddressId(after)) || !value) invalidResponse();
   const hasCursor = Object.hasOwn(value, "nextCursor");
-  if (!exactOwnerKeys(value, hasCursor ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) ||
+  if (!exactJsonKeys(value, hasCursor ? ["actorId", "items", "nextCursor"] : ["actorId", "items"]) ||
     value.actorId !== actor) invalidResponse();
-  const rows = ownerList(value.items, pageLimit);
+  const rows = captureJsonArray(value.items, pageLimit);
   if (!rows) invalidResponse();
   const items: CustomerAddress[] = [];
   let previous = after;
@@ -117,17 +119,18 @@ export function parseCustomerAddressPage(raw: unknown, actor: string, after = ""
     items.push(item);
     previous = item.id;
   }
-  if (!hasCursor) return { actorId: actor, items };
-  if (items.length !== pageLimit || value.nextCursor !== previous) invalidResponse();
-  return { actorId: actor, items, nextCursor: previous };
+  if (hasCursor && (items.length !== pageLimit || value.nextCursor !== previous)) invalidResponse();
+  // The admitted address facts, page membership and cursor belong to one
+  // immutable owner projection. Consumers may accumulate a separate view.
+  return Object.freeze({ actorId: actor, items: Object.freeze(items), ...(hasCursor ? { nextCursor: previous } : {}) });
 }
 export function parseCustomerAddress(raw: unknown, actor: string, id: string): CustomerAddressRead {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || !isCustomerAddressId(id) ||
-    !value || !exactOwnerKeys(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
+    !value || !exactJsonKeys(value, ["actorId", "address"]) || value.actorId !== actor) invalidResponse();
   const address = addressFrom(value.address);
   if (!address || address.id !== id) invalidResponse();
-  return { actorId: actor, address };
+  return Object.freeze({ actorId: actor, address });
 }
 function matchingAddress(value: unknown, id: string, change: CustomerAddressChange): CustomerAddress | undefined {
   const command = normalizeCustomerAddressChange(change);
@@ -142,13 +145,13 @@ export function matchesCustomerAddressChange(value: unknown, id: string, change:
   return matchingAddress(value, id, change) !== undefined;
 }
 export function parseCustomerAddressResult(raw: unknown, actor: string, id: string, change: CustomerAddressChange): CustomerAddressResult {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || !isCustomerAddressId(id) ||
-    !value || !exactOwnerKeys(value, ["actorId", "address", "replay"]) || value.actorId !== actor ||
+    !value || !exactJsonKeys(value, ["actorId", "address", "replay"]) || value.actorId !== actor ||
     typeof value.replay !== "boolean") unknownResult();
   const address = matchingAddress(value.address, id, change);
   if (!address) unknownResult();
-  return { actorId: actor, address, replay: value.replay };
+  return Object.freeze({ actorId: actor, address, replay: value.replay });
 }
 export async function listCustomerAddresses(origin: string, bearer: string, actor: string, after?: string, signal?: AbortSignal) {
   requireContext(bearer, actor);
@@ -178,33 +181,33 @@ export async function saveCustomerAddress(origin: string, bearer: string, actor:
 }
 export function parseDistanceFeeEstimate(raw: unknown, delivery?: DeliveryServiceability): DistanceFeeEstimate {
   const evidence = delivery?.evidence;
-  const value = ownerRecord(raw);
-  if (!value || !exactOwnerKeys(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
+  const value = captureJsonRecord(raw);
+  if (!value || !exactJsonKeys(value, ["policyVersion", "distanceMetres", "feeYer"]) ||
     delivery?.status !== "SERVICEABLE" || !evidence) invalidResponse();
   const { policyVersion, distanceMetres, feeYer } = value;
   if (policyVersion !== evidence.policyVersion || !integer(distanceMetres, 0, evidence.radiusMetres) ||
     distanceMetres !== Math.round(evidence.distanceMetres) ||
     !isAdvisoryDistanceFee(feeYer, distanceMetres)) invalidResponse();
-  return { policyVersion, distanceMetres, feeYer };
+  return Object.freeze({ policyVersion, distanceMetres, feeYer });
 }
 
 export function parseDeliveryServiceability(raw: unknown, actor: string, store: string, address: string): DeliveryServiceability {
-  const value = ownerRecord(raw);
+  const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || !isPublicId(store) || !isCustomerAddressId(address) || !value) invalidResponse();
   const hasEvidence = Object.hasOwn(value, "evidence");
   const hasFee = Object.hasOwn(value, "distanceFeeEstimate");
   const keys = ["actorId", "storeId", "addressId", "status"];
   if (hasEvidence) keys.push("evidence");
   if (hasFee) keys.push("distanceFeeEstimate");
-  if (!exactOwnerKeys(value, keys) ||
+  if (!exactJsonKeys(value, keys) ||
     value.actorId !== actor || value.storeId !== store || value.addressId !== address) invalidResponse();
   if (value.status === "UNAVAILABLE") {
     if (hasEvidence || hasFee) invalidResponse();
-    return { actorId: actor, storeId: store, addressId: address, status: value.status };
+    return Object.freeze({ actorId: actor, storeId: store, addressId: address, status: value.status });
   }
   if (!hasEvidence || (value.status !== "SERVICEABLE" && value.status !== "UNSERVICEABLE")) invalidResponse();
-  const evidence = ownerRecord(value.evidence);
-  if (!evidence || !exactOwnerKeys(evidence, ["storeCityId", "addressCityId", "addressVersion", "policyVersion", "radiusMetres", "distanceMetres"]) ||
+  const evidence = captureJsonRecord(value.evidence);
+  if (!evidence || !exactJsonKeys(evidence, ["storeCityId", "addressCityId", "addressVersion", "policyVersion", "radiusMetres", "distanceMetres"]) ||
     !isPublicId(evidence.storeCityId) || !isPublicId(evidence.addressCityId) ||
     !integer(evidence.addressVersion, 1) || !integer(evidence.policyVersion, 1) || !integer(evidence.radiusMetres, 1, 2147483647) ||
     typeof evidence.distanceMetres !== "number" || !Number.isFinite(evidence.distanceMetres) || evidence.distanceMetres < 0) invalidResponse();
@@ -212,13 +215,13 @@ export function parseDeliveryServiceability(raw: unknown, actor: string, store: 
   if (serviceable !== (value.status === "SERVICEABLE")) invalidResponse();
   const delivery: DeliveryServiceability = {
     actorId: actor, storeId: store, addressId: address, status: value.status,
-    evidence: {
+    evidence: Object.freeze({
       storeCityId: evidence.storeCityId, addressCityId: evidence.addressCityId,
       addressVersion: evidence.addressVersion, policyVersion: evidence.policyVersion,
       radiusMetres: evidence.radiusMetres, distanceMetres: evidence.distanceMetres,
-    },
+    }),
   };
-  return hasFee ? { ...delivery, distanceFeeEstimate: parseDistanceFeeEstimate(value.distanceFeeEstimate, delivery) } : delivery;
+  return Object.freeze(hasFee ? { ...delivery, distanceFeeEstimate: parseDistanceFeeEstimate(value.distanceFeeEstimate, delivery) } : delivery);
 }
 export async function evaluateDeliveryServiceability(origin: string, bearer: string, actor: string, store: string, address: string, signal?: AbortSignal) {
   requireContext(bearer, actor);

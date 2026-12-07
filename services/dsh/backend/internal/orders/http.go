@@ -3,7 +3,6 @@ package orders
 import (
 	"context"
 	"database/sql"
-	"encoding/json"
 	"errors"
 	"net/http"
 	"strings"
@@ -19,6 +18,14 @@ const PreparationPath = "/v1/stores/{storeID}/orders/{orderID}/preparation"
 
 type sessionResolver interface {
 	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
+}
+
+type browserOrderResolver interface {
+	ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+}
+
+type operationsPermissionReader interface {
+	RequireOperatorPermission(context.Context, string, string, string) error
 }
 
 type preparationView struct {
@@ -58,12 +65,10 @@ func orderReadFailure(w http.ResponseWriter, status int, code string) {
 	if status == http.StatusUnauthorized {
 		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
 	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(map[string]string{"error": code})
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.PlainErrorResponse)
 }
 
-func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sessionResolver, token string) (identityaccess.VerifiedActor, bool) {
-	actor, err := identity.ResolveCurrentSession(ctx, token)
+func admitOrderIdentityResult(ctx context.Context, w http.ResponseWriter, err error) bool {
 	switch {
 	case ctx.Err() != nil:
 		orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
@@ -71,13 +76,77 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 	case errors.Is(err, identityaccess.ErrForbidden):
 		orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
-	case err != nil || !identityaccess.ValidActorID(actor.Subject):
+	case err != nil:
 		orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-	case actor.Role != identityaccess.CustomerRole && actor.Role != identityaccess.MerchantRole:
-		orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 	default:
-		return actor, true
+		return true
 	}
+	return false
+}
+
+// The matched order route selects the only acceptable browser grant purpose.
+// Native credentials keep their original role and permission semantics.
+type orderReadCredential struct {
+	token, operation string
+}
+
+func orderCredential(r *http.Request, kind orderReadKind) (orderReadCredential, bool) {
+	if token, ok := identityaccess.Bearer(r.Header); ok {
+		return orderReadCredential{token: token}, true
+	}
+	token, ok := identityaccess.BrowserOwnerGrant(r.Header)
+	if !ok {
+		return orderReadCredential{}, false
+	}
+	switch kind {
+	case customerDirectoryRead:
+		return orderReadCredential{token, "listCurrentCustomerOrders"}, true
+	case preparationRead:
+		return orderReadCredential{token, "readOrderPreparation"}, true
+	default:
+		return orderReadCredential{}, false
+	}
+}
+
+func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sessionResolver, credential orderReadCredential, kind orderReadKind) (identityaccess.VerifiedActor, bool) {
+	var actor identityaccess.VerifiedActor
+	var err error
+	if credential.operation == "" {
+		actor, err = identity.ResolveCurrentSession(ctx, credential.token)
+	} else if resolver, ok := identity.(browserOrderResolver); ok {
+		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, credential.token, credential.operation)
+		if err == nil && actor.Role != identityaccess.CustomerRole &&
+			!(kind == preparationRead && actor.Role == identityaccess.OperatorRole) {
+			err = identityaccess.ErrForbidden
+		}
+	} else {
+		err = identityaccess.ErrIdentityUnavailable
+	}
+	if err == nil && !identityaccess.ValidActorID(actor.Subject) {
+		err = identityaccess.ErrIdentityUnavailable
+	}
+	if !admitOrderIdentityResult(ctx, w, err) {
+		return identityaccess.VerifiedActor{}, false
+	}
+	switch actor.Role {
+	case identityaccess.CustomerRole, identityaccess.MerchantRole:
+		return actor, true
+	case identityaccess.OperatorRole:
+		if kind == preparationRead {
+			// The matched preparation grant already proves the current Operations
+			// permission at Identity. Native bearers still require the explicit read.
+			if credential.operation == "readOrderPreparation" {
+				return actor, true
+			}
+			permissions, ok := identity.(operationsPermissionReader)
+			if !ok {
+				orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+				return identityaccess.VerifiedActor{}, false
+			}
+			return actor, admitOrderIdentityResult(ctx, w, permissions.RequireOperatorPermission(ctx, credential.token, actor.Subject, "operations"))
+		}
+	}
+	orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 	return identityaccess.VerifiedActor{}, false
 }
 
@@ -87,7 +156,9 @@ func readPreparation(ctx context.Context, db *sql.DB, schema, storeID, orderID s
 		return preparationView{}, err
 	}
 	defer tx.Rollback()
-	progress, err := ReadProgress(ctx, tx, schema, orderID, storeID, actor)
+	// Operator admission, including the live scope, has already been verified
+	// by this transport. The exported persistence reader keeps its own limit.
+	progress, err := readPreparationProgress(ctx, tx, schema, orderID, storeID, actor, actor.Role == identityaccess.OperatorRole)
 	if err != nil {
 		return preparationView{}, err
 	}
@@ -125,7 +196,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		token, ok := identityaccess.Bearer(r.Header)
+		credential, ok := orderCredential(r, kind)
 		if !ok {
 			orderReadFailure(w, http.StatusUnauthorized, "UNAUTHORIZED")
 			return
@@ -136,7 +207,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		actor, ok := verifyOrderViewer(ctx, w, identity, token)
+		actor, ok := verifyOrderViewer(ctx, w, identity, credential, kind)
 		if !ok {
 			return
 		}
@@ -155,7 +226,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		current, ok := verifyOrderViewer(ctx, w, identity, token)
+		current, ok := verifyOrderViewer(ctx, w, identity, credential, kind)
 		if !ok {
 			return
 		}
@@ -176,7 +247,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
-		_ = json.NewEncoder(w).Encode(value)
+		jsonwire.WriteJSON(w, http.StatusOK, value, jsonwire.PlainErrorResponse)
 	})
 }
 

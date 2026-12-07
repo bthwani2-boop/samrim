@@ -1,3 +1,4 @@
+import { publicIdInputPattern } from "@bthwani/dsh";
 import styles from "../../../src/features/operator-shell/operator-shell.module.css";
 
 export default function Page() {
@@ -11,7 +12,7 @@ export default function Page() {
         <form action="/finance/merchant-store-commissions" method="get" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "end", marginBlock: "1rem" }}>
           <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
             معرّف المتجر
-            <input name="storeId" required maxLength={64} pattern="[a-z0-9\-]{1,64}" style={{ minHeight: 44, width: "100%" }} />
+            <input name="storeId" required maxLength={64} pattern={publicIdInputPattern} style={{ minHeight: 44, width: "100%" }} />
           </label>
           <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>مراجعة الاتفاقية</button>
         </form>

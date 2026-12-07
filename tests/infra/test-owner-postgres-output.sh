@@ -68,8 +68,9 @@ validate_compose_model() {
     (.services.identity |
       owner("identity";3302;"3211";["postgres"]) and trust("identity") and
       .environment.IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT == "bthwani-live" and
-      (.environment | exact_keys(["BTHWANI_ISOLATED_CONTAINER_MODE","BTHWANI_ISOLATED_TEST_MODE","IDENTITY_DB_SCHEMA","IDENTITY_DEV_LISTEN_ADDR","IDENTITY_DSH_CAPTAIN_STANDING_CA","IDENTITY_DSH_CAPTAIN_STANDING_URL","IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION","IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY","IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN","IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR","IDENTITY_ISOLATED_VERIFIER_TLS_CERT","IDENTITY_ISOLATED_VERIFIER_TLS_KEY","IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT","IDENTITY_OPERATOR_PASSKEY_ORIGINS","IDENTITY_OPERATOR_PASSKEY_RPID","IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS","IDENTITY_SYNTHETIC_PHONE_AUTH","IDENTITY_SYNTHETIC_PHONE_HMAC_KEY","IDENTITY_SYNTHETIC_PHONE_SMTP","IDENTITY_SYNTHETIC_PHONE_SMTP_CA","IDENTITY_SYNTHETIC_YEMEN_PHONES","IDENTITY_TEST_DATABASE_URL"])) and
+      (.environment | exact_keys(["BTHWANI_ISOLATED_CONTAINER_MODE","BTHWANI_ISOLATED_TEST_MODE","IDENTITY_BROWSER_SESSION_ORIGIN","IDENTITY_DB_SCHEMA","IDENTITY_DEV_LISTEN_ADDR","IDENTITY_DSH_CAPTAIN_STANDING_CA","IDENTITY_DSH_CAPTAIN_STANDING_URL","IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION","IDENTITY_ENABLE_ISOLATED_OPERATOR_BOOTSTRAP","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH","IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY","IDENTITY_ENABLE_ISOLATED_OPERATOR_PERMISSION_ADMIN","IDENTITY_ENABLE_LOCAL_DEV_FIRST_OPERATOR","IDENTITY_ISOLATED_VERIFIER_TLS_CERT","IDENTITY_ISOLATED_VERIFIER_TLS_KEY","IDENTITY_LOCAL_OPERATOR_BOOTSTRAP_PROJECT","IDENTITY_OPERATOR_PASSKEY_ORIGINS","IDENTITY_OPERATOR_PASSKEY_RPID","IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS","IDENTITY_SYNTHETIC_PHONE_AUTH","IDENTITY_SYNTHETIC_PHONE_HMAC_KEY","IDENTITY_SYNTHETIC_PHONE_SMTP","IDENTITY_SYNTHETIC_PHONE_SMTP_CA","IDENTITY_SYNTHETIC_YEMEN_PHONES","IDENTITY_TEST_DATABASE_URL"])) and
       .environment.IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS == "" and
+      .environment.IDENTITY_BROWSER_SESSION_ORIGIN == "" and
       .environment.IDENTITY_ISOLATED_VERIFIER_TLS_CERT == "/run/identity-trust/server.pem" and
       .environment.IDENTITY_ISOLATED_VERIFIER_TLS_KEY == "/run/identity-trust/server-key.pem") and
     (.services.dsh |
@@ -84,8 +85,10 @@ validate_compose_model() {
     (.services.wlt |
       owner("wlt";8080;"3213";["postgres","identity","dsh"]) and
       (.volumes // [] | length) == 0 and
-      (.environment | exact_keys(["BTHWANI_ISOLATED_TEST_MODE","BTHWANI_ISOLATED_CONTAINER_MODE","WLT_DEV_LISTEN_ADDR","WLT_DATABASE_URL","WLT_IDENTITY_ORIGIN","WLT_DSH_ORIGIN"])) and
+      (.environment | exact_keys(["BTHWANI_ISOLATED_TEST_MODE","BTHWANI_ISOLATED_CONTAINER_MODE","WLT_DEV_LISTEN_ADDR","WLT_DATABASE_URL","WLT_IDENTITY_ORIGIN","WLT_DSH_ORIGIN","WLT_BROWSER_ORIGINS","WLT_IDENTITY_GRANT_CA_PEM"])) and
       .environment.WLT_DATABASE_URL != null and
+      .environment.WLT_BROWSER_ORIGINS == "" and
+      .environment.WLT_IDENTITY_GRANT_CA_PEM == "" and
       .environment.WLT_IDENTITY_ORIGIN == "http://identity:3302" and
       .environment.WLT_DSH_ORIGIN == "http://dsh:8080") and
     (.services.mailpit |
@@ -328,6 +331,11 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     'del(.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT)'
     '.services.dsh.environment.DSH_LOCAL_DEVELOPMENT_PROJECT = "retained"'
     '.services.wlt.environment.UNEXPECTED = "enabled"'
+    'del(.services.wlt.environment.WLT_BROWSER_ORIGINS)'
+    'del(.services.wlt.environment.WLT_IDENTITY_GRANT_CA_PEM)'
+    '.services.wlt.environment.WLT_IDENTITY_GRANT_CA_PEM = "unexpected"'
+    '.services.wlt.environment.WLT_BROWSER_ORIGINS = "*"'
+    '.services.wlt.environment.WLT_BROWSER_ORIGINS = "http://localhost:8081"'
     '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
     '.services.wlt.develop.watch[0].ignore = ["backend/"]'
     '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'
@@ -533,6 +541,8 @@ echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=11'
 listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
 accept_owner_inventory "$discovery_expected" <<< "$listed"
 [[ "$discovery_pattern" == '^Test' ]]
+listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/ownerbootstrap -list '^Test')"
+accept_owner_inventory "$ownerbootstrap_expected" <<< "$listed"
 echo 'DISCOVERY_OWNER_TEST_INVENTORY_PASS'
 case_output unexpected_after_complete fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\n=== RUN   TestThird\n--- PASS: TestThird (0.01s)\nPASS'
 

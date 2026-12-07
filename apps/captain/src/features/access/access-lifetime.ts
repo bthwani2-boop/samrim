@@ -1,6 +1,9 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
+import { createIdentityExpiryClock } from "@bthwani/identity";
+
 type Visit = object;
 type Timer = ReturnType<typeof setTimeout>;
-type Request = { visit: Visit; controller: AbortController; deadline: number; timer: Timer };
+type Request = { visit: Visit; controller: AbortController; deadline: HttpDeadline; timer: Timer };
 type Operation<T> = {
   timeout: number;
   start: () => void;
@@ -10,10 +13,11 @@ type Operation<T> = {
   timeoutReached: () => void;
 };
 
-// One feature-local owner for the two Captain presentation lifetimes.
-// No credential, admission, logout or business authority belongs here.
-export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
-  activated: (visit: Visit) => void, poll: (visit: Visit) => void) {
+// One feature-local owner for Captain presentation lifetimes.
+// The platform foreground binder owns interaction admission; this owner never decides credentials or business authority.
+export function createCaptainAccessLifetime(reset: () => void,
+  activated: (visit: Visit) => void, poll: (visit: Visit) => void, now = createIdentityExpiryClock()) {
+  const isLive = (at: number) => Number.isFinite(at) && at > now();
   let binding: object | undefined;
   let visit: Visit | undefined;
   let current: Request | undefined;
@@ -30,14 +34,16 @@ export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
   function scheduleExpiry(expected: Visit, at: number, expired: () => void) {
     if (!owns(expected)) return;
     clearExpiry();
+    const instant = now();
+    const remaining = Number.isFinite(at) && Number.isFinite(instant) ? Math.max(0, at - instant) : 0;
     expiry = setTimeout(() => {
       if (!owns(expected)) return;
-      if (at > Date.now()) scheduleExpiry(expected, at, expired);
+      if (isLive(at)) scheduleExpiry(expected, at, expired);
       else {
         expiry = undefined;
         expired();
       }
-    }, Math.min(2_147_483_647, Math.max(0, at - Date.now())));
+    }, Math.min(2_147_483_647, Math.ceil(remaining)));
   }
   function retire(request: Request) {
     if (current !== request) return false;
@@ -61,7 +67,7 @@ export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
     finally { request?.controller.abort(); }
   }
   function activate(token: object) {
-    if (!enabled || binding !== token || visit) return;
+    if (binding !== token || visit) return;
     const next = {};
     visit = next;
     periodic = setInterval(() => { if (owns(next)) poll(next); }, 30_000);
@@ -76,13 +82,13 @@ export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
       finally { controller.abort(); }
     }
     const request: Request = {
-      visit: expected, controller, deadline: performance.now() + operation.timeout,
+      visit: expected, controller, deadline: createHttpDeadline(operation.timeout),
       timer: setTimeout(timedOut, operation.timeout),
     };
     current = request;
     function admit() {
       if (!owns(expected) || current !== request || controller.signal.aborted) return false;
-      if (performance.now() < request.deadline) return true;
+      if (Number.isFinite(now()) && request.deadline.remaining() > 0) return true;
       timedOut();
       return false;
     }
@@ -102,7 +108,7 @@ export function createCaptainAccessLifetime(enabled: boolean, reset: () => void,
   return {
     capture: () => visit,
     busy: () => current !== undefined,
-    clearExpiry, scheduleExpiry, cancel, run,
+    now, isLive, clearExpiry, scheduleExpiry, cancel, run,
     focus(interactive: boolean) {
       const token = {};
       binding = token;

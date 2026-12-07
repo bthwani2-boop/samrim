@@ -1,186 +1,52 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { IdentityClientError, normalizeYemeniMobile, type VerifiedIdentitySession } from "@bthwani/identity";
+import { isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { Link, useFocusEffect, useLocalSearchParams } from "expo-router";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
+import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";
+import type { BrowseParams } from "../stores/store-browse";
 import { customerAuthDestination } from "./auth-return-path";
-import {
-  readCustomerAdmission,
-  requestCustomerCode,
-  signOutCustomer,
-  verifyCustomerCode,
-} from "./customer-session-transport";
+import { readCustomerAdmission, requestCustomerCode, signOutCustomer, verifyCustomerCode } from "./customer-session-transport";
+import { createCustomerIdentityGate, emptyIdentityGate } from "./identity-gate-controller";
 
-function friendlyError(error: unknown): string {
-  if (error instanceof IdentityClientError) {
-    if (error.code === "PHONE_CHALLENGE_LIMIT") return error.retryAfterSeconds === undefined
-      ? "انتظر قليلًا قبل طلب رمز آخر."
-      : `يمكنك طلب رمز جديد بعد ${error.retryAfterSeconds} ثانية.`;
-    if (error.code === "UNAUTHORIZED") return "الرمز غير صالح أو انتهت صلاحية المحاولة.";
-    if (error.code === "SIGN_OUT_REQUIRED") return "سجّل الخروج قبل تبديل الحساب.";
-    if (error.code === "CUSTOMER_CONTEXT_CHANGED") return "تغيّر سياق الحساب؛ أعد التحقق قبل تسجيل الخروج.";
-    if (error.code === "INVALID_REQUEST") return "تحقّق من صيغة الرقم أو الرمز.";
-    if (error.code === "OPERATION_RESULT_UNKNOWN") return "تعذّر تأكيد النتيجة؛ أعد قراءة الجلسة قبل إعادة المحاولة.";
-  }
-  return "تعذّر تأكيد الهوية لدى الخدمة. حاول مجددًا.";
-}
+const transport = { read: readCustomerAdmission, request: requestCustomerCode, verify: verifyCustomerCode, leave: signOutCustomer };
 
 /** Customer's synthetic first-factor prerequisite, never a Merchant/Captain/Operator grant. */
-export default function CustomerIdentityGate() {
+export default function CustomerIdentityGate({ account = false, children }: { account?: boolean; children?: ReactNode } = {}) {
   const { theme } = useMobileAppearance();
-  const { returnTo, storeId, offer } = useLocalSearchParams<{ returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[] }>();
-  const destination = customerAuthDestination(returnTo, storeId, offer);
-  const [enabled, setEnabled] = useState<boolean | null>(null);
-  const [session, setSession] = useState<VerifiedIdentitySession | null>(null);
-  const [phone, setPhone] = useState("");
-  const phoneNumber = normalizeYemeniMobile(phone);
-  const [ticket, setTicket] = useState("");
-  const [code, setCode] = useState("");
-  const [busy, setBusy] = useState(false);
-  const [message, setMessage] = useState("");
-  const active = useRef<AbortController | null>(null);
-  const foreground = useRef<() => boolean>(() => false);
-
-  const conceal = useCallback(() => {
-    setSession(null);
-    // An unresolved owner decision is not evidence of a signed-out session.
-    setEnabled(null);
-  }, []);
-
-  const invalidate = useCallback(() => {
-    active.current?.abort();
-    active.current = null;
-    setBusy(false);
-    conceal();
-  }, [conceal]);
-
-  const run = useCallback(async (operation: (signal: AbortSignal) => Promise<void>, releaseReadOnTimeout = false) => {
-    if (!foreground.current() || active.current) return;
-    const controller = new AbortController();
-    active.current = controller;
-    setBusy(true);
-    setMessage("");
-    const timeout = setTimeout(() => {
-      controller.abort();
-      if (active.current === controller) {
-        conceal();
-        // A read may release its UI slot; dispatched credential operations
-        // remain serialized by the native or browser session transport.
-        if (releaseReadOnTimeout) {
-          active.current = null;
-          setBusy(false);
-        }
-      }
-    }, 20000);
-    try {
-      await operation(controller.signal);
-    } catch (error) {
-      if (active.current === controller && foreground.current()) {
-        if (controller.signal.aborted ||
-          (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN")) conceal();
-        setMessage(friendlyError(error));
-      }
-    } finally {
-      clearTimeout(timeout);
-      if (active.current === controller) {
-        active.current = null;
-        setBusy(false);
-      }
-    }
-  }, [conceal]);
-
-  const refresh = useCallback((silent = false) => {
-    void run(async signal => {
-      if (!silent) conceal();
-      try {
-        const state = await readCustomerAdmission(signal);
-        if (signal.aborted || !foreground.current()) return;
-        if (state.session && !(Date.parse(state.session.sessionExpiresAt) > Date.now())) {
-          conceal();
-          return;
-        }
-        setEnabled(state.enabled);
-        setSession(state.enabled ? state.session : null);
-        if (state.session) {
-          setTicket("");
-          setCode("");
-          setPhone("");
-        }
-      } catch (error) {
-        if (!signal.aborted) conceal();
-        throw error;
-      }
-    }, true);
-  }, [run, conceal]);
-
-  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, isActive => {
-    foreground.current = isActive;
-    return {
-      sync: () => refresh(),
-      hide: invalidate,
-      stop: () => {
-        invalidate();
-        setTicket("");
-        setCode("");
-        setPhone("");
-        setMessage("");
-      },
-    };
-  }), [refresh, invalidate]));
-
-  useEffect(() => {
-    if (!session && enabled !== null) return;
-    const expiry = session ? setTimeout(() => {
-      // A pending owner response must not extend an expired grant.
-      invalidate();
-      refresh();
-    }, Math.max(0, Date.parse(session.sessionExpiresAt) - Date.now())) : undefined;
-    const revalidate = setInterval(() => {
-      if (foreground.current()) refresh(true);
-    }, 30_000);
-    return () => {
-      clearTimeout(expiry);
-      clearInterval(revalidate);
-    };
-  }, [refresh, invalidate, session, enabled]);
-
-  const requestCode = () => void run(async signal => {
-    if (!phoneNumber) return;
-    const next = await requestCustomerCode(phoneNumber, signal);
-    if (!signal.aborted && foreground.current()) {
-      setTicket(next);
-      setCode("");
-    }
-  });
-  const verify = () => void run(async signal => {
-    const next = await verifyCustomerCode(ticket, code.trim(), signal);
-    if (signal.aborted || !foreground.current()) return;
-    if (next.role !== "customer" || !(Date.parse(next.sessionExpiresAt) > Date.now())) {
-      throw new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
-    }
-    setSession(next);
-    setTicket("");
-    setCode("");
-    setPhone("");
-  });
-  const signOut = () => {
-    if (!session) return;
-    const expectedActorId = session.actorId;
-    void run(async signal => {
-      conceal();
-      await signOutCustomer(signal, expectedActorId);
-      if (!signal.aborted && foreground.current()) {
-        setEnabled(true);
-        setTicket("");
-        setCode("");
-        setPhone("");
-      }
+  const router = useRouter();
+  const { returnTo, storeId, offer, ...browse } = useLocalSearchParams<BrowseParams & {
+    returnTo?: string | string[]; storeId?: string | string[]; offer?: string | string[];
+  }>();
+  const destination = customerAuthDestination(returnTo, storeId, offer, browse);
+  const [view, setView] = useState(emptyIdentityGate);
+  const lifecycle = useRef<ReturnType<typeof createCustomerIdentityGate> | null>(null);
+  useFocusEffect(useCallback(() => bindRouteForeground(Platform.OS, AppState, active => {
+    const owner = createCustomerIdentityGate(active, transport, next => {
+      if (lifecycle.current === owner) setView(next);
     });
-  };
+    lifecycle.current = owner;
+    return { sync: owner.sync, hide: owner.hide, stop() {
+      if (lifecycle.current === owner) {
+        lifecycle.current = null;
+        setView(emptyIdentityGate);
+      }
+      owner.stop();
+    } };
+  }), []));
+  const owner = lifecycle.current;
+  const displayed = owner?.visible(view) ?? emptyIdentityGate;
+  const { enabled, session, phone, ticket, code, busy, message } = displayed;
+  const phoneNumber = normalizeYemeniMobile(phone);
+  const waitingForIdentity = !session && (busy || (enabled === null && !message));
+  const identityConfirmed = owner?.confirmed(displayed) === true;
+  // Recheck the live foreground grant at the actual navigation boundary.
+  useEffect(() => {
+    if (!account && !busy && lifecycle.current === owner && owner?.confirmed(displayed)) {
+      router.replace(destination);
+    }
+  }, [account, busy, destination, displayed, owner, router]);
 
-  const waitingForIdentity = busy && !session;
-  const identityConfirmed = Boolean(enabled && session);
   const field = { color: theme.color, borderColor: theme.borderColor,
     borderWidth: 1, borderRadius: 10, padding: 12, minHeight: 48, fontSize: 17 } as const;
   const button = (title: string, onPress: () => void, disabled = busy) => (
@@ -190,6 +56,21 @@ export default function CustomerIdentityGate() {
       <Text style={{ color: theme.interactiveText, fontWeight: "700", textAlign: "center" }}>{title}</Text>
     </Pressable>
   );
+  if (account) {
+    return (
+      <View style={{ gap: 8 }}>
+        {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
+        {identityConfirmed ? button("تسجيل الخروج", () => owner?.signOut(displayed))
+          : waitingForIdentity ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
+          : enabled === true && !session ? button("تسجيل الدخول", () => router.push({ pathname: "/login", params: { returnTo: "/account" } }), false)
+          : enabled === null && message ? button("إعادة التحقق", () => owner?.refresh(displayed))
+          : enabled === false ? <Text style={{ color: theme.warningText }}>تسجيل الدخول غير متاح في هذه البيئة.</Text> : null}
+        {identityConfirmed && session ? <View key={JSON.stringify([session.actorId, session.familyId])}>{children}</View> : null}
+      </View>
+    );
+  }
+  if (identityConfirmed) return null;
+
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView keyboardShouldPersistTaps="handled" contentContainerStyle={{
@@ -203,48 +84,32 @@ export default function CustomerIdentityGate() {
             <Text accessibilityRole="header" style={{ fontSize: 23, fontWeight: "700", color: theme.color }}>
               التحقق من حساب العميل
             </Text>
-            <View accessibilityLiveRegion="polite" style={waitingForIdentity || identityConfirmed ? { marginTop: 14 } : undefined}>
-              {waitingForIdentity ? <Text style={{ color: theme.colorSecondary }}>جارٍ التحقق…</Text>
-                : identityConfirmed ? <Text testID="customer-identity-verified" style={{ color: theme.color }}>
-                  تم التحقق من جلسة العميل عبر Identity. لا تمنح هذه الجلسة صلاحيات تاجر أو كابتن أو مشغّل.
-                </Text> : null}
-            </View>
+            {waitingForIdentity ? <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary, marginTop: 14 }}>جارٍ التحقق…</Text> : null}
           </View>
           {message ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>{message}</Text> : null}
-          {enabled === null && !busy ? button("إعادة التحقق", () => refresh()) : null}
+          {enabled === null && !busy && message ? button("إعادة التحقق", () => owner?.refresh(displayed)) : null}
           {enabled === false ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول غير متاح في هذه البيئة.
           </Text> : null}
-          {identityConfirmed ? (
-            <>
-              {destination !== "/" ? (
-                <Link href={destination} replace style={{ color: theme.interactiveText, fontSize: 17,
-                  minHeight: 44, textAlign: "center", paddingVertical: 12 }}>
-                  {destination === "/wallet" ? "متابعة إلى المحفظة" : "متابعة إلى القسم المطلوب"}
-                </Link>
-              ) : null}
-              {button("تسجيل الخروج", signOut)}
-            </>
-          ) : null}
           {enabled && !session && !ticket ? (
             <>
               <Text style={{ color: theme.colorSecondary }}>
                 هذه تجربة معزولة؛ استخدم رقم الهاتف الاختباري المخصص فقط.
               </Text>
-              <TextInput accessibilityLabel="رقم هاتف الاختبار" value={phone} onChangeText={setPhone}
+              <TextInput accessibilityLabel="رقم هاتف الاختبار" value={phone} onChangeText={value => owner?.setPhone(value)}
                 keyboardType="phone-pad" autoComplete="tel" editable={!busy} maxLength={13} style={field} />
-              {button("إرسال رمز التحقق", requestCode, busy || !phoneNumber)}
+              {button("إرسال رمز التحقق", () => owner?.requestCode(displayed), busy || !phoneNumber)}
             </>
           ) : null}
           {enabled && !session && ticket ? (
             <>
               <Text style={{ color: theme.color }}>أدخل رمز التحقق المكوّن من ستة أرقام.</Text>
-              <TextInput accessibilityLabel="رمز التحقق" value={code} onChangeText={setCode}
+              <TextInput accessibilityLabel="رمز التحقق" value={code} onChangeText={value => owner?.setCode(value)}
                 keyboardType="number-pad" autoComplete="one-time-code" editable={!busy} maxLength={6}
                 style={field} />
-              {button("تأكيد الهوية", verify, busy || !/^\d{6}$/.test(code))}
-              {button("طلب رمز جديد", requestCode)}
-              {button("تغيير الرقم", () => { setTicket(""); setCode(""); setMessage(""); })}
+              {button("تأكيد الهوية", () => owner?.verify(displayed), busy || !isIdentityPhoneCode(code))}
+              {button("طلب رمز جديد", () => owner?.requestCode(displayed))}
+              {button("تغيير الرقم", () => owner?.changePhone(displayed))}
             </>
           ) : null}
         </View>

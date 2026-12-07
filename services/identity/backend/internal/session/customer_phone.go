@@ -106,34 +106,49 @@ func (r *PostgresReader) cancelUndeliveredPhoneChallenge(ctx context.Context, ti
 	return tx.Commit()
 }
 
-func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, ticket, code string) (MerchantAdmission, error) {
+func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, ticket, code string) (IssuedRoleSession, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	defer tx.Rollback()
+	actor, err := lockPhoneChallenge(ctx, tx, key, ticket, code)
+	if err != nil {
+		return IssuedRoleSession{}, err
+	}
+	return issueRoleSessionTx(ctx, tx, actor.id, "customer", actor.version, actor.customerRoleVersion)
+}
+
+type verifiedPhoneActor struct {
+	id                           string
+	version, customerRoleVersion int64
+}
+
+// A valid proof leaves the challenge and verified actor locked for issuance.
+// Denials that count against the challenge commit before returning.
+func lockPhoneChallenge(ctx context.Context, tx *sql.Tx, key []byte, ticket, code string) (verifiedPhoneActor, error) {
 	var phone string
 	var digest []byte
-	err = tx.QueryRowContext(ctx, `SELECT phone,code_digest FROM customer_phone_challenges
+	err := tx.QueryRowContext(ctx, `SELECT phone,code_digest FROM customer_phone_challenges
 		WHERE ticket=$1 FOR UPDATE`, ticket).Scan(&phone, &digest)
 	if errors.Is(err, sql.ErrNoRows) {
-		return MerchantAdmission{}, ErrUnauthorized
+		return verifiedPhoneActor{}, ErrUnauthorized
 	}
 	if err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	valid := hmac.Equal(digest, digestPhoneCode(key, ticket, code))
 	res, err := tx.ExecContext(ctx, `UPDATE customer_phone_challenges SET attempts=attempts+1,consumed=$2
 		WHERE ticket=$1 AND NOT consumed AND attempts<5 AND expires_at>clock_timestamp()`, ticket, valid)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	count, err := res.RowsAffected()
 	if err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	if count == 0 {
-		return MerchantAdmission{}, ErrUnauthorized
+		return verifiedPhoneActor{}, ErrUnauthorized
 	}
 	if !valid {
 		return commitPhoneDenial(tx)
@@ -149,7 +164,7 @@ func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, t
 		_, err = tx.ExecContext(ctx, `INSERT INTO actor_roles(actor_id,role,status) VALUES ($1,'customer','ACTIVE')`, actorID)
 	}
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	var actorVersion, roleVersion int64
 	err = tx.QueryRowContext(ctx, `SELECT a.id,a.auth_version,r.version FROM actors a
@@ -161,23 +176,23 @@ func (r *PostgresReader) verifyPhoneChallenge(ctx context.Context, key []byte, t
 		return commitPhoneDenial(tx)
 	}
 	if err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	var stillCurrent bool
 	err = tx.QueryRowContext(ctx, `SELECT expires_at>clock_timestamp()
 		FROM customer_phone_challenges WHERE ticket=$1`, ticket).Scan(&stillCurrent)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
 	if !stillCurrent {
-		return MerchantAdmission{}, ErrUnauthorized
+		return verifiedPhoneActor{}, ErrUnauthorized
 	}
-	return issueRoleSessionTx(ctx, tx, actorID, "customer", actorVersion, roleVersion)
+	return verifiedPhoneActor{actorID, actorVersion, roleVersion}, nil
 }
 
-func commitPhoneDenial(tx *sql.Tx) (MerchantAdmission, error) {
+func commitPhoneDenial(tx *sql.Tx) (verifiedPhoneActor, error) {
 	if err := tx.Commit(); err != nil {
-		return MerchantAdmission{}, err
+		return verifiedPhoneActor{}, err
 	}
-	return MerchantAdmission{}, ErrUnauthorized
+	return verifiedPhoneActor{}, ErrUnauthorized
 }

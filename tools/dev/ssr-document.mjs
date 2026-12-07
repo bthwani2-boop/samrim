@@ -44,12 +44,18 @@ function documentTextChildren(node) {
   return node.childNodes ?? [];
 }
 
+// Structural admission is shared by text and form-control evidence. This
+// intentionally excludes CSS layout, computed accessibility and hydration.
+export function isDocumentContent(node) {
+  for (let current = node; current.parentNode; current = current.parentNode) {
+    if (!documentTextChildren(current.parentNode).includes(current)) return false;
+  }
+  return true;
+}
+
 export function bodyText(node) {
   // A caller may select a nested element (for example a recovery link).
-  // Its entire ancestry must admit text, not just its local subtree.
-  for (let current = node; current.parentNode; current = current.parentNode) {
-    if (!documentTextChildren(current.parentNode).includes(current)) return "";
-  }
+  if (!isDocumentContent(node)) return "";
   function collect(current) {
     if (current.nodeName === "#text") return current.value;
     return documentTextChildren(current).map(collect).join(" ");
@@ -108,7 +114,7 @@ export function assertHtmlDocument(html, { body, title, route }) {
 
 // The HTTP/SSR contract admits actual classic/module entry points, not fetch
 // hints or inert data blocks. This is structural proof, not browser hydration.
-export const javascriptMimes = new Set([
+export const javascriptMimes = Object.freeze([
   "application/ecmascript", "application/javascript", "application/x-ecmascript", "application/x-javascript",
   "text/ecmascript", "text/javascript", "text/javascript1.0", "text/javascript1.1",
   "text/javascript1.2", "text/javascript1.3", "text/javascript1.4", "text/javascript1.5",
@@ -121,8 +127,8 @@ export function scriptKind(element) {
   const language = attr(element, "language");
   if (type === "" || (type === undefined && !language)) return "classic";
   const value = type ?? "text/" + language;
-  if (javascriptMimes.has(value.toLowerCase()) ||
-      (type !== undefined && javascriptMimes.has(asciiTrim(type).toLowerCase()))) return "classic";
+  if (javascriptMimes.includes(value.toLowerCase()) ||
+      (type !== undefined && javascriptMimes.includes(asciiTrim(type).toLowerCase()))) return "classic";
   return value.toLowerCase() === "module" ? "module" : null;
 }
 

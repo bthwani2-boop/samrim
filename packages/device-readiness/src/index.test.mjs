@@ -37,7 +37,7 @@ test("focus reads current device facts without prompting and snapshots remain st
   const unsubscribe = owner.subscribe(() => { notifications++; });
   const focus = owner.focus(true);
   await settle();
-  assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: false, canAskAgain: true, servicesEnabled: false });
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: false, servicesEnabled: false, action: "request-permission" });
   assert.deepEqual(calls, { permission: 1, services: 1, request: 0, settings: 0 });
   assert.ok(notifications > 0);
   const count = notifications;
@@ -77,7 +77,7 @@ test("foreground permission command is explicit single flight and re-reads autho
   dialog.resolve({ granted: false });
   await first;
   await settle();
-  assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: true, canAskAgain: true, servicesEnabled: true });
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: true, servicesEnabled: true, action: null });
   await owner.command(stale);
   await owner.command(owner.getSnapshot());
   assert.equal(calls.request, 1);
@@ -547,7 +547,8 @@ test("location readiness rejects malformed native facts and recovers only from v
         port.getPermission = async () => ({ granted, canAskAgain });
         port.getServices = async () => servicesEnabled;
         await owner.refresh(owner.getSnapshot());
-        assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted, canAskAgain, servicesEnabled });
+        assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted, servicesEnabled,
+          action: granted ? null : canAskAgain ? "request-permission" : "permission-settings" });
       }
     }
   }
@@ -567,5 +568,129 @@ test("notification readiness rejects malformed Android facts and missing iOS aut
     await owner.refresh(owner.getSnapshot());
     assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: "granted" });
     focus.dispose();
+  }
+});
+
+test("granted location with disabled services opens only the native service settings explicitly", async () => {
+  let enabled = false;
+  let opens = 0;
+  const owner = createDeviceLocationController({
+    getPermission: async () => ({ granted: true, canAskAgain: true }),
+    getServices: async () => enabled,
+    requestPermission: async () => assert.fail("permission already granted"),
+    openSettings: async () => assert.fail("app permission settings is not device location settings"),
+    openServicesSettings: async () => { opens++; },
+  });
+  const focus = owner.focus(true);
+  await settle();
+  assert.equal(opens, 0);
+  const old = owner.getSnapshot();
+  assert.equal(old.action, "service-settings");
+  await owner.command(old);
+  assert.equal(opens, 1);
+  assert.equal(owner.getSnapshot().servicesEnabled, false);
+  enabled = true;
+  await owner.refresh(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().action, null);
+  await owner.command(owner.getSnapshot());
+  assert.equal(opens, 1);
+  focus.dispose();
+});
+
+test("service settings share the current foreground command slot and cannot fabricate readiness", async () => {
+  const dialog = deferred();
+  let permission = { granted: false, canAskAgain: false };
+  let enabled = false;
+  let opens = 0;
+  let permissions = 0;
+  const owner = createDeviceLocationController({
+    getPermission: async () => permission,
+    getServices: async () => enabled,
+    requestPermission: async () => assert.fail("unexpected permission prompt"),
+    openSettings: async () => { permissions++; },
+    openServicesSettings: () => { opens++; return dialog.promise; },
+  });
+  const focus = owner.focus(true);
+  await settle();
+  assert.equal(owner.getSnapshot().action, "permission-settings");
+  await owner.command(owner.getSnapshot());
+  assert.equal(permissions, 1);
+  assert.equal(opens, 0);
+  permission = { granted: true, canAskAgain: true };
+  await owner.refresh(owner.getSnapshot());
+  const old = owner.getSnapshot();
+  const command = owner.command(old);
+  await owner.command(old);
+  focus.setActive(false);
+  focus.setActive(true);
+  await settle();
+  assert.equal(opens, 1);
+  assert.equal(owner.getSnapshot().kind, "checking");
+  enabled = true;
+  dialog.resolve();
+  await command;
+  assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: true, servicesEnabled: true, action: null });
+  await owner.command(old);
+  assert.equal(opens, 1);
+  focus.dispose();
+});
+
+test("service settings failure does not grant location or silently change system services", async () => {
+  const owner = createDeviceLocationController({
+    getPermission: async () => ({ granted: true, canAskAgain: true }),
+    getServices: async () => false,
+    requestPermission: async () => assert.fail("unexpected permission prompt"),
+    openSettings: async () => assert.fail("unexpected app settings"),
+    openServicesSettings: async () => { throw Error("native settings unavailable"); },
+  });
+  const focus = owner.focus(true);
+  await settle();
+  await owner.command(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  await owner.refresh(owner.getSnapshot());
+  assert.equal(owner.getSnapshot().servicesEnabled, false);
+  assert.equal(owner.getSnapshot().action, "service-settings");
+  focus.dispose();
+});
+
+test("both device permission readers reject a corrupt initial clock before native dispatch", async t => {
+  let now = NaN;
+  t.mock.method(performance, "now", () => now);
+  for (const make of [harness, notificationHarness]) {
+    for (const invalid of [NaN, Infinity, -Infinity, -1]) {
+      now = invalid;
+      const h = make();
+      const focus = h.owner.focus(true);
+      try {
+        await settle();
+        assert.equal(h.owner.getSnapshot().kind, "unavailable");
+        assert.equal(h.calls.permission ?? h.calls.reads, 0);
+        now = 100;
+        await h.owner.refresh(h.owner.getSnapshot());
+        assert.equal(h.owner.getSnapshot().kind, "ready");
+        assert.equal(h.calls.permission ?? h.calls.reads, 1);
+      } finally { focus.dispose(); }
+    }
+  }
+});
+
+test("both device permission readers reject clock regression at receipt settlement", async t => {
+  let now = 100;
+  t.mock.method(performance, "now", () => now);
+  for (const make of [harness, notificationHarness]) {
+    for (const invalid of [99, NaN, Infinity, -Infinity]) {
+      now = 100;
+      const h = make();
+      const pending = deferred();
+      if ("getPermission" in h.port) h.port.getPermission = () => pending.promise;
+      else h.port.read = () => pending.promise;
+      const focus = h.owner.focus(true);
+      try {
+        now = invalid;
+        pending.resolve({ granted: true, canAskAgain: true });
+        await settle();
+        assert.equal(h.owner.getSnapshot().kind, "unavailable");
+      } finally { focus.dispose(); }
+    }
   }
 });

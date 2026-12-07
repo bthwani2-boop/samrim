@@ -46,11 +46,12 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	}
 	executeFixture(t, ctx, db, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES('command-city',true,'Asia/Aden')")
 	executeFixture(t, ctx, db, "INSERT INTO "+schema+".verticals(id,active) VALUES('grocery',true) ON CONFLICT(id) DO NOTHING")
-	for _, store := range []string{"command-store", "command-rollback", "command-grant", "command-relation", "command-concurrent", "command-decline", "finance-approve", "finance-reject", "finance-pending", "finance-revoked", "finance-relation", "finance-transfer", "proposal-owner", "proposal-lock"} {
+	for _, store := range []string{"command-store", "command-rollback", "command-grant", "command-relation", "command-concurrent", "command-decline", "finance-approve", "finance-reject", "finance-pending", "finance-revoked", "finance-relation", "finance-transfer", "proposal-owner", "proposal-lock", "browser-finance"} {
 		executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES($1,'wallet-one','command-city','grocery','DIRECT','Synthetic',false)", store)
 	}
 	// WLT's existing readback fixtures must resolve actual DSH Store facts.
 	executeFixture(t, ctx, db, "INSERT INTO "+schema+".stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES ('store-a','wallet-one','command-city','grocery','MARKETPLACE','Synthetic',false),('store-b','wallet-one','command-city','grocery','DIRECT','Synthetic',false),('absent','wallet-one','command-city','grocery','DIRECT','Synthetic',false)")
+	executeFixture(t, ctx, db, "INSERT INTO "+schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ('wallet-two','APPROVED','fixture-reviewer','isolated fixture')")
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	if err != nil {
 		t.Fatal(err)
@@ -59,7 +60,7 @@ func startAgreementDSH(t *testing.T, ctx context.Context, root, identityOrigin, 
 	_ = listener.Close()
 	cmd := exec.CommandContext(ctx, binary)
 	cmd.Dir = dir
-	cmd.Env = append(env, "DSH_LISTEN_ADDR="+addr, "DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=true", "DSH_IDENTITY_VERIFIER_URL="+identityOrigin)
+	cmd.Env = append(env, "DSH_LISTEN_ADDR="+addr, "DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=true", "DSH_ENABLE_ISOLATED_CAPTAIN_STANDING=true", "DSH_IDENTITY_VERIFIER_URL="+identityOrigin)
 	if err = cmd.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -97,8 +98,24 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	decision := func(store string) wallet.AgreementDecision {
 		return wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: "proposal-" + store, OperationID: "decision-" + store, Decision: "ACCEPTED", Reason: "synthetic consent"}
 	}
+	commandHandler, err := wallet.NewHandler(executor, origin, dshOrigin, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commandServer := httptest.NewServer(commandHandler)
+	defer commandServer.Close()
+	deniedHandler, err := wallet.NewHandler(owner, origin, dshOrigin, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	deniedServer := httptest.NewServer(deniedHandler)
+	defer deniedServer.Close()
 	run := func(db *sql.DB, token string, d wallet.AgreementDecision) (string, error) {
-		return wallet.RecordMerchantAgreementDecision(ctx, db, origin, dshOrigin, token, d, false)
+		server := commandServer.URL
+		if db == owner {
+			server = deniedServer.URL
+		}
+		return decisionHTTP(ctx, server, "merchants", token, d)
 	}
 	assert := func(db *sql.DB, token string, d wallet.AgreementDecision, want string, wantErr error) {
 		t.Helper()
@@ -130,7 +147,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 		err   error
 	}
 	result := blockedWalletOperation(t, ctx, executor, lock, "pg_advisory_xact_lock", func(operationCtx context.Context) outcome {
-		state, err := wallet.RecordMerchantAgreementDecision(operationCtx, executor, origin, dshOrigin, merchant, decision("command-rollback"), false)
+		state, err := decisionHTTP(operationCtx, commandServer.URL, "merchants", merchant, decision("command-rollback"))
 		return outcome{state, err}
 	})
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.stores SET owner_actor_id='wallet-two' WHERE id='command-rollback'")
@@ -191,7 +208,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 	if err := owner.QueryRowContext(ctx, "SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id LIKE 'command-%'").Scan(&count); err != nil || count != 5 {
 		t.Fatalf("durable exact decision count %d %v", count, err)
 	}
-	t.Log("WLT_MERCHANT_COMMAND_AUTHORITY_PASS real_dsh=true current_identity=true ownership_recheck=true rollback=true replay=true acl_denial=true concurrent=true decline=true")
+	t.Log("WLT_MERCHANT_COMMAND_AUTHORITY_PASS real_http=true real_dsh=true current_identity=true ownership_recheck=true rollback=true replay=true acl_denial=true concurrent=true decline=true")
 	t.Run("Merchant agreement real owner read authority", func(t *testing.T) {
 		verifyMerchantAgreementReadAuthority(t, ctx, owner, reader, dsh, dshOrigin, origin, merchant, customer)
 	})
@@ -201,7 +218,7 @@ func verifyMerchantCommandAuthority(t *testing.T, ctx context.Context, owner, re
 // replacement Identity/DSH servers or second financial fixture are introduced.
 func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, owner, reader, dsh *sql.DB, dshOrigin, identityOrigin, merchant, customer string) {
 	t.Helper()
-	handler, err := (servingConfiguration{identityOrigin: identityOrigin, dshOrigin: dshOrigin}).handler(reader)
+	handler, err := wallet.NewHandler(reader, identityOrigin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}

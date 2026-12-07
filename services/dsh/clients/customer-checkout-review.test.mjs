@@ -1,5 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import YAML from "yaml";
 import { parseCustomerCheckoutReview, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 
 const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
@@ -181,4 +183,22 @@ test("checkout rejects oversized recipient text before scanning whitespace", () 
   assert.ok(performance.now()-started<1000,"recipient admission must be bounded before whitespace scanning");
   assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(100)}),true);
   assert.equal(validCustomerCheckoutReviewInput({...command,recipientName:"\u{1F600}".repeat(101)}),false);
+});
+
+test("current checkout pause evidence and its OpenAPI schema preserve only PostgreSQL microsecond precision", () => {
+  const schema = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const rule = new RegExp(schema.components.schemas.CustomerCheckoutReview.properties.storeSchedule.properties.pausedUntil.pattern, "u");
+  for (const [fraction, admitted] of [
+    ["", true], [".1", true], [".000001", true], [".123456", true],
+    [".123456000", true], [".000000000", true],
+    [".0000001", false], [".123456001", false], [".123456789", false],
+    [".1234560001", false], [".1234560000", false],
+  ]) {
+    const pausedUntil = "2026-11-27T20:00:00" + fraction + "Z";
+    const storeSchedule = { status: "PAUSED", version: 4, pausedUntil };
+    const candidate = { ...result, storeSchedule };
+    if (admitted) assert.deepEqual(parseCustomerCheckoutReview(candidate, "store-a", "customer-a", input).storeSchedule, storeSchedule);
+    else assert.throws(() => parseCustomerCheckoutReview(candidate, "store-a", "customer-a", input), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    assert.equal(rule.test(pausedUntil), admitted, pausedUntil);
+  }
 });

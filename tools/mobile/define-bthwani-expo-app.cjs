@@ -83,10 +83,10 @@ function readDesignSystemSurfaceColors() {
 
 const designSystemSurfaceColors = readDesignSystemSurfaceColors();
 
-function buildPlugins(appKey, { cameraMode, locationMode }) {
+function buildPlugins(appKey, { cameraMode, locationMode, web }) {
   const plugins = [
     // SDK 58 Web route splitting stays enabled in production; use synchronous routes in dev.
-    appKey === "customer" || appKey === "merchant"
+    web
       ? ["expo-router", {
           asyncRoutes: { web: "production" },
           ...(appKey === "merchant" ? {
@@ -278,7 +278,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     scheme: app.scheme,
     version: app.version,
     icon,
-    ...(options.web ? { web: { bundler: "metro", output: "server", favicon: icon } } : {}),
+    ...(options.web ? { web: { bundler: "metro", output: "single", favicon: icon } } : {}),
     runtimeVersion: { policy: "appVersion" },
     updates: {
       url: "https://u.expo.dev/" + app.projectId,
@@ -290,7 +290,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     android,
     ios: { bundleIdentifier: app.iosBundleIdentifier, supportsTablet: false },
     plugins: [
-      ...buildPlugins(appKey, { cameraMode, locationMode }),
+      ...buildPlugins(appKey, { cameraMode, locationMode, web: options.web }),
       ...(options.maps && (androidMapsApiKey || iosMapsApiKey) ? [["react-native-maps", {
         ...(androidMapsApiKey ? { androidGoogleMapsApiKey: androidMapsApiKey } : {}),
         ...(iosMapsApiKey ? { iosGoogleMapsApiKey: iosMapsApiKey } : {}),

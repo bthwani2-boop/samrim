@@ -1,60 +1,108 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { identityOperations } from "./generated/identity-operations.ts";
+import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
+import { IdentityClientError } from "./owner-response.ts";
 import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
-import {
-  exactKeys, IdentityClientError, isIdentityActorId, isIdentityCredential, issuedSessionFrom, ownerRequest, sessionExpiryMilliseconds, validSessionExpiry,
-} from "./transport.ts";
-import type {
-  IdentityRole, PersistedIdentityCredentials, PersistentIdentityGrant,
-  RotatedIdentitySession, VerifiedIdentitySession,
-} from "./types.ts";
+import { ownerRequest } from "./transport.ts";
+
+export type PersistentIdentityGrant = {
+  refreshToken: string;
+  refreshExpiresAt: string;
+};
+export type RotatedIdentitySession = IssuedRoleSession & PersistentIdentityGrant;
+export type PersistedIdentityCredentials = Readonly<{accessToken:string;refreshToken:string}>;
 
 type CredentialHandoff = (
   credentials: PersistedIdentityCredentials, previousBearer: string, rotated: boolean,
 ) => Promise<boolean>;
 type VerifiedRead = { session: VerifiedIdentitySession; bearer: string };
-type FamilyContext = Readonly<{ actorId: string; role: IdentityRole }>;
+type FamilyContext = Readonly<{ actorId: string; role: IdentityRole; familyId?: string }>;
 
 const unknownResult = () => new IdentityClientError(502, "OPERATION_RESULT_UNKNOWN");
 const staleView = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 
 function receipt(value: unknown, keys: readonly string[]): Record<string, unknown> {
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw unknownResult();
-  const result = value as Record<string, unknown>;
-  if (!exactKeys(result, keys)) throw unknownResult();
+  const result = captureJsonRecord(value, keys);
+  if (!result) throw unknownResult();
   return result;
 }
 
-function grantFrom(value: unknown): PersistentIdentityGrant {
+/** Preserve the original refresh grant observation until durable handoff.
+ * Local expiry is not evidence of owner-side revocation. */
+export function requireLivePersistentGrant(grant: PersistentIdentityGrant): void {
+  let expiry: PropertyDescriptor | undefined;
+  try { expiry = Object.getOwnPropertyDescriptor(grant, "refreshExpiresAt"); } catch { /* invalid evidence */ }
+  if (!expiry || !Object.hasOwn(expiry, "value") ||
+      !validSessionExpiry(expiry.value, identitySessionClock(grant)())) throw unknownResult();
+}
+
+function grantFrom(value: unknown, admittedNow: () => number): PersistentIdentityGrant {
   const grant = receipt(value, ["refreshToken", "refreshExpiresAt"]);
-  if (!isIdentityCredential(grant.refreshToken) ||
-      !validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
-  return { refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt };
+  if (!isIdentityCredential(grant.refreshToken) || typeof grant.refreshExpiresAt !== "string") throw unknownResult();
+  const admitted = Object.freeze({ refreshToken: grant.refreshToken, refreshExpiresAt: grant.refreshExpiresAt });
+  identitySessionClock(admitted, admittedNow);
+  requireLivePersistentGrant(admitted);
+  return admitted;
 }
 
 export async function establishPersistentIdentitySession(
   baseUrl: string, accessToken: string, signal?: AbortSignal,
 ): Promise<PersistentIdentityGrant> {
+  const now = createIdentityExpiryClock();
   return grantFrom(await ownerRequest(baseUrl, identityOperations.establishPersistentIdentitySession.path,
-    accessToken, "POST", 201, signal));
+    accessToken, "POST", 201, signal), now);
 }
 
-function encodeFamilyContext(expected?: FamilyContext): string | undefined {
-  if (expected === undefined) return undefined;
-  if (!expected || !isIdentityActorId(expected.actorId) || !["customer", "merchant", "captain", "operator"].includes(expected.role)) {
+export const isIdentityFamilyId = (value: unknown): value is string =>
+  typeof value === "string" && value.length === 36 && /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/.test(value);
+
+/** Capture one detached family constraint from own data fields. Browser
+ * callers supply their fixed role and must identify the exact family; native
+ * refresh callers may constrain just the actor and role. No accessor or
+ * inherited field can change the meaning between validation and encoding. */
+type BrowserFamilyContext = Readonly<{ actorId: string; role: IdentityRole; familyId: string }>;
+export function captureIdentityFamilyContext(expected: unknown, browserRole: IdentityRole): BrowserFamilyContext;
+export function captureIdentityFamilyContext(expected: unknown): FamilyContext;
+export function captureIdentityFamilyContext(expected: unknown, browserRole?: IdentityRole): FamilyContext {
+  try {
+    if (!expected || typeof expected !== "object" || Array.isArray(expected)) throw new Error();
+    const actor = Object.getOwnPropertyDescriptor(expected, "actorId");
+    const family = Object.getOwnPropertyDescriptor(expected, "familyId");
+    const nativeRole = browserRole === undefined ? Object.getOwnPropertyDescriptor(expected, "role") : undefined;
+    if (!actor || !Object.hasOwn(actor, "value") ||
+        (family ? !Object.hasOwn(family, "value") : "familyId" in expected) ||
+        (browserRole === undefined && (!nativeRole || !Object.hasOwn(nativeRole, "value")))) throw new Error();
+    const actorId: unknown = actor.value;
+    const familyId: unknown = family?.value;
+    const role: unknown = browserRole ?? nativeRole?.value;
+    if (!isIdentityActorId(actorId) ||
+        (role !== "customer" && role !== "merchant" && role !== "captain" && role !== "operator") ||
+        ((browserRole !== undefined || familyId !== undefined) && !isIdentityFamilyId(familyId))) throw new Error();
+    return Object.freeze({ actorId, role, ...(familyId === undefined ? {} : { familyId: familyId as string }) });
+  } catch {
     throw new IdentityClientError(400, "INVALID_REQUEST");
   }
-  return expected.role + ":" + encodeURIComponent(expected.actorId);
+}
+
+export function encodeFamilyContext(expected?: FamilyContext): string | undefined {
+  if (expected === undefined) return undefined;
+  const { actorId, role, familyId } = captureIdentityFamilyContext(expected);
+  return role + ":" + encodeURIComponent(actorId) + (familyId === undefined ? "" : ":" + familyId);
 }
 
 export async function rotatePersistentIdentitySession(
   baseUrl: string, refreshToken: string, signal?: AbortSignal, expected?: FamilyContext,
 ): Promise<RotatedIdentitySession> {
+  const now = createIdentityExpiryClock();
   const value = receipt(await ownerRequest(baseUrl, identityOperations.rotatePersistentIdentitySession.path,
     refreshToken, "POST", 200, signal, undefined, false, encodeFamilyContext(expected)), ["accessToken", "sessionExpiresAt", "refreshToken", "refreshExpiresAt"]);
-  return {
-    ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }),
-    ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }),
-  };
+  const admitted = Object.freeze({
+    ...issuedSessionFrom({ accessToken: value.accessToken, sessionExpiresAt: value.sessionExpiresAt }, now),
+    ...grantFrom({ refreshToken: value.refreshToken, refreshExpiresAt: value.refreshExpiresAt }, now),
+  });
+  identitySessionClock(admitted, now);
+  return admitted;
 }
 
 async function revokeFamily(
@@ -75,18 +123,11 @@ export async function revokePersistentIdentitySession(
 // Local time and cancellation can invalidate a view, never establish an
 // authoritative owner denial or revoke an acknowledged credential family.
 function publishRead(session: VerifiedIdentitySession, bearer: string, signal: AbortSignal): VerifiedRead {
-  if (signal.aborted || !validSessionExpiry(session.sessionExpiresAt)) throw staleView();
+  if (signal.aborted || !validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
   return { session, bearer };
 }
 
-function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string): VerifiedIdentitySession {
-  const verified = sessionExpiryMilliseconds(session.sessionExpiresAt);
-  if (verified === null || verified <= Date.now()) throw staleView();
-  if (issuedExpiry === undefined) return session;
-  const issued = sessionExpiryMilliseconds(issuedExpiry);
-  if (issued === null || issued <= Date.now()) throw unknownResult();
-  return issued < verified ? { ...session, sessionExpiresAt: issuedExpiry } : session;
-}
+
 
 // The owner receipt, verified principal and secure-storage acknowledgement
 // are separate boundaries. Only an unacknowledged handoff is eligible for
@@ -94,19 +135,23 @@ function handoffSession(session: VerifiedIdentitySession, issuedExpiry?: string)
 async function acknowledgeGrant(
   origin: string, received: PersistedIdentityCredentials, grant: PersistentIdentityGrant,
   previous: string, rotated: boolean, verify: () => Promise<VerifiedIdentitySession>,
-  commit: CredentialHandoff, issuedExpiry?: string, view?: AbortSignal,
+  commit: CredentialHandoff, issued?: IssuedRoleSession, view?: AbortSignal,
 ): Promise<VerifiedIdentitySession> {
+  let admitted: VerifiedIdentitySession;
   try {
     const session = await verify();
     if (view?.aborted) throw staleView();
-    if (!validSessionExpiry(grant.refreshExpiresAt)) throw unknownResult();
-    const admitted = handoffSession(session, issuedExpiry);
+    requireLivePersistentGrant(grant);
+    if (!validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
+    admitted = issued ? constrainIdentitySessionLifetime(session, issued, "OPERATION_RESULT_UNKNOWN") : session;
     if (!await commit(received, previous, rotated)) throw staleView();
-    return admitted;
   } catch (error) {
     await revokeFamily(origin, grant.refreshToken, undefined, true).catch(() => undefined);
     throw error;
   }
+  // An acknowledged generation stays installed even if local time elapsed.
+  try { requireLivePersistentGrant(grant); } catch { throw staleView(); }
+  return admitted;
 }
 
 async function enrollCurrent(
@@ -129,27 +174,26 @@ async function enrollCurrent(
 }
 
 async function rotateVerified(
-  origin: string, bearer: string, refreshToken: string, role: IdentityRole,
-  expectedActorId: string | undefined, signal: AbortSignal,
-  prepare: () => Promise<void>, commit: CredentialHandoff,
+  origin: string, bearer: string, refreshToken: string, context: FamilyContext,
+  signal: AbortSignal, prepare: () => Promise<void>, commit: CredentialHandoff,
 ): Promise<VerifiedRead> {
-  // Quarantine precedes dispatch. After preparation, reconcile the receipt
-  // independently of the view; a lost/unknown rotation is never replayed.
+  // A verified actor and role constrain the owner mutation itself, not only
+  // its receipt. Quarantine precedes dispatch; a lost rotation is not replayed.
   await prepare();
-  const received = await rotatePersistentIdentitySession(origin, refreshToken, undefined,
-    expectedActorId === undefined ? undefined : { actorId: expectedActorId, role });
+  const received = await rotatePersistentIdentitySession(origin, refreshToken, undefined, context);
   const session = await acknowledgeGrant(origin, received, received, bearer, true, async () => {
     const verified = await readVerifiedIdentitySession(origin, received.accessToken);
-    if (verified.role !== role || (expectedActorId !== undefined && verified.actorId !== expectedActorId)) {
+    if (verified.role !== context.role || verified.actorId !== context.actorId) {
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     return verified;
-  }, commit, received.sessionExpiresAt);
+  }, commit, received);
   return publishRead(session, received.accessToken, signal);
 }
 
-// Identity owns actor, role and family. The application owns serialized
-// secure storage, quarantine and account switching.
+// Identity owns actor, role and family. Installed-session renewal requires
+// either the current verified actor or an independently retained expectation.
+// Owner denial without that expectation authorizes no credential mutation.
 export async function readPersistentIdentityRole(
   origin: string, bearer: string, refreshToken: string | null, role: IdentityRole,
   signal: AbortSignal, prepareRotation: () => Promise<void>, commit: CredentialHandoff,
@@ -160,7 +204,7 @@ export async function readPersistentIdentityRole(
   try {
     current = await readVerifiedIdentitySession(origin, bearer, signal);
   } catch (error) {
-    if (!(refreshToken && isIdentitySessionDenied(error))) throw error;
+    if (!(refreshToken && expectedActorId !== undefined && isIdentitySessionDenied(error))) throw error;
     current = null;
   }
   if (signal.aborted) throw staleView();
@@ -169,9 +213,9 @@ export async function readPersistentIdentityRole(
     if (current.role !== role) throw new IdentityClientError(403, "FORBIDDEN");
     if (!refreshToken) return enrollCurrent(origin, current, bearer, signal, commit);
     const expiry = sessionExpiryMilliseconds(current.sessionExpiresAt);
-    if (expiry !== null && expiry - Date.now() > 120_000) return publishRead(current, bearer, signal);
+    if (expiry !== null && expiry - identitySessionClock(current)() > 120_000) return publishRead(current, bearer, signal);
   }
-  if (!refreshToken) throw staleView();
-  return rotateVerified(origin, bearer, refreshToken, role, expectedActorId ?? current?.actorId,
-    signal, prepareRotation, commit);
+  const actorId = expectedActorId ?? current?.actorId;
+  if (!refreshToken || actorId === undefined) throw staleView();
+  return rotateVerified(origin, bearer, refreshToken, { actorId, role }, signal, prepareRotation, commit);
 }

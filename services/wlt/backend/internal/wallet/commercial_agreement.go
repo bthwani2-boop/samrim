@@ -5,13 +5,10 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
-	"regexp"
 	"time"
 
 	"github.com/lib/pq"
 )
-
-var storeIDRule = regexp.MustCompile("^[a-z0-9-]{1,64}$")
 
 type agreementReader func(context.Context, string) (agreementResult, error)
 
@@ -65,7 +62,7 @@ func (r agreementResult) validFor(store string) bool {
 	if p == nil {
 		return true
 	}
-	if p.Version < 1 || p.Version > 9007199254740991 || !agreementOperationID.MatchString(p.OperationID) ||
+	if p.Version < 1 || p.Version > maxFinancialVersion || !financialIDPattern.MatchString(p.OperationID) ||
 		(p.Relation != "DIRECT" && p.Relation != "MARKETPLACE") || p.Currency != "YER" ||
 		p.ProposedEffectiveAt.Location() != time.UTC {
 		return false
@@ -162,16 +159,12 @@ func (a *agreementReadAuthority) read(ctx context.Context, reader agreementReade
 	return result, nil
 }
 
-func agreementReadHandler(peers agreementPeers, stage decisionStage, reader agreementReader) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
+func agreementReadHandler(peers ownerPeers, operation agreementOperation, reader agreementReader) walletOperationHandler {
+	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		store := r.PathValue("storeID")
-		if !storeIDRule.MatchString(store) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		authority := agreementReadAuthority{scope: agreementAuthority{agreementPeers: peers, stage: stage, store: store}}
+		authority := agreementReadAuthority{scope: agreementAuthority{ownerPeers: peers, store: store, operation: operation}}
 		serveAuthorizedRead(w, r, authority.verify, func(ctx context.Context, _ string) (any, error) {
 			return authority.read(ctx, reader)
-		}, false)
+		})
 	}
 }

@@ -1,17 +1,19 @@
 // WLT SDK: scoped financial reads and authenticated isolated agreement commands.
 // The owner alone selects and writes financial facts.
 
-export { isAgreementRecoveryFingerprint, resolveAgreementRecovery } from "./agreement-recovery.ts";
+export { type AgreementDecisionInput, type AgreementProposalInput, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft } from "./agreement-command-input.ts";
+export { claimAgreementRecovery, isAgreementRecoveryFingerprint } from "./agreement-recovery.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
-export { WltReadError } from "./errors.ts";
-export { mergeCustomerFundingHistory, parseCustomerFundingHistory, readCurrentCustomerWalletTransactions } from "./funding-history.ts";
+export { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
+export { decodeFundingHistoryCursor } from "./funding-cursor.ts";
+export { type FundingHistory, type FundingTransaction, mergeFundingHistory, parseFundingHistory, reconcileFundingHistory } from "./funding-history.ts";
 export {
-  type AgreementDecisionInput, type AgreementDecisionReceipt, type AgreementProposalInput, type AgreementProposalReceipt,
-  confirmMerchantAgreementDecision, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft,
+  type AgreementDecisionReceipt, type AgreementProposalReceipt,
+  createBrowserFinanceAgreement, createBrowserMerchantAgreement,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,
-  WltDecisionError, WltProposalError,
 } from "./isolated-agreement-command.ts";
-export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback, readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
-export type { CaptainPersonalFundingBalance, CustomerFundingHistory, CustomerFundingTransaction, CustomerWalletBalance } from "./types.ts";
-export { isolatedNativeWltOrigin } from "./validation.ts";
-export { parseCaptainPersonalFundingBalance, parseCustomerWalletBalance, readCurrentCaptainPersonalFunding, readCurrentCustomerWallet } from "./wallet-balance.ts";
+export { isolatedNativeWltOrigin, isolatedWltAddress } from "./native-connection.ts";
+export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
+export { resolveWltBrowserOrigin, wltDevelopmentBrowserOrigin } from "./request-admission.ts";
+export { type CaptainPersonalFundingBalance, type CustomerWalletBalance, parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
+export { createBrowserWallet, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";

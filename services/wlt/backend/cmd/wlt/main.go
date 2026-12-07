@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"fmt"
 	"log"
 	"net"
 	"net/http"
@@ -21,6 +22,7 @@ import (
 type servingConfiguration struct {
 	address, databaseURL, identityOrigin, dshOrigin string
 	containerMode                                   bool
+	browserOrigins, grantCA                         string
 }
 
 // Resolve one mode before accepting any database or peer configuration.
@@ -31,6 +33,8 @@ func admitServingConfiguration(getenv func(string) string) (servingConfiguration
 		databaseURL:    getenv("WLT_DATABASE_URL"),
 		identityOrigin: getenv("WLT_IDENTITY_ORIGIN"),
 		dshOrigin:      getenv("WLT_DSH_ORIGIN"),
+		browserOrigins: getenv("WLT_BROWSER_ORIGINS"),
+		grantCA:        getenv("WLT_IDENTITY_GRANT_CA_PEM"),
 	}
 	denied := errors.New("WLT requires an explicit isolated local or container configuration")
 	if getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
@@ -76,34 +80,6 @@ func validPort(port string) bool {
 	return err == nil && value > 0
 }
 
-// The canonical constructor validates peer origins without I/O.
-// Construct the handler before querying the database admission contract.
-func (c servingConfiguration) handler(db *sql.DB) (http.Handler, error) {
-	return wallet.NewHandler(db, c.identityOrigin, c.dshOrigin, c.containerMode, developmentHealth(db, c.identityOrigin, c.dshOrigin))
-}
-
-func checkDatabase(ctx context.Context, db *sql.DB) error {
-	if db == nil {
-		return errors.New("WLT database unavailable")
-	}
-	return wallet.VerifyRuntimeAdmission(ctx, db)
-}
-
-func developmentHealth(db *sql.DB, identityOrigin, dshOrigin string) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		// One shared deadline bounds database and peer observations.
-		ctx, cancel := context.WithTimeout(r.Context(), time.Second)
-		defer cancel()
-		if checkDatabase(ctx, db) != nil ||
-			wallet.CheckDevelopmentIdentityHealth(ctx, identityOrigin) != nil || wallet.CheckDevelopmentDSHHealth(ctx, dshOrigin) != nil || ctx.Err() != nil {
-			w.WriteHeader(http.StatusServiceUnavailable)
-			return
-		}
-		w.WriteHeader(http.StatusOK)
-	}
-}
-
 // The Compose default stop grace is ten seconds. Leave two seconds for
 // process cleanup after the bounded HTTP drain.
 const servingDrainTimeout = 8 * time.Second
@@ -144,7 +120,9 @@ func serveDevelopment(ctx context.Context, server *http.Server, listener net.Lis
 	return errors.Join(serveErr, drainErr)
 }
 
-func runDevelopment(ctx context.Context, getenv func(string) string) error {
+// Serving and standalone verification share the same configuration and database
+// admission. Verification never binds a listener or dispatches a financial command.
+func runDevelopment(ctx context.Context, getenv func(string) string, verifyOnly bool) error {
 	config, err := admitServingConfiguration(getenv)
 	if err != nil {
 		return err
@@ -155,17 +133,20 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 		return errors.New("WLT database connection rejected")
 	}
 	defer db.Close()
-	handler, err := config.handler(db)
+	handler, err := wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 	if err != nil {
 		return err
 	}
 	db.SetMaxOpenConns(6)
 	db.SetConnMaxLifetime(5 * time.Minute)
 	admission, cancel := context.WithTimeout(ctx, 4*time.Second)
-	err = checkDatabase(admission, db)
+	err = wallet.VerifyRuntimeAdmission(admission, db)
 	cancel()
 	if err != nil {
 		return err
+	}
+	if verifyOnly {
+		return ctx.Err()
 	}
 	if ctx.Err() != nil {
 		return nil
@@ -183,8 +164,9 @@ func runDevelopment(ctx context.Context, getenv func(string) string) error {
 }
 
 func main() {
+	verifyOnly := len(os.Args) == 2 && os.Args[1] == "verify-development-db"
 	// Sandbox commands keep their separately bounded, one-shot lifecycle.
-	if len(os.Args) > 1 {
+	if len(os.Args) > 1 && !verifyOnly {
 		ctx, cancel := context.WithTimeout(context.Background(), 8*time.Second)
 		err := runSandboxFunding(ctx, os.Args[1], os.Args[2:], os.Stdin, os.Stdout, os.Getenv)
 		cancel()
@@ -194,9 +176,12 @@ func main() {
 		return
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
-	err := runDevelopment(ctx, os.Getenv)
+	err := runDevelopment(ctx, os.Getenv, verifyOnly)
 	stop()
 	if err != nil {
 		log.Fatal(err)
+	}
+	if verifyOnly {
+		fmt.Println("WLT_DEVELOPMENT_DATABASE_PASS")
 	}
 }

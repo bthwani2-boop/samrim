@@ -1,77 +1,84 @@
 /** DSH SDK entrypoint: preserve the package's public exports and owner boundaries. */
 
 
+export { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
 export type { CaptainInterestInput, CaptainPhoneType, CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "./captain-interest.ts";
-export { captainInterestFilterQuery, captainPhoneTypes, captainVehicleTypes, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
+export { captainInterestFilterQuery, captainInterestRequiresPlate, captainPhoneTypes, captainVehicleTypes, createBrowserCaptainInterest, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
 export type { CaptainApplicationStatus, CaptainStanding } from "./captain-standing.ts";
 // DSH-owned Captain eligibility and application transport. No client-side role grant.
 export {
-  CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding,
+  CaptainStandingError, captainStandingFrom, readApprovedCaptainStanding, readBrowserCaptainStanding,
   readCaptainApplication, requestCaptainApplication,
 } from "./captain-standing.ts";
 export type { MerchantCatalogImportChange, MerchantCatalogImportOutcome, MerchantCatalogImportResult, MerchantCatalogImportRow } from "./catalog-import.ts";
-export { merchantCatalogImport, parseMerchantCatalogImportResult, prepareMerchantCatalogImport, validMerchantCatalogImportChange } from "./catalog-import.ts";
+export { createBrowserMerchantCatalogImport, merchantCatalogImport, parseMerchantCatalogImportResult, prepareMerchantCatalogImport, validMerchantCatalogImportChange } from "./catalog-import.ts";
 export type {
-  CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityFulfillmentRelation, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult
+  CityDeliveryDistanceBand, CityDeliveryPolicy, CityDeliveryPolicyChange, CityDeliveryPolicyPreview, CityDeliveryPolicyPreviewInput, CityDeliveryPolicyResult, CityDeliveryPolicyState, CityFulfillmentMode, CityFulfillmentPolicy, CityFulfillmentPolicyChange, CityFulfillmentPolicyResult, CityStoreOperationalPolicy, CityStoreOperationalPolicyChange, CityStoreOperationalPolicyHistoryPage, CityStoreOperationalPolicyResult, CityStoreOperationalPolicyState
 } from "./city-policies.ts";
-export { getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicyHistoryPage, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
-export { consumeOwnerResponse, DshPublicError, fetchOwnerHeaders, isDateTime, isIsolatedDshOrigin, isolatedNativeDshOrigin, isPublicId, readBoundedOwnerJSON } from "./client-core.ts";
+export { createBrowserOperatorPolicies, getCityDeliveryPolicy, getCityFulfillmentPolicy, getCityStoreOperationalPolicy, isCityDeliveryDistanceBands, isCityDeliveryPolicy, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreview, isCityDeliveryPolicyPreviewInput, isCityDeliveryPolicyResult, isCityDeliveryPolicyState, isCityFulfillmentPolicy, isCityFulfillmentPolicyChange, isCityStoreOperationalPolicy, isCityStoreOperationalPolicyHistoryPage, isCityStoreOperationalPolicyState, listCityStoreOperationalPolicyHistory, matchesCityDeliveryPolicy, matchesCityStoreOperationalPolicyChange, prepareCityDeliveryPolicyChange, prepareCityFulfillmentPolicyChange, prepareCityStoreOperationalPolicyChange, previewCityDeliveryPolicy, replaceCityDeliveryPolicy, replaceCityFulfillmentPolicy, replaceCityStoreOperationalPolicy } from "./city-policies.ts";
 export type { CustomerAddress, CustomerAddressChange, CustomerAddressPage, CustomerAddressRead, CustomerAddressResult, DeliveryServiceability } from "./customer-addresses.ts";
 export { customerAddressPageMaxBytes, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, listCustomerAddresses, matchesCustomerAddressChange, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress, validCustomerAddressChange } from "./customer-addresses.ts";
 export type { CustomerCart, CustomerCartChange, CustomerCartLine, CustomerCartMerchandiseEstimate, CustomerCartMerchandiseEstimateLine, CustomerCartResult } from "./customer-cart.ts";
-export { customerCartCommandMaxBytes, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "./customer-cart.ts";
+export { DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart, readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart } from "./customer-cart.ts";
 export type { CustomerCartDirectory, CustomerCartDirectoryEntry } from "./customer-cart-directory.ts";
 export { customerCartDirectoryMaxBytes, listCurrentCustomerCarts, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
 export type { CheckoutCompositionChild, CheckoutFulfillmentMode, CheckoutRecipientPurpose, CheckoutSalesChannel, CustomerCheckoutBlocker, CustomerCheckoutComposition, CustomerCheckoutIntentPage, CustomerCheckoutIntentReceipt, CustomerCheckoutReview, CustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
-export { captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, checkoutCompositionMaxChildren, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, listCurrentCustomerCheckoutIntents, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview, readCurrentCustomerCheckoutComposition, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutComposition, recordCurrentCustomerCheckoutIntent, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
+export { captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, checkoutCompositionMaxChildren, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, isCustomerCheckoutId, listCurrentCustomerCheckoutIntents, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview, readCurrentCustomerCheckoutComposition, readCurrentCustomerCheckoutIntent, recordCurrentCustomerCheckoutComposition, recordCurrentCustomerCheckoutIntent, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 export type { EmployeeRegistrationOutcome, EmployeeRegistrationRecovery, EmployeeRegistrationRecoveryPort } from "./employee-registration-recovery.ts";
 export { claimEmployeeRegistration, employeeRegistrationErrorOutcome, openEmployeeRegistrationRecovery, settleEmployeeRegistration } from "./employee-registration-recovery.ts";
-export type { CompanyEmployee, CompanyEmployeeRegistration, CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeProfileChange, EmployeeProfileEvent, EmployeeProfileFields, EmployeeProfileHistory, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";
-export { changeCompanyEmployeeProfile, changeMerchantEmployeeProfile, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges, listCompanyEmployees, listMerchantEmployeeProfileChanges, listMerchantEmployees, normalizeEmployeeProfileChange, normalizeEmployeeRegistrationDraft, parseEmployeeDetail, parseEmployeePage, parseEmployeeProfileChangeReceipt, parseEmployeeProfileEvent, parseEmployeeProfileHistory, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
+export type { CompanyEmployeeRegistrationAudit, EmployeeEndState, EmployeeProfileChange, EmployeeProfileEvent, EmployeeProfileFields, EmployeeProfileHistory, EmployeeRecord, EmployeeRegistration, EmployeeRegistrationDraft } from "./employees.ts";
+export { changeCompanyEmployeeProfile, changeMerchantEmployeeProfile, createBrowserEmployees, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, getMerchantEmployee, getMerchantEmployeeRegistrationAudit, isCompanyEmployeeId, listCompanyEmployeeProfileChanges, listCompanyEmployees, listMerchantEmployeeProfileChanges, listMerchantEmployees, normalizeEmployeeProfileChange, normalizeEmployeeRegistrationDraft, parseEmployeeDetail, parseEmployeePage, parseEmployeeProfileChangeReceipt, parseEmployeeProfileEvent, parseEmployeeProfileHistory, parseEmployeeRegistrationAudit, registerCompanyEmployee, registerMerchantEmployee, validEmployeeEndState, validEmployeeRegistration } from "./employees.ts";
 export type { FavoriteStorePage, FavoriteStoreState } from "./favorite-stores.ts";
 export { getCustomerFavoriteStore, listCustomerFavoriteStores, parseFavoriteStorePage, parseFavoriteStoreState, setCustomerFavoriteStore } from "./favorite-stores.ts";
 export { dshOperations } from "./generated/dsh-operations.ts";
 export type { MerchantCatalogDraftChange, MerchantCatalogDraftEditChange, MerchantCatalogDraftEditResult, MerchantCatalogDraftHistoryEntry, MerchantCatalogDraftHistoryPage, MerchantCatalogDraftResult, MerchantCatalogOffer, MerchantCatalogPage, MerchantCatalogStatus, MerchantInventorySummary, MerchantSharedCatalogPage, MerchantSharedCatalogVariant, MerchantSharedOfferChange } from "./merchant-catalog.ts";
-export { attachMerchantSharedVariant, createMerchantCatalogDraft, listMerchantCatalog, listMerchantSharedVariants, normalizeMerchantCatalogDraftName, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, parseMerchantSharedCatalogPage, parseMerchantSharedOfferResult, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit, prepareMerchantCatalogPage, prepareMerchantSharedCatalogPage, prepareMerchantSharedOffer, readMerchantCatalogDraftHistory, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit, validMerchantCatalogSearch, validMerchantCatalogStatus } from "./merchant-catalog.ts";
+export { attachMerchantSharedVariant, createBrowserMerchantCatalog, createMerchantCatalogDraft, listMerchantCatalog, listMerchantSharedVariants, normalizeMerchantCatalogDraftName, parseMerchantCatalogDraftEditResult, parseMerchantCatalogDraftHistory, parseMerchantCatalogDraftResult, parseMerchantCatalogPage, parseMerchantInventorySummary, parseMerchantSharedCatalogPage, parseMerchantSharedOfferResult, prepareMerchantCatalogDraft, prepareMerchantCatalogDraftEdit, prepareMerchantCatalogPage, prepareMerchantSharedCatalogPage, prepareMerchantSharedOffer, readMerchantCatalogDraftHistory, readMerchantInventorySummary, updateMerchantCatalogDraft, validMerchantCatalogDraft, validMerchantCatalogDraftEdit, validMerchantCatalogSearch, validMerchantCatalogStatus } from "./merchant-catalog.ts";
 export type { MerchantStoreProfile, MerchantStoreProfileChange, MerchantStoreProfileResult } from "./merchant-profile.ts";
-export { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, getMerchantStoreProfile, parseMerchantStoreProfile, prepareMerchantStoreProfileChange, validMerchantStoreProfileChange } from "./merchant-profile.ts";
+export { changeMerchantStoreProfile, confirmMerchantStoreProfileResult, createBrowserMerchantStoreProfile, getMerchantStoreProfile, parseMerchantStoreProfile, prepareMerchantStoreProfileChange, validMerchantStoreProfileChange } from "./merchant-profile.ts";
 export type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantRegistrationReceipt, MerchantRegistrationResult, MerchantStoreRegistration } from "./merchant-registration.ts";
-export { confirmMerchantRegistrationResult, isMerchantRegistrationRejection, merchantRegistrationOptionsByteLimit, parseMerchantRegistrationOptions, parseMerchantRegistrationReceipt, parseMerchantRegistrationResult, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantRegistrationOperationID, validMerchantStoreRegistration } from "./merchant-registration.ts";
+export { createBrowserMerchantRegistration, isMerchantRegistrationRejection, merchantRegistrationOptionsByteLimit, parseMerchantRegistrationOptions, parseMerchantRegistrationReceipt, parseMerchantRegistrationResult, prepareMerchantStoreRegistration, readMerchantRegistrationOptions, readMerchantRegistrationReceipt, registerMerchantStore, validMerchantStoreRegistration } from "./merchant-registration.ts";
 // DSH-owned Merchant standing contract and transport.
 export type { MerchantDSHStanding, MerchantOwnedStore } from "./merchant-standing.ts";
-export { MerchantStandingError, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
+export { MerchantStandingError, readBrowserMerchantDSHStanding, readMerchantDSHStanding, standingFrom } from "./merchant-standing.ts";
 export type { NotificationItem, NotificationKind, NotificationPage, NotificationReadReceipt } from "./notifications.ts";
-export { isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
+export { createBrowserActorNotifications, isNotificationId, listActorNotifications, markActorNotificationRead, parseNotificationPage, parseNotificationReadReceipt } from "./notifications.ts";
+export type { OperationAttempt, PendingOperationAttempt } from "./operation-attempt.ts";
+export { captureOperationAttempt, parseOperationAttempt, sameOperationGeneration } from "./operation-attempt.ts";
 export type {
   CaptainStandingStatus, OperatorCaptainStanding, OperatorCaptainStandingChange,
   OperatorCaptainStandingPage,
 } from "./operator-captains.ts";
 export {
-  captainStandingChangeVersionValid, captainStandingStatuses, changeOperatorCaptainStanding, getOperatorCaptainStanding,
+  captainStandingChangeVersionValid, captainStandingStatuses, changeOperatorCaptainStanding, createBrowserCaptainReview, getOperatorCaptainStanding,
   isCaptainStandingActorId, isOperatorCaptainCursor,
   listOperatorCaptainStandings, operatorCaptainStandingChangeFrom, operatorCaptainStandingFrom, operatorCaptainStandingPageFrom,
 } from "./operator-captains.ts";
+export { createBrowserOperatorCatalog } from "./operator-catalog-browser.ts";
 export type { CatalogCategory, CatalogCategoryChange, CatalogCategoryPage, CatalogCategoryReceipt } from "./operator-catalog-categories.ts";
 export { changeOperatorCatalogCategory, listOperatorCatalogCategories, parseCatalogCategoryPage, parseCatalogCategoryReceipt, prepareCatalogCategoryChange } from "./operator-catalog-categories.ts";
 export type { CatalogVertical, CatalogVerticalChange, CatalogVerticalPage, CatalogVerticalReceipt } from "./operator-catalog-verticals.ts";
 export { changeOperatorCatalogVertical, listOperatorCatalogVerticals, parseCatalogVerticalPage, parseCatalogVerticalReceipt, prepareCatalogVerticalChange } from "./operator-catalog-verticals.ts";
-export { type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
+export { type OperatorStoreFinancialStanding, readBrowserOperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "./operator-financial-standing.ts";
 export type { PublicationReviewItem, PublicationReviewPage } from "./operator-publication-review.ts";
-export { isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
+export { createBrowserOperatorPublicationReview, isPublicationReviewPage, listOperatorStorePublicationReview, publicationReviewCursorStoreId } from "./operator-publication-review.ts";
 export { createOperatorSharedCatalogDraft, listOperatorSharedCatalogProducts, type SharedCatalogDraftChange, type SharedCatalogDraftReceipt, type SharedCatalogProductPage } from "./operator-shared-catalog.ts";
-export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult, StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+export type { OperatorStoreRegistrationChange, OperatorStoreRegistrationPolicy, OperatorStoreRegistrationResult } from "./operator-store-registration-policy.ts";
 export { changeOperatorStoreRegistrationPolicy, getOperatorStoreRegistrationPolicy, isOperatorStoreRegistrationPolicy, matchesOperatorStoreRegistrationChange, prepareOperatorStoreRegistrationChange, validOperatorStoreRegistrationChange } from "./operator-store-registration-policy.ts";
 export type { OperatorStoreRegistrationPolicyHistoryEntry, OperatorStoreRegistrationPolicyHistoryPage } from "./operator-store-registration-policy-history.ts";
 export { isStoreRegistrationPolicyHistoryPage, listOperatorStoreRegistrationPolicyHistory } from "./operator-store-registration-policy-history.ts";
-export { type CustomerOrderDirectory, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes, readOrderPreparation } from "./order-preparation.ts";
+export { type CustomerOrderDirectory, createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, isOrderId, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes, readOrderPreparation } from "./order-preparation.ts";
+export { isDateTime } from "./owner-datetime.ts";
+export { browserDshOriginAdmitted, dshDevelopmentBrowserOrigin, isIsolatedDshOrigin, isolatedNativeDshOrigin, resolveDshBrowserOrigin } from "./owner-endpoint.ts";
+export { DshPublicError } from "./owner-error.ts";
+export { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 export type { MarketplaceOffer, PublicOffer, PublicOfferEstimate, PublicPage, PublicStore, PublicStoreDetail, PublicVertical } from "./public-discovery.ts";
 export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
-  isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
+  isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, mergePublicPage, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
-export type { PendingRegistration, RegistrationAttempt } from "./registration-attempt.ts";
-export { parseRegistrationAttempt, sameRegistrationGeneration } from "./registration-attempt.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";
-export { confirmStoreOperationalResult, getStoreOperationalAvailability, parseStoreOperationalAvailability, prepareStoreOperationalChange, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export { confirmStoreOperationalResult, createBrowserStoreAvailability, deriveStorePauseChange, formatStoreScheduleMinute, getStoreOperationalAvailability, parseStoreOperationalAvailability, parseStoreScheduleMinute, prepareStoreOperationalChange, storePauseActive, updateStoreOperationalAvailability, validStoreOperationalChange } from "./store-availability.ts";
+export { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+export { isDshInt64VersionCursor, isDshOpaqueCursor, isDshOperationId, isDshSafeVersionCursor, isPublicId, publicIdInputPattern } from "./wire-values.ts";

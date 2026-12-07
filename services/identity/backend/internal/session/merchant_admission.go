@@ -2,10 +2,7 @@ package session
 
 import (
 	"context"
-	"crypto/rand"
-	"crypto/sha256"
 	"database/sql"
-	"encoding/base64"
 	"errors"
 	"time"
 )
@@ -15,53 +12,46 @@ var (
 	ErrVerificationRequired       = errors.New("current customer has no verified Identity proof")
 )
 
-// MerchantAdmission is returned once by the canonical Identity owner. The
-// bearer is never stored raw, never logged, and never put in a URL or cookie.
-type MerchantAdmission struct {
-	AccessToken      string    `json:"accessToken"`
-	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
-}
-
 // MerchantAdmitter is implemented only by the Identity owner. The source
 // session digest is not a user ID: the owner resolves and locks that actor.
 type MerchantAdmitter interface {
-	AdmitMerchant(context.Context, [32]byte) (MerchantAdmission, error)
+	AdmitMerchant(context.Context, [32]byte) (IssuedRoleSession, error)
 }
 
 // MerchantSessionResumer lets an already verified Customer obtain a fresh
 // Merchant credential only when the same actor already has ACTIVE standing.
 type MerchantSessionResumer interface {
-	ResumeMerchant(context.Context, [32]byte) (MerchantAdmission, error)
+	ResumeMerchant(context.Context, [32]byte) (IssuedRoleSession, error)
 }
 
 var ErrMerchantNotActive = errors.New("active merchant role unavailable")
 
-func (v *Verifier) ResumeMerchant(ctx context.Context, authorization string) (MerchantAdmission, error) {
+func (v *Verifier) ResumeMerchant(ctx context.Context, authorization string) (IssuedRoleSession, error) {
 	digest, err := bearerDigest(authorization)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	if v == nil || v.reader == nil {
-		return MerchantAdmission{}, errors.New("identity merchant session owner unavailable")
+		return IssuedRoleSession{}, errors.New("identity merchant session owner unavailable")
 	}
 	owner, ok := v.reader.(MerchantSessionResumer)
 	if !ok {
-		return MerchantAdmission{}, errors.New("identity merchant session writer unavailable")
+		return IssuedRoleSession{}, errors.New("identity merchant session writer unavailable")
 	}
 	return owner.ResumeMerchant(ctx, digest)
 }
 
-func (v *Verifier) AdmitMerchant(ctx context.Context, authorization string) (MerchantAdmission, error) {
+func (v *Verifier) AdmitMerchant(ctx context.Context, authorization string) (IssuedRoleSession, error) {
 	digest, err := bearerDigest(authorization)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	if v == nil || v.reader == nil {
-		return MerchantAdmission{}, errors.New("identity admission owner unavailable")
+		return IssuedRoleSession{}, errors.New("identity admission owner unavailable")
 	}
 	owner, ok := v.reader.(MerchantAdmitter)
 	if !ok {
-		return MerchantAdmission{}, errors.New("identity merchant admission owner unavailable")
+		return IssuedRoleSession{}, errors.New("identity merchant admission owner unavailable")
 	}
 	return owner.AdmitMerchant(ctx, digest)
 }
@@ -70,58 +60,65 @@ func (v *Verifier) AdmitMerchant(ctx context.Context, authorization string) (Mer
 // registration. A current, verified Customer bearer is mandatory. Locking
 // the actor and source session plus a unique role key permits one admission
 // under contention and prevents disabled roles from self-reactivating.
-func (r *PostgresReader) AdmitMerchant(ctx context.Context, sourceDigest [32]byte) (MerchantAdmission, error) {
+func (r *PostgresReader) AdmitMerchant(ctx context.Context, sourceDigest [32]byte) (IssuedRoleSession, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	defer tx.Rollback()
 
 	actorID, actorVersion, err := lockVerifiedCustomer(ctx, tx, sourceDigest)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
-	var merchantRoleVersion int64
-	err = tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
+	merchantRoleVersion, err := provisionMerchantRoleTx(ctx, tx, actorID)
+	if err != nil {
+		return IssuedRoleSession{}, err
+	}
+	return issueRoleSessionTx(ctx, tx, actorID, "merchant", actorVersion, merchantRoleVersion)
+}
+
+func provisionMerchantRoleTx(ctx context.Context, tx *sql.Tx, actorID string) (int64, error) {
+	var version int64
+	err := tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
         VALUES ($1,'merchant','ACTIVE')
         ON CONFLICT (actor_id,role) DO NOTHING
-        RETURNING version`, actorID).Scan(&merchantRoleVersion)
+        RETURNING version`, actorID).Scan(&version)
 	if errors.Is(err, sql.ErrNoRows) {
-		// Existing ACTIVE, SUSPENDED or DISABLED roles all require managed
-		// recovery. Ordinary registration may never silently reactivate one.
-		return MerchantAdmission{}, ErrMerchantAlreadyProvisioned
+		return 0, ErrMerchantAlreadyProvisioned
 	}
-	if err != nil {
-		return MerchantAdmission{}, err
-	}
-
-	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
+	return version, err
 }
 
 // ResumeMerchant revalidates the verified Customer and their active Merchant
 // role before issuing an independent Merchant session. Lock both owner records
 // so session issuance is serialized with actor and role changes.
-func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]byte) (MerchantAdmission, error) {
+func (r *PostgresReader) ResumeMerchant(ctx context.Context, sourceDigest [32]byte) (IssuedRoleSession, error) {
 	tx, err := r.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
 	defer tx.Rollback()
 	actorID, actorVersion, err := lockVerifiedCustomer(ctx, tx, sourceDigest)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
-	var merchantRoleVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
-        WHERE actor_id=$1 AND role='merchant' AND status='ACTIVE'
-        FOR NO KEY UPDATE`, actorID).Scan(&merchantRoleVersion)
-	if errors.Is(err, sql.ErrNoRows) {
-		return MerchantAdmission{}, ErrMerchantNotActive
-	}
+	merchantRoleVersion, err := lockActiveMerchantRole(ctx, tx, actorID)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return IssuedRoleSession{}, err
 	}
-	return issueMerchantSessionTx(ctx, tx, actorID, actorVersion, merchantRoleVersion)
+	return issueRoleSessionTx(ctx, tx, actorID, "merchant", actorVersion, merchantRoleVersion)
+}
+
+func lockActiveMerchantRole(ctx context.Context, tx *sql.Tx, actorID string) (int64, error) {
+	var version int64
+	err := tx.QueryRowContext(ctx, `SELECT version FROM actor_roles
+        WHERE actor_id=$1 AND role='merchant' AND status='ACTIVE'
+        FOR NO KEY UPDATE`, actorID).Scan(&version)
+	if errors.Is(err, sql.ErrNoRows) {
+		return 0, ErrMerchantNotActive
+	}
+	return version, err
 }
 
 // lockVerifiedCustomer validates the source credential after the database
@@ -172,35 +169,4 @@ func validateVerifiedCustomerAt(verification sql.NullTime, issuedAt, expiresAt, 
 		return ErrVerificationRequired
 	}
 	return nil
-}
-
-// One writer shared by initial direct admission and existing role re-entry.
-// The caller owns the transaction and actor/role locks. This routine commits
-// only after the digest is persisted, and returns raw credentials only once.
-func issueMerchantSessionTx(ctx context.Context, tx *sql.Tx, actorID string, actorVersion, merchantRoleVersion int64) (MerchantAdmission, error) {
-	return issueRoleSessionTx(ctx, tx, actorID, "merchant", actorVersion, merchantRoleVersion)
-}
-
-func issueRoleSessionTx(ctx context.Context, tx *sql.Tx, actorID, role string, actorVersion, roleVersion int64) (MerchantAdmission, error) {
-	var secret [32]byte
-	if _, err := rand.Read(secret[:]); err != nil {
-		return MerchantAdmission{}, err
-	}
-	digest := sha256.Sum256(secret[:])
-	var expiry time.Time
-	err := tx.QueryRowContext(ctx, `INSERT INTO auth_sessions
-        (token_digest,actor_id,role,actor_version,role_version,issued_at,expires_at)
-        VALUES ($1,$2,$3,$4,$5,clock_timestamp(),clock_timestamp()+interval '30 minutes')
-        RETURNING expires_at`, digest[:], actorID, role, actorVersion, roleVersion).
-		Scan(&expiry)
-	if err != nil {
-		return MerchantAdmission{}, err
-	}
-	if err = tx.Commit(); err != nil {
-		return MerchantAdmission{}, err
-	}
-	return MerchantAdmission{
-		AccessToken:      base64.RawURLEncoding.EncodeToString(secret[:]),
-		SessionExpiresAt: expiry,
-	}, nil
 }

@@ -1,13 +1,15 @@
-import {
+"use client";
+import { dshDevelopmentBrowserOrigin,
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
+import { publicSearchInputTitle } from "../../../../../src/features/navigation/public-search-query";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
-import { parsePublicStoreDetail, publicSearchInputTitle, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
-import { currentOperatorAccess } from "../../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../../src/server/operator-passkey-config";
+import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
+import { parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref } from "../../../../../src/features/stores/public-store-query";
 
-export const dynamic = "force-dynamic";
 
 const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPEN_FOR_ORDERS: "مفتوح تشغيليًا",
@@ -16,20 +18,20 @@ const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
   OPERATIONALLY_UNAVAILABLE: "غير متاح تشغيليًا",
 };
 
-export default async function PublicStoreOffers({
+async function load({
   params, searchParams,
 }: Readonly<{
   params: Promise<{ storeId: string }>;
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const access = await currentOperatorAccess();
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
-    return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
   const { storeId } = await params;
   const scope = parsePublicStoreDetail(storeId, await searchParams);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = dshDevelopmentBrowserOrigin;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
   let error = "";
@@ -40,7 +42,7 @@ export default async function PublicStoreOffers({
     error = "اتصال DSH المعزول غير مُهيأ. لا يمكن تأكيد بيانات المتجر.";
   } else {
     try {
-      const verified = await getPublicStore(owner, scope.storeId, AbortSignal.timeout(5000));
+      const verified = await getPublicStore(owner, scope.storeId, AbortSignal.any([signal, AbortSignal.timeout(5000)]));
       if (verified.cityId !== scope.city || (scope.vertical && verified.verticalId !== scope.vertical)) {
         error = "المتجر لا ينتمي إلى المدينة أو نوع النشاط المحدد. أعد البحث من الدليل.";
       } else {
@@ -55,7 +57,7 @@ export default async function PublicStoreOffers({
           ...(scope.offerQuery ? { query: scope.offerQuery } : {}),
           ...(scope.cursor ? { cursor: scope.cursor } : {}),
           limit: 20,
-          signal: AbortSignal.timeout(5000),
+          signal: AbortSignal.any([signal, AbortSignal.timeout(5000)]),
         });
       } catch {
         offersError = "تعذّر قراءة العروض الحالية أو انتهت صلاحية الصفحة؛ أعد العرض من البداية.";
@@ -69,9 +71,9 @@ export default async function PublicStoreOffers({
     <main className={styles.workspace} aria-labelledby="public-offers-heading">
       <h1 id="public-offers-heading">تفاصيل المتجر وعروضه العامة</h1>
       <p>بيانات منشورة مصدرها DSH مباشرة، للقراءة فقط؛ لا تمثل صلاحية إدارة المتجر أو تأكيد إنشاء طلب.</p>
-      <a href={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
+      <Link prefetch={false} href={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
         العودة إلى دليل المتاجر
-      </a>
+      </Link>
       {error ? <p role="alert">{error}</p> : null}
       {store && scope && directory ? (
         <section aria-labelledby="store-overview-title">
@@ -91,10 +93,10 @@ export default async function PublicStoreOffers({
                 style={{ minHeight: 44 }} />
             </label>
             <button type="submit" style={{ minHeight: 44, paddingInline: "1rem" }}>البحث في عروض المتجر</button>
-            {scope.offerQuery ? <a href={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</a> : null}
+            {scope.offerQuery ? <Link prefetch={false} href={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</Link> : null}
           </form>
           {offersError ? (
-            <p role="alert">{offersError} <a href={firstPage}>إعادة تحميل أول صفحة</a></p>
+            <p role="alert">{offersError} <Link prefetch={false} href={firstPage}>إعادة تحميل أول صفحة</Link></p>
           ) : null}
           {offers && (
             <>
@@ -113,10 +115,10 @@ export default async function PublicStoreOffers({
               <nav aria-label="صفحات عروض المتجر" style={{
                 display: "flex", gap: "1rem", marginBlock: "1rem",
               }}>
-                {scope.cursor ? <a href={firstPage}>أول صفحة عروض</a> : null}
-                {offers.nextCursor ? <a href={publicStoreDetailHref(scope.storeId, {
+                {scope.cursor ? <Link prefetch={false} href={firstPage}>أول صفحة عروض</Link> : null}
+                {offers.nextCursor ? <Link prefetch={false} href={publicStoreDetailHref(scope.storeId, {
                   ...directory, offerQuery: scope.offerQuery, cursor: offers.nextCursor,
-                })}>عرض المزيد من العروض</a> : null}
+                })}>عرض المزيد من العروض</Link> : null}
               </nav>
             </>
           )}
@@ -125,3 +127,5 @@ export default async function PublicStoreOffers({
     </main>
   );
 }
+
+export default function PublicStoreOffers(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

@@ -11,6 +11,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
 
@@ -111,7 +112,7 @@ func hashCommand(c Change) (string, error) {
 
 func validDecision(c Change) bool {
 	return reviewActorID(c.ActorID) && identityaccess.ValidActorID(c.ActingActorID) &&
-		validChangeVersion(c.Status, c.ExpectedVersion) && operationID.MatchString(c.OperationID) &&
+		validChangeVersion(c.Status, c.ExpectedVersion) && publicid.ValidOperation(c.OperationID) &&
 		(c.Status == Approved || c.Status == Suspended || c.Status == Revoked) &&
 		strings.TrimSpace(c.Reason) != "" && len([]rune(c.Reason)) <= 300
 }

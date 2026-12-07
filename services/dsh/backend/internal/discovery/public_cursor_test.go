@@ -7,6 +7,8 @@ import (
 	"net/url"
 	"strings"
 	"testing"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 func resolveCursorForTest(raw, kind, scope string, revision int64) (string, error) {
@@ -14,7 +16,11 @@ func resolveCursorForTest(raw, kind, scope string, revision int64) (string, erro
 	if raw != "" {
 		r.URL.RawQuery = "cursor=" + url.QueryEscape(raw)
 	}
-	cursor, err := readPublicCursor(r, kind, scope)
+	values, err := url.ParseQuery(r.URL.RawQuery)
+	if err != nil {
+		return "", err
+	}
+	cursor, err := readPublicCursor(values, kind, scope)
 	if err != nil {
 		return "", err
 	}
@@ -25,7 +31,7 @@ func TestPublicCursorCanonicalAdmission(t *testing.T) {
 	encode := func(doc string) string { return base64.RawURLEncoding.EncodeToString([]byte(doc)) }
 	for _, kind := range []string{"cities", "verticals", "stores", "offers"} {
 		t.Run(kind, func(t *testing.T) {
-			c := pageCursor{Kind: kind, Scope: "sanaa", After: "store-a", Revision: maxPublicRevision}
+			c := pageCursor{Kind: kind, Scope: "sanaa", After: "store-a", Revision: jsonwire.MaxExactInteger}
 			raw := makeCursor(c)
 			if got, err := resolveCursorForTest(raw, kind, c.Scope, c.Revision); got != c.After || err != nil {
 				t.Fatalf("canonical cursor rejected: %q %v", got, err)
@@ -111,7 +117,7 @@ func TestPublicCursorParameterAdmission(t *testing.T) {
 				{"wrong-scope", makeCursor(pageCursor{Kind: tc.kind, Scope: "other", After: "entry-a", Revision: 1})},
 				{"invalid-anchor", makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "../entry-a", Revision: 1})},
 				{"zero-revision", makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: 0})},
-				{"unsafe-revision", makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: maxPublicRevision + 1})},
+				{"unsafe-revision", makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: jsonwire.MaxExactInteger + 1})},
 				{"int64-max", makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: math.MaxInt64})},
 			} {
 				t.Run(test.name, func(t *testing.T) {
@@ -123,7 +129,7 @@ func TestPublicCursorParameterAdmission(t *testing.T) {
 				})
 			}
 			var failure map[string]string
-			readDiscoveryJSON(t, server, tc.path+"&cursor="+makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: maxPublicRevision}), 503, &failure)
+			readDiscoveryJSON(t, server, tc.path+"&cursor="+makeCursor(pageCursor{Kind: tc.kind, Scope: tc.scope, After: "entry-a", Revision: jsonwire.MaxExactInteger}), 503, &failure)
 			if failure["error"] != "OWNER_UNAVAILABLE" {
 				t.Fatalf("valid cursor should require owner: %v", failure)
 			}

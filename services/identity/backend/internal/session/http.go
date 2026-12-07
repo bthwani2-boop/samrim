@@ -2,9 +2,7 @@ package session
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -14,111 +12,10 @@ type Handler struct{ verifier *Verifier }
 
 func NewHandler(v *Verifier) http.Handler { return &Handler{verifier: v} }
 
-func respond(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
-
-// admitAuthorization is the single HTTP ingress for protected Identity routes.
-// It only admits the credential representation; owner operations independently
-// verify current session, role, permission and durable authority.
-func admitAuthorization(w http.ResponseWriter, headers http.Header) (string, [32]byte, bool) {
-	values := headers.Values("Authorization")
-	if len(values) == 1 {
-		if digest, err := bearerDigest(values[0]); err == nil {
-			return values[0], digest, true
-		}
-	}
-	w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
-	respond(w, http.StatusUnauthorized, map[string]string{"error": "UNAUTHORIZED"})
-	return "", [32]byte{}, false
-}
-
-func noStore(w http.ResponseWriter) {
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Referrer-Policy", "no-referrer")
-}
-
-// admitsJSONMedia admits only the HTTP JSON profile shared by the owner contracts:
-// one media value, ASCII whitespace and at most one explicit UTF-8 charset.
-func admitsJSONMedia(values []string) bool {
-	if len(values) != 1 || strings.ContainsFunc(values[0], func(r rune) bool {
-		return r != '\t' && (r < ' ' || r > '~')
-	}) {
-		return false
-	}
-	media, parameter, found := strings.Cut(strings.ToLower(values[0]), ";")
-	if strings.Trim(media, " \t") != "application/json" {
-		return false
-	}
-	if !found {
-		return true
-	}
-	name, value, assigned := strings.Cut(parameter, "=")
-	value = strings.Trim(value, " \t")
-	return assigned && strings.Trim(name, " \t") == "charset" &&
-		(value == "utf-8" || value == `"utf-8"`)
-}
-
-// admitsRequestEnvelope covers the common request-target and metadata profile.
-// Native net/http owns transfer decoding and canonical header names. No
-// authority or representation metadata may arrive in trailers.
-func admitsRequestEnvelope(r *http.Request) bool {
-	return r.Context().Err() == nil &&
-		r.URL.RawQuery == "" && !r.URL.ForceQuery && r.URL.Fragment == "" &&
-		len(r.Header.Values("Content-Encoding")) == 0 &&
-		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
-}
-
-// admitEmptyRequest confirms EOF before owner access, including HTTP/2
-// streams whose declared length is zero.
-func admitEmptyRequest(r *http.Request) bool {
-	if !admitsRequestEnvelope(r) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
-		return false
-	}
-	if r.Body != nil {
-		var probe [1]byte
-		if n, err := io.ReadFull(r.Body, probe[:]); n != 0 || err != io.EOF {
-			return false
-		}
-	}
-	return admitsRequestEnvelope(r)
-}
-
-// admitJSONRequest is the header-only admission step used before credential
-// and owner checks. Chunked transfer or native HTTP/2 streaming may carry a
-// bounded document; neither can change its representation after EOF.
-func admitJSONRequest(r *http.Request, maxBody int64) bool {
-	if !admitsRequestEnvelope(r) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
-		r.Body == nil || r.ContentLength == 0 || r.ContentLength < -1 || r.ContentLength > maxBody {
-		return false
-	}
-	return len(r.TransferEncoding) == 0 ||
-		(len(r.TransferEncoding) == 1 && r.TransferEncoding[0] == "chunked" && r.ContentLength == -1)
-}
-
-// readJSONRequest is the only bounded request-body reader for Identity JSON
-// commands. Return the original complete bytes for the native strict decoder,
-// never a normalized or re-encoded credential. Native server read timeouts
-// bound the stream; the existing per-operation byte limits remain in force.
-func readJSONRequest(w http.ResponseWriter, r *http.Request, maxBody int64) ([]byte, bool) {
-	if !admitJSONRequest(r, maxBody) {
-		return nil, false
-	}
-	raw, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBody))
-	if err != nil || len(raw) == 0 ||
-		(r.ContentLength >= 0 && int64(len(raw)) != r.ContentLength) ||
-		!admitsRequestEnvelope(r) {
-		return nil, false
-	}
-	return raw, true
-}
-
 func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	const permissionPath = "/v1/operators/me/permissions/"
 	isSession := r.URL.Path == "/v1/sessions/current"
 	isMerchantAdmission := r.URL.Path == "/v1/actors/me/merchant-role"
@@ -160,7 +57,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var principal Principal
-	var admission MerchantAdmission
+	var admission IssuedRoleSession
 	var err error
 	if isMerchantAdmission {
 		admission, err = h.verifier.AdmitMerchant(ctx, authorization)

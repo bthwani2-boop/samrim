@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import { test } from "node:test";
+import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { loadPolicyCities } from "./policy-city-directory.ts";
 
 const unavailable = { cities: [], status: "unavailable" };
@@ -38,7 +39,13 @@ test("policy city directory admits only complete, bounded, single-revision owner
     server.closeAllConnections();
     await new Promise((resolve) => server.close(resolve));
   });
-  process.env.OPERATOR_POLICY_DSH_ORIGIN = `http://127.0.0.1:${server.address().port}`;
+  const nativeFetch = globalThis.fetch;
+  t.mock.method(globalThis, "fetch", (input, init) => {
+    const url = new URL(String(input));
+    assert.equal(url.origin, dshDevelopmentBrowserOrigin);
+    assert.equal(init.credentials, "omit");
+    return nativeFetch("http://127.0.0.1:" + server.address().port + url.pathname + url.search, init);
+  });
 
   const run = async (pages, expectedCursors) => {
     replies = [...pages];
@@ -109,11 +116,25 @@ test("policy city directory admits only complete, bounded, single-revision owner
     for (const origin of [undefined, "https://example.invalid"]) {
       if (origin === undefined) delete process.env.OPERATOR_POLICY_DSH_ORIGIN;
       else process.env.OPERATOR_POLICY_DSH_ORIGIN = origin;
-      assert.deepEqual(await run([], []), unavailable);
+      assert.equal((await run([{ items: ["sanaa"], revision: 18 }], [undefined])).status, "current");
     }
-    process.env.OPERATOR_POLICY_DSH_ORIGIN = `http://127.0.0.1:${server.address().port}`;
     assert.deepEqual(await run([{ items: ["sanaa"], revision: 18 }], [undefined]), {
       cities: [{ value: "sanaa", label: "صنعاء" }], status: "current",
     });
+  });
+
+  await t.test("complete directory cannot outlive the original monotonic traversal budget", async child => {
+    let clock = performance.now();
+    child.mock.method(performance,"now",()=>clock);
+    const observedFetch = globalThis.fetch;
+    child.mock.method(globalThis,"fetch",async(...args)=>{
+      const response = await observedFetch(...args);
+      clock += 3000;
+      return response;
+    });
+    assert.deepEqual(await run([
+      {items:ids(0,50),revision:19,nextCursor:"page2"},
+      {items:["sanaa"],revision:19},
+    ],[undefined,"page2"]),unavailable);
   });
 });

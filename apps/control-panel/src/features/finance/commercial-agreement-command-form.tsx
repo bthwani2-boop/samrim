@@ -1,11 +1,11 @@
 "use client";
-
-import { resolveAgreementRecovery } from "@bthwani/wlt";
+import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
+import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import { Alert, Button } from "antd";
-import { useRouter } from "next/navigation";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
-import { admitFinanceAgreementResponse } from "./commercial-agreement-command-response";
 
 const modes = [
   ["BTHWANI_CAPTAIN", "توصيل بثواني"], ["PARTNER_CAPTAIN", "توصيل المتجر"], ["CUSTOMER_PICKUP", "استلام من المتجر"],
@@ -13,13 +13,7 @@ const modes = [
 const field: React.CSSProperties = { display: "grid", gap: 4 };
 const control: React.CSSProperties = { minHeight: 44, maxWidth: "100%" };
 
-async function digest(input: string) {
-  const value = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(input));
-  return Array.from(new Uint8Array(value), byte => byte.toString(16).padStart(2, "0")).join("");
-}
-
-export default function CommercialAgreementCommandForm(scope: AgreementCommandScope) {
-  const router = useRouter();
+export default function CommercialAgreementCommandForm({ session, ...scope }: AgreementCommandScope & { session: BrowserIdentitySession }) {
   const heading = useId();
   const [feeModel, setFeeModel] = useState("COMMISSION");
   const [status, setStatus] = useState<"idle" | "sending" | "invalid" | "uncertain" | "rejected" | "readback">("idle");
@@ -29,6 +23,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
     if (active.current || status === "readback") return;
+    if (session.actorId !== scope.actorId) { setStatus("rejected"); return; }
     const form = new FormData(event.currentTarget);
     const controller = new AbortController();
     active.current = controller;
@@ -38,27 +33,30 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
       try { preview = prepareAgreementCommand(scope, form, "proposal-input"); }
       catch { setStatus("invalid"); return; }
       const subject = scope.kind === "decisions" ? scope.proposalOperationId : "";
-      const key = "bthwani.operator.agreement.v1." + await digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
-      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(digest));
+      const key = "bthwani.operator.agreement.v1." + await browserRecoveryStorage.digest(JSON.stringify([scope.actorId, scope.storeId, scope.kind, scope.version, subject]));
+      const fingerprints = await Promise.all(agreementFingerprintInputs(preview).map(browserRecoveryStorage.digest));
       const signal = AbortSignal.any([controller.signal, AbortSignal.timeout(18000)]);
-      const outcome = await navigator.locks.request(key, { signal }, async () => {
-        signal.throwIfAborted();
-        const saved = localStorage.getItem(key);
-        const recovery = resolveAgreementRecovery(saved, fingerprints, () => crypto.randomUUID());
-        if (!recovery) return "uncertain";
-        const { operationId, record } = recovery;
-        signal.throwIfAborted();
-        if (record !== null) localStorage.setItem(key, record);
-        const response = await fetch(`/api/finance/stores/${scope.storeId}/commercial-agreement/${scope.kind}`, {
-          method: "POST", signal, credentials: "same-origin", cache: "no-store", redirect: "error",
-          headers: { "Content-Type": "application/json", "X-BThwani-Operator": encodeURIComponent(scope.actorId) },
-          body: JSON.stringify({ ...preview, operationId }),
-        });
-        return admitFinanceAgreementResponse(response, signal);
+      const outcome = await withBrowserRecoveryLock(key, signal, async () => {
+        const admitted = () => !signal.aborted && active.current === controller;
+        const recovery = await claimAgreementRecovery(fingerprints, browserRecoveryStorage.randomUUID,
+          () => browserRecoveryStorage.read(key),
+          record => browserRecoveryStorage.write(key, record), admitted);
+        if (recovery.outcome !== "CONFIRMED" || !admitted()) return "uncertain";
+        const { operationId } = recovery;
+        const owner = createBrowserFinanceAgreement(identityDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin, session);
+        const command = { ...preview, operationId };
+        try {
+          if ("decision" in command) await owner.decide(scope.storeId, command, signal, admitted);
+          else await owner.propose(scope.storeId, command, signal, admitted);
+          return admitted() ? "readback" as const : "uncertain" as const;
+        } catch (error) {
+          if ((error instanceof WltDecisionError || error instanceof WltProposalError) && error.outcome !== "UNCONFIRMED") return "rejected" as const;
+          return "uncertain" as const;
+        }
       });
       if (controller.signal.aborted) return;
       setStatus(outcome);
-      if (outcome === "readback" || outcome === "rejected") router.refresh();
+      if (outcome === "readback" || outcome === "rejected") window.location.reload();
     } catch {
       if (!controller.signal.aborted) setStatus("uncertain");
     } finally {
@@ -74,7 +72,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
   return (
     <section aria-labelledby={heading} style={{ marginBlockStart: 20 }}>
       <h2 id={heading}>{scope.kind === "proposals" ? "مقترح اتفاقية جديد" : `قرار المالية للإصدار ${scope.version}`}</h2>
-      {message && <Alert type={status === "readback" ? "info" : "warning"} showIcon message={message} />}
+      {message && <Alert type={status === "readback" ? "info" : "warning"} showIcon title={message} />}
       <form onSubmit={submit}>
         <fieldset disabled={busy || status === "readback"} style={{ display: "grid", gap: 12, maxWidth: 460, border: 0, padding: 0 }}>
           {scope.kind === "proposals" ? <>
@@ -100,7 +98,7 @@ export default function CommercialAgreementCommandForm(scope: AgreementCommandSc
         </fieldset>
       </form>
       {(status === "readback" || status === "uncertain" || status === "rejected") &&
-        <Button type="link" onClick={() => router.refresh()}>قراءة الحالة المحفوظة</Button>}
+        <Button type="link" onClick={() => window.location.reload()}>قراءة الحالة المحفوظة</Button>}
     </section>
   );
 }

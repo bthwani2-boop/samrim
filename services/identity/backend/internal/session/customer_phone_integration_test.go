@@ -41,7 +41,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	}
 	var wg sync.WaitGroup
 	type proofResult struct {
-		admission MerchantAdmission
+		admission IssuedRoleSession
 		err       error
 	}
 	results := make(chan proofResult, 12)
@@ -54,7 +54,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	wg.Wait()
 	close(results)
 	winners := 0
-	var first MerchantAdmission
+	var first IssuedRoleSession
 	for result := range results {
 		if result.err == nil {
 			winners++

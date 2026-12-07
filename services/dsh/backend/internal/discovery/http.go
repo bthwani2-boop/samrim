@@ -11,9 +11,10 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
-	"github.com/lib/pq"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 type Server struct {
@@ -44,20 +45,9 @@ func (s *Server) queryPublicStores(ctx context.Context, query func(context.Conte
 	args := []any{selection.id, selection.city, selection.after, selection.search, selection.vertical, selection.limit,
 		searchArabicVariants, searchArabicReplacements}
 	if s.StoreAvailabilityEnabled {
-		return query(ctx, storeavailability.PublicStoresWithScheduleSQL(s.Owner.Schema), args...)
+		return query(ctx, stores.PublicStoresWithScheduleSQL, args...)
 	}
-	return query(ctx, `SELECT s.id,s.name,s.city_id,s.vertical_id,
-		NULL::jsonb, transaction_timestamp()
-		FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
-		WHERE s.published AND c.active AND v.active
-		  AND (($1::text<>'' AND s.id=$1) OR ($1='' AND s.relation='MARKETPLACE'
-			AND s.city_id=$2 AND s.id>$3
-			AND ($4='' OR strpos(translate(lower(normalize(s.name)), $7, $8),
-				NULLIF(translate(lower(normalize($4)), $7, $8), ''))>0)
-			AND ($5='' OR s.vertical_id=$5)))
-		ORDER BY s.id LIMIT $6`, args...)
+	return query(ctx, stores.PublicStoresWithoutScheduleSQL, args...)
 }
 
 func scanPublicStore(scan func(...any) error) (publicStore, error) {
@@ -69,12 +59,12 @@ func scanPublicStore(scan func(...any) error) (publicStore, error) {
 	}
 	// An active pause and a closed schedule are public browse information. A checkout decision
 	// still requires the currently unavailable fulfillment and WLT flow.
-	st.OrderabilityStatus = string(storeavailability.OperationallyUnavail)
-	switch storeavailability.EvaluateCustomerSchedule(now, hoursJSON).Status {
+	st.OrderabilityStatus = string(stores.OperationallyUnavail)
+	switch stores.EvaluateCustomerSchedule(now, hoursJSON).Status {
 	case "PAUSED":
-		st.OrderabilityStatus = string(storeavailability.Paused)
+		st.OrderabilityStatus = string(stores.Paused)
 	case "CLOSED_BY_SCHEDULE":
-		st.OrderabilityStatus = string(storeavailability.ClosedBySchedule)
+		st.OrderabilityStatus = string(stores.ClosedBySchedule)
 	}
 	return st, nil
 }
@@ -98,9 +88,8 @@ type publicOffer struct {
 type publicPriceYER int64
 
 func (price publicPriceYER) MarshalJSON() ([]byte, error) {
-	const maxSafeJSONInteger = 1<<53 - 1
 	amount := strconv.FormatInt(int64(price), 10)
-	if price > maxSafeJSONInteger {
+	if int64(price) > jsonwire.MaxExactInteger {
 		return json.Marshal(amount)
 	}
 	return []byte(amount), nil
@@ -168,12 +157,6 @@ func matchPublicRoute(path string) (publicRoute, bool) {
 		return publicRoute{}, false
 	}
 	return route, true
-}
-
-// Read framing and query admission are shared by readiness, dispatch and
-// preflight. Only routes with documented selectors admit a query.
-func publicReadEnvelope(r *http.Request, kind publicRouteKind) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 && publicReadTarget(r, kind)
 }
 
 func publicReadTarget(r *http.Request, kind publicRouteKind) bool {
@@ -247,7 +230,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusNotFound, "NOT_FOUND")
 		return
 	}
-	if !publicReadEnvelope(r, route.kind) {
+	if !jsonwire.ReadEmpty(r) || !publicReadTarget(r, route.kind) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -263,7 +246,7 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case publicStoreDetail:
 		s.storeDetail(ctx, w, route.storeID, r.URL.RawQuery == "profile=1")
 	case publicMarketplaceOffers, publicOffers:
-		s.listOffers(ctx, w, r, route.storeID)
+		s.listOffers(ctx, w, r, route)
 	case publicOfferDetail:
 		s.offerDetail(ctx, w, route.storeID, route.offerID)
 	case publicEstimate:
@@ -271,20 +254,24 @@ func (s *Server) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 }
 
-// Readiness rechecks the dedicated runtime's actual database and principal
-// before reading the configured owner projections. An earlier startup check
-// cannot authorize a role after its effective privileges have changed.
-func (s *Server) verifyPublicReadiness(ctx context.Context) error {
-	owner := s.Owner
-	if owner == nil || owner.DB == nil {
+// VerifyPublicReadiness is the single read-only storage admission for public
+// discovery at preflight, startup and HTTP readiness. Explicit development
+// admission requires the dedicated database and restricted principal; HTTP
+// readiness also rechecks that principal when connected to that database.
+func (s *Server) VerifyPublicReadiness(ctx context.Context, requireDedicatedRuntime bool) error {
+	if s == nil || s.Owner == nil || s.Owner.DB == nil {
 		return errors.New("DSH owner unavailable")
 	}
-	var database string
-	if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
-		return err
+	owner := s.Owner
+	if !requireDedicatedRuntime {
+		var database string
+		if err := owner.DB.QueryRowContext(ctx, "SELECT pg_catalog.current_database()").Scan(&database); err != nil {
+			return err
+		}
+		requireDedicatedRuntime = database == ownerschema.DevelopmentDatabase
 	}
-	if database == storeavailability.DevelopmentDatabase {
-		if err := storeavailability.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
+	if requireDedicatedRuntime {
+		if err := ownerschema.VerifyDevelopmentRuntime(ctx, owner.DB, owner.Schema); err != nil {
 			return err
 		}
 	}
@@ -309,7 +296,7 @@ func (s *Server) verifyPublicReadiness(ctx context.Context) error {
 	if err := stores.Err(); err != nil {
 		return err
 	}
-	offers, err := tx.QueryContext(ctx, s.publicOffersSQL(), "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
+	offers, err := tx.QueryContext(ctx, publicOffersSQL, "", "", 0, "", searchArabicVariants, searchArabicReplacements, "", "")
 	if err != nil {
 		return err
 	}
@@ -328,39 +315,21 @@ func (s *Server) health(w http.ResponseWriter, r *http.Request) {
 		errorJSON(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	if !publicReadEnvelope(r, publicHealth) {
+	if !jsonwire.ReadEmpty(r) || !publicReadTarget(r, publicHealth) {
 		errorJSON(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	ctx, cancel := context.WithTimeout(r.Context(), 2*time.Second)
 	defer cancel()
-	if err := s.verifyPublicReadiness(ctx); err != nil {
+	if err := s.VerifyPublicReadiness(ctx, false); err != nil {
 		errorJSON(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
-	jsonResponse(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"})
+	jsonwire.WriteJSON(w, http.StatusOK, map[string]string{"service": "dsh", "status": "ok"}, jsonwire.ErrorResponse)
 }
 
-func jsonResponse(w http.ResponseWriter, status int, value any) {
-	w.Header().Set("Content-Type", "application/json; charset=utf-8")
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(value)
-}
 func errorJSON(w http.ResponseWriter, status int, code string) {
-	jsonResponse(w, status, map[string]string{"error": code})
-}
-func limitParam(r *http.Request) (int, bool) {
-	values, present := r.URL.Query()["limit"]
-	if !present {
-		return 20, true
-	}
-	if len(values) != 1 {
-		return 0, false
-	}
-	n, e := strconv.Atoi(values[0])
-	return n, e == nil && n >= 1 && n <= 50 && strconv.Itoa(n) == values[0]
+	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
 }
 
 // A page and its revision must come from the same PostgreSQL snapshot.
@@ -368,5 +337,13 @@ func (o *Owner) viewTx(ctx context.Context) (*sql.Tx, error) {
 	if o == nil || o.DB == nil {
 		return nil, errors.New("DSH owner unavailable")
 	}
-	return o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	tx, err := o.DB.BeginTx(ctx, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
+	if err != nil {
+		return nil, err
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, o.Schema); err != nil {
+		_ = tx.Rollback()
+		return nil, errors.New("DSH owner namespace unavailable")
+	}
+	return tx, nil
 }

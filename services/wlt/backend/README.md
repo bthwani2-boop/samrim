@@ -3,7 +3,7 @@
 WLT is the authoritative read/write financial owner. The
 [owner HTTP contract](../contracts/openapi/README.md) defines financial
 reads and transactional agreement commands. One canonical read/write
-handler in [wallet](internal/wallet/postgres_read.go) mounts both in the
+handler in [wallet](internal/wallet/serving.go) mounts both in the
 development binary in [cmd/wlt](cmd/wlt/). Follow the
 [WLT transition decision](../../../governance/engineering.md#local-development-data-lifecycle)
 for the least-privilege read/write runtime and required proof.
@@ -28,12 +28,26 @@ development database. This does not admit production or additional write roles.
 | WLT_DATABASE_URL | PostgreSQL URL on 127.0.0.1 with explicit port | PostgreSQL URL on postgres:5432 |
 | WLT_IDENTITY_ORIGIN | Explicit admitted HTTP loopback origin | http://identity:3302 |
 | WLT_DSH_ORIGIN | Required admitted HTTP loopback origin | http://dsh:8080 |
+| WLT_BROWSER_ORIGINS | Default empty; exact Customer/Merchant/Captain isolated role origins or original Operator http://localhost:13000, comma-separated | Same; explicitly configured only |
+| WLT_IDENTITY_GRANT_CA_PEM | Must be empty | Explicit public Identity verifier trust anchor (single PEM certificate); required for direct browser origins including http://localhost:13000 |
 
 The database URL must use the postgres scheme, the exact runtime role and
 database, and the query sslmode=disable. This is an isolated network
 contract, not production TLS admission. Credentials remain private.
-Both Identity and DSH configuration are required.
-Invalid peer origins are rejected before database access.
+Both Identity and DSH configuration are required. Container browser grants
+use only the private HTTPS Identity owner-session route at identity:3343,
+with verified DNS identity, explicit trust and TLS 1.2 or newer. The native
+loopback fixture retains its HTTP owner route. No ambient proxy, HTTP
+fallback or other owner's private credentials are admitted.
+When direct browser origins are configured, the existing readiness route also
+requires the private grant resolver to return its exact unauthenticated
+denial within the same bounded readiness lifetime; no credential is sent.
+This proves resolver connectivity and rejection, not user or monetary authority.
+Invalid peer or browser origins are rejected before database access. The
+browser transport admits only the actual mounted financial route and method.
+Preflight carries no credentials; cookie-bearing requests and foreign origins
+are rejected. This setting does not issue browser credentials, enable
+credentialed CORS, establish a browser session or replace owner authorization. Other localhost and 127.0.0.1 browser origins are rejected; native and server-side owner callers remain originless. Every admitted browser request requires the exact scoped grant; a native bearer is never admitted from a browser origin.
 
 The [environment owner](../../../infra/README.md) owns native Compose,
 image provenance and fresh provisioning. Compose publishes WLT only on
@@ -63,6 +77,12 @@ expression or routine body matches source. This is not a complete fresh-
 provisioning, schema-content or retained-data acceptance check. Existing
 isolated journal rows may be present.
 
+The native `wlt verify-development-db` command uses the identical serving
+configuration and runtime catalog admission, exits without binding a listener,
+and emits `WLT_DEVELOPMENT_DATABASE_PASS` only on successful verification.
+It does not perform financial writes or check live peer connectivity. Use it
+with the already admitted runtime principal, never the owner or sandbox role.
+
 Development health rechecks scoped read/write database admission and both
 Identity and DSH bounded uncached readiness responses in both modes. It is not session, grant,
 ledger or journey readiness. Serving drains active requests on shutdown
@@ -79,7 +99,7 @@ disposable integration fixture applies the following baseline in order:
 
 | File | Responsibility |
 | --- | --- |
-| 00_ledger.sql | Immutable Customer funding journal, exact UTC instant domain and reversal integrity |
+| 00_ledger.sql | Immutable funding intent and journal, exact UTC instant domain and reversal integrity |
 | 10_projections.sql | Ledger, balance and history projections |
 | 20_permissions.sql | Restricted read projections |
 | 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
@@ -122,10 +142,26 @@ never arguments or logs.
 | reverse-sandbox-funding | Original Customer reference; offsetting entry without deleting the original |
 | post-sandbox-captain-funding | Reference and positive whole-YER amount; personal Captain funding only |
 | reverse-sandbox-captain-funding | Original Captain reference; exact offsetting entry |
+| read-sandbox-funding-status | Exact Customer reference, positive whole-YER amount and SYNTHETIC or PROVIDER; historical owner state |
+| read-sandbox-captain-funding-status | Same input for the Captain role; no new financial or standing authority |
+| record-sandbox-captain-financial-relationship | Actor, expected revision, terms SHA-256, operation ID, decision; authenticated Finance proposal/activation/end or own Captain acceptance/end |
+| verify-sandbox-captain-provider-funding | Reference and positive whole-YER amount; requires the original active WLT relationship and unchanged DSH standing |
 
-Customer-only provider verification requires an explicit admitted loopback
+Provider verification requires explicit admitted loopback
 WLT_SANDBOX_PROVIDER_ORIGIN and the synthetic provider funding endpoint.
-Successful evidence includes exact decimal whole-YER gross and fee amounts;
+Successful evidence must match the selected CUSTOMER_BALANCE_FUNDING or
+CAPTAIN_BALANCE_FUNDING purpose, exact actor and reference; absent or foreign
+purpose is denied even for multi-role actors.
+
+The isolated Captain relationship records immutable PROPOSE, ACCEPT, ACTIVATE,
+END_CAPTAIN and END_FINANCE decisions; activation requires a distinct Finance
+actor from the proposal, and acceptance requires the exact Captain and current
+DSH standing through WLT_DSH_ORIGIN. Funding pins the activation revision before
+inquiry. Ending or replacing the relationship, or changing DSH standing, denies
+new posting under the old intent; prior journal history remains immutable.
+A digest of disposable terms is test evidence, not an approved legal agreement.
+No serving activation route, real provider or live financial authority is granted.
+Evidence includes exact decimal whole-YER gross and fee amounts;
 the fee must be explicit, nonnegative and no greater than the gross in this
 isolated model. Unknown, pending, failed, mismatched, redirected, malformed,
 oversized or unreachable evidence is rejected. This is not real-provider
@@ -139,8 +175,22 @@ Captain personal funding is neither earnings nor admitted cash cover. Direct syn
 explicitly supplies zero fee; a missing provider fee is never treated as zero.
 Reversal copies and reverses all original legs without rewriting them.
 
+The sandbox provider inquiry commits the exact immutable intent before querying.
+An unconfirmed intent is private and never a balance credit. Direct synthetic
+posting claims its own intent atomically and cannot substitute for a provider
+intent, even with the same actor/reference/amount. Original journal rows must
+match their intent; reversals preserve it.
+
 Funding reports POSTED or REPLAYED; reversal reports REVERSED or REPLAYED.
-After uncertainty, reconcile with the original owner and preserve the same
+The status commands use one read-only transaction over the original intent and
+journal, without contacting the provider, creating a new intent or posting money.
+UNAVAILABLE covers absent or foreign references; UNCONFIRMED means the exact
+intent exists without an observed original posting, not provider failure.
+POSTED and REVERSED describe durable historical entries, not fresh authority,
+spendability or a provider receipt. A changed amount or evidence kind is denied.
+An ended Captain relationship does not erase the historical read. No status
+permits a new reference to bypass uncertainty. After uncertainty, reconcile
+with the original owner and preserve the same
 authorized operation identity, actor, beneficiary role, gross and evidenced
 fee (original reference, actor and role for reversal). A changed actor,
 role, amount or fee is denied. Session validity is rechecked before commit. Verify the durable balance and linked history
@@ -199,5 +249,6 @@ establish cluster-role or retained-production recovery.
 Check the exact source/image/effective configuration against the candidate.
 A passing test, health endpoint, isolated restore or HTTP denial alone
 does not establish durable environment provisioning, full application
-journeys, hosted CI acceptance or production readiness. Record evidence
-and remaining WLT work in the existing private owner issue #20.
+journeys, hosted CI acceptance or production readiness. Route evidence and
+remaining work to the applicable financial outcome's existing owner issue
+under the [work-management law](../../../governance/engineering.md#autonomous-lean-work-management).

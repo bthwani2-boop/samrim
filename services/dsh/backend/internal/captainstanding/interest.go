@@ -4,11 +4,14 @@ package captainstanding
 // standing application and never creates an Identity actor, role or session.
 import (
 	"context"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"regexp"
 	"strconv"
 	"strings"
 	"unicode"
 	"unicode/utf8"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 const (
@@ -26,13 +29,6 @@ type InterestSubmission struct {
 	PhoneType         string `json:"phoneType"`
 	Experienced       bool   `json:"experienced"`
 	ExperienceDetails string `json:"experienceDetails,omitempty"`
-}
-
-// Interest IDs cross JSON number, decimal path and pagination boundaries.
-const maxInterestID int64 = 1<<53 - 1
-
-func validInterestID(id int64) bool {
-	return id >= 1 && id <= maxInterestID
 }
 
 type Interest struct {
@@ -58,15 +54,14 @@ type InterestRepository interface {
 	MarkContacted(context.Context, int64, string) (Interest, error)
 }
 type InterestService struct {
-	identity Identity
+	identity identityaccess.Sessions
 	repo     InterestRepository
 }
 
-func NewInterestService(identity Identity, repo InterestRepository) *InterestService {
+func NewInterestService(identity identityaccess.Sessions, repo InterestRepository) *InterestService {
 	return &InterestService{identity: identity, repo: repo}
 }
 
-var phonePattern = regexp.MustCompile(`^7[0-9]{8}$`)
 var asciiPhone = regexp.MustCompile(`^(?:\+967|967)?(7[0-9]{8})$`)
 
 func cleanInterestText(value string, min, max int) bool {
@@ -90,7 +85,7 @@ func normalizeInterest(in InterestSubmission) (InterestSubmission, error) {
 		return InterestSubmission{}, ErrInvalidChange
 	}
 	in.Phone = matches[1]
-	if !phonePattern.MatchString(in.Phone) || !cleanInterestText(in.Name, 4, 100) ||
+	if !cleanInterestText(in.Name, 4, 100) ||
 		!cleanInterestText(in.City, 2, 80) || !cleanInterestText(in.District, 2, 100) ||
 		(in.ExperienceDetails != "" && !cleanInterestText(in.ExperienceDetails, 1, 200)) {
 		return InterestSubmission{}, ErrInvalidChange
@@ -128,15 +123,15 @@ func (s *InterestService) Submit(ctx context.Context, candidate InterestSubmissi
 	}
 	return nil
 }
-func (s *InterestService) authorizeOperator(ctx context.Context, bearer string) (Actor, error) {
+func (s *InterestService) authorizeOperator(ctx context.Context, bearer, operation string) (identityaccess.VerifiedActor, error) {
 	if s == nil || s.repo == nil {
-		return Actor{}, ErrOwnerUnavailable
+		return identityaccess.VerifiedActor{}, ErrOwnerUnavailable
 	}
-	return authorizeActor(ctx, s.identity, bearer, "operator", "")
+	return authorizeActor(ctx, s.identity, bearer, identityaccess.OperatorRole, "", operation)
 }
 
 func (filter InterestFilter) valid() bool {
-	if filter.Limit < 1 || filter.Limit > 50 || filter.BeforeID < 0 || filter.BeforeID > maxInterestID ||
+	if filter.Limit < 1 || filter.Limit > 50 || !jsonwire.ValidCounter(filter.BeforeID) ||
 		(filter.City != "" && !cleanInterestText(filter.City, 2, 80)) {
 		return false
 	}
@@ -148,16 +143,16 @@ func (filter InterestFilter) valid() bool {
 	}
 }
 
-func (s *InterestService) List(ctx context.Context, bearer string, filter InterestFilter) (InterestPage, error) {
+func (s *InterestService) list(ctx context.Context, bearer string, filter InterestFilter, operation string) (InterestPage, error) {
 	if !filter.valid() {
 		return InterestPage{}, ErrInvalidChange
 	}
-	actor, err := s.authorizeOperator(ctx, bearer)
+	actor, err := s.authorizeOperator(ctx, bearer, operation)
 	if err != nil {
 		return InterestPage{}, err
 	}
 	page, err := s.repo.List(ctx, filter)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false); authorityErr != nil {
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, false, operation); authorityErr != nil {
 		return InterestPage{}, authorityErr
 	}
 	if err != nil {
@@ -165,7 +160,7 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 	}
 	previous := filter.BeforeID
 	for _, row := range page.Items {
-		if !validInterestID(row.ID) || (previous != 0 && row.ID >= previous) {
+		if !jsonwire.ValidVersion(row.ID) || (previous != 0 && row.ID >= previous) {
 			return InterestPage{}, ErrOwnerUnavailable
 		}
 		previous = row.ID
@@ -177,16 +172,16 @@ func (s *InterestService) List(ctx context.Context, bearer string, filter Intere
 	return page, nil
 }
 
-func (s *InterestService) MarkContacted(ctx context.Context, bearer string, id int64) (Interest, error) {
-	if !validInterestID(id) {
+func (s *InterestService) markContacted(ctx context.Context, bearer string, id int64, operation string) (Interest, error) {
+	if !jsonwire.ValidVersion(id) {
 		return Interest{}, ErrInvalidChange
 	}
-	actor, err := s.authorizeOperator(ctx, bearer)
+	actor, err := s.authorizeOperator(ctx, bearer, operation)
 	if err != nil {
 		return Interest{}, err
 	}
-	row, err := s.repo.MarkContacted(ctx, id, actor.ID)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true); authorityErr != nil {
+	row, err := s.repo.MarkContacted(ctx, id, actor.Subject)
+	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
 		return Interest{}, authorityErr
 	}
 	if err != nil {

@@ -1,6 +1,7 @@
 package captainstanding
 
 import (
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -58,7 +59,7 @@ func TestCaptainCommandFraming(t *testing.T) {
 			interest := &memoryInterestRepo{entries: []Interest{{ID: 42}}}
 			var handler http.Handler
 			if strings.HasPrefix(c.path, standingPath) {
-				handler = NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "operator-1", Role: "operator"}, allow: true}, standing))
+				handler = NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}, allow: true}, standing))
 			} else {
 				handler = NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, interest))
 			}

@@ -1,41 +1,77 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
+import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type CommercialAgreementReview, parseCommercialAgreementReview, WltDecisionError } from "@bthwani/wlt";
-import { type MerchantWorkspaceAccess, merchantWorkspaceAdmitted } from "../access/entry-access";
+import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantSessionRemaining, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type { DecisionDraft, MerchantDecision } from "./commercial-agreement-recovery";
 
 type DecisionStatus = "sending" | "uncertain" | "rejected" | "invalid";
 type View = Readonly<{ state: "hidden" | "loading" | "error" } | { state: "ready"; review: CommercialAgreementReview; decision?: DecisionStatus }>;
 const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
-type Read = (actorId: string, storeId: string, signal: AbortSignal) => Promise<CommercialAgreementReview>;
-type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; timeoutView: View };
-type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean) => Promise<void>;
+type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<{ value: CommercialAgreementReview; expiresAt: number }>;
+type Request = { controller: AbortController; deadline: HttpDeadline; timer: ReturnType<typeof setTimeout>; timeoutView: View };
+type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) => Promise<void>;
 
 export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
   let view: View = hidden;
-  let binding: { source: MerchantWorkspaceAccess } | null = null;
+  let binding: { source: MerchantWorkspaceAccess; familyId?: string } | null = null;
   let active: Request | null = null;
+  let visit: MerchantStoreVisit | null = null;
+  let reviewExpiry = 0;
+  let reviewNow: (() => number) | undefined;
+  let reviewTimer: ReturnType<typeof setTimeout> | undefined;
   const listeners = new Set<() => void>();
 
   function publish(next: View) {
     view = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function admitted() {
-    if (!binding) return false;
-    const parent = binding.source.getSnapshot();
-    return merchantWorkspaceAdmitted(parent) && parent.session?.actorId === actorId &&
-      !!parent.standing?.value.stores.some(store => store.id === storeId);
+  function scope() {
+    const owner = binding;
+    if (!owner) return null;
+    const current = merchantStoreVisit(owner.source.getSnapshot(), actorId, storeId);
+    return current && current.session.familyId === owner.familyId ? current : null;
   }
-  // The same parent authority governs both dispatch and snapshot observation.
-  // Reading a snapshot is side-effect free, including when expiry precedes a notification.
+  function admitted() {
+    return sameMerchantStoreVisit(visit, scope());
+  }
+  // The parent grants current access; an individual financial receipt also
+  // has its own non-extendable deadline. Session renewal cannot extend it.
+  function reviewCurrent() {
+    return view.state !== "ready" || reviewNow !== undefined && reviewNow() < reviewExpiry;
+  }
   function getSnapshot() {
-    return view === hidden || !admitted() ? hidden : view;
+    return view === hidden || !admitted() || !reviewCurrent() ? hidden : view;
+  }
+  function clearReview() {
+    clearTimeout(reviewTimer);
+    reviewTimer = undefined;
+    reviewExpiry = 0;
+    reviewNow = undefined;
+  }
+  function scheduleReview(expiry: number, now: () => number) {
+    clearReview();
+    reviewExpiry = expiry;
+    reviewNow = now;
+    const owned = binding;
+    function elapsed() {
+      if (binding !== owned || reviewExpiry !== expiry || reviewNow !== now) return;
+      const remaining = expiry - now();
+      if (remaining > 0) {
+        reviewTimer = setTimeout(elapsed, Math.min(Math.ceil(remaining), 2_147_483_647));
+        return;
+      }
+      conceal();
+      if (binding === owned && admitted() && view === hidden && !active) void load();
+    }
+    reviewTimer = setTimeout(elapsed, Math.min(Math.max(0, Math.ceil(expiry - now())), 2_147_483_647));
   }
   function retire(request: Request) {
     active = null;
     clearTimeout(request.timer);
   }
   function conceal() {
+    clearReview();
     const request = active;
     if (request) retire(request);
     try {
@@ -60,11 +96,11 @@ export function createCommercialAgreementController(actorId: string, storeId: st
   // budget at every admission boundary, not only when its timer fires.
   function admit(request: Request) {
     if (active !== request) return false;
-    if (!admitted()) {
+    if (!admitted() || !reviewCurrent()) {
       conceal();
       return false;
     }
-    if (performance.now() >= request.deadline) {
+    if (request.deadline.remaining() <= 0) {
       expired(request);
       return false;
     }
@@ -73,9 +109,10 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   function begin(timeoutView: View) {
     const controller = new AbortController();
+    const deadline = createHttpDeadline(timeoutMs);
     const request: Request = {
-      controller, deadline: performance.now() + timeoutMs, timeoutView,
-      timer: setTimeout(() => expired(request), timeoutMs),
+      controller, deadline, timeoutView,
+      timer: setTimeout(() => expired(request), Math.ceil(deadline.remaining())),
     };
     active = request;
     return request;
@@ -83,19 +120,29 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   async function load() {
     if (!admitted() || active) return;
+    const session = binding?.source.getSnapshot().session;
+    const initialExpiry = session ? identitySessionExpiryMilliseconds(session.sessionExpiresAt) : null;
+    if (!session || initialExpiry === null || merchantSessionRemaining(session) <= 0) return;
+    const now = identitySessionClock(session);
+    clearReview();
     const request = begin({ state: "error" });
     try {
       publish({ state: "loading" });
       if (!admit(request)) return;
-      const value = await read(actorId, storeId, request.controller.signal);
+      const receipt = await read(actorId, storeId, request.controller.signal, session);
       if (!admit(request)) return;
-      const review = parseCommercialAgreementReview(value, storeId);
+      const current = binding?.source.getSnapshot().session;
+      const currentExpiry = current ? identitySessionExpiryMilliseconds(current.sessionExpiresAt) : null;
+      const expiresAt = Math.min(initialExpiry, receipt.expiresAt, currentExpiry ?? 0);
+      if (!Number.isFinite(receipt.expiresAt) || expiresAt <= now()) throw new Error("Agreement receipt expired");
+      const review = parseCommercialAgreementReview(receipt.value, storeId);
       if (review.proposal) {
         Object.freeze(review.proposal.fulfillmentModes);
         Object.freeze(review.proposal);
       }
       if (!admit(request)) return;
       retire(request);
+      scheduleReview(expiresAt, now);
       publish({ state: "ready", review: Object.freeze(review) });
     } catch {
       if (!admit(request)) return;
@@ -114,7 +161,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       publish(status("sending"));
       if (!admit(request)) return;
       await submit(actorId, storeId, { decision, reason, version: proposal.version, proposalOperationId: proposal.operationId },
-        request.controller.signal, () => admit(request));
+        request.controller.signal, () => admit(request), binding?.source.getSnapshot().session ?? undefined);
       if (!admit(request)) return;
       retire(request);
       void load();
@@ -129,17 +176,24 @@ export function createCommercialAgreementController(actorId: string, storeId: st
 
   function bindWorkspace(source: MerchantWorkspaceAccess) {
     if (binding) throw Error("Agreement already mounted");
-    const owned = { source };
+    const familyId = source.getSnapshot().standing?.session.familyId;
+    const owned = { source, ...(familyId === undefined ? {} : { familyId }) };
     binding = owned;
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
       if (binding !== owned) return;
-      if (!admitted()) conceal();
-      else if (view === hidden && !active) void load();
+      if (!admitted()) {
+        visit = null;
+        conceal();
+        if (binding !== owned) return;
+        visit = scope();
+      } else if (!reviewCurrent()) conceal();
+      if (binding === owned && admitted() && view === hidden && !active) void load();
     }
     function stop() {
       if (binding !== owned) return;
       binding = null;
+      visit = null;
       try { unsubscribe?.(); } finally { conceal(); }
     }
     try {

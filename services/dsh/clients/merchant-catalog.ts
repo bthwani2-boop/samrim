@@ -1,10 +1,11 @@
-import { isIdentityActorId } from "@bthwani/identity";
-/** Private DSH catalog projection. A Merchant role is not a Store grant. */
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
+import { catalogText } from "./catalog-admission.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+/** Private DSH catalog projection. A Merchant role is not a Store grant. */
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshInt64Yer, isDshOperationId, isDshSafeVersionCursor, isPublicId } from "./wire-values.ts";
 
 export type MerchantCatalogOffer = Readonly<{
   id: string;
@@ -16,6 +17,7 @@ export type MerchantCatalogOffer = Readonly<{
   priceYer: string;
   stockUnits: number;
   draftVersion: number;
+  draftEditable: boolean;
   productActive: boolean;
   variantSellable: boolean;
   requiredAttributesValid: boolean;
@@ -29,7 +31,7 @@ export type MerchantCatalogPage = Readonly<{
   nextCursor?: string;
 }>;
 
-const money = /^(0|[1-9][0-9]{0,18})$/;
+
 
 // The private projection retains legacy Product/Variant text identities, not
 // just new ASCII PublicIds. OpenAPI bounds Unicode characters; PostgreSQL
@@ -41,10 +43,17 @@ function projectionText(value: unknown, maximum: number): value is string {
     !value.includes("\u0000") && !/\p{Cs}/u.test(value);
 }
 
+// Necessary consistency of an owner receipt, not a local edit authorization:
+// an inactive Store-scoped offer may still lack durable creation provenance.
+function inactiveStoreDraft(offer: MerchantCatalogOffer): boolean {
+  return offer.productScope !== "SHARED" && !offer.productActive && !offer.variantSellable &&
+    !offer.requiredAttributesValid && !offer.published && !offer.available;
+}
+
 function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | undefined {
-  const v = ownerRecord(value);
-  if (!v || !isPublicId(storeId) || !exactOwnerKeys(v, [
-    "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion",
+  const v = captureJsonRecord(value);
+  if (!v || !isPublicId(storeId) || !exactJsonKeys(v, [
+    "id", "storeId", "productId", "name", "variantId", "priceYer", "stockUnits", "draftVersion", "draftEditable",
     "productActive", "variantSellable", "requiredAttributesValid", "published", "available",
     ...(v.productScope === undefined ? [] : ["productScope"]),
   ])) return;
@@ -52,12 +61,14 @@ function parseOffer(value: unknown, storeId: string): MerchantCatalogOffer | und
     (v.productScope !== undefined && v.productScope !== "SHARED" && v.productScope !== "STORE_SCOPED") ||
     !projectionText(v.productId, 128) || !projectionText(v.variantId, 128) ||
     !projectionText(v.name, 160) || normalizeMerchantCatalogDraftName(v.name).length === 0 ||
-    typeof v.priceYer !== "string" || !money.test(v.priceYer) || BigInt(v.priceYer) > 9223372036854775807n ||
+    !isDshInt64Yer(v.priceYer, true) ||
     typeof v.stockUnits !== "number" || !Number.isInteger(v.stockUnits) || v.stockUnits < 0 || v.stockUnits > 2147483647 ||
     typeof v.draftVersion !== "number" || !Number.isSafeInteger(v.draftVersion) || v.draftVersion < 1 ||
-    !["productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
+    !["draftEditable", "productActive", "variantSellable", "requiredAttributesValid", "published", "available"]
       .every(k => typeof v[k] === "boolean")) return;
-  return { ...v } as MerchantCatalogOffer;
+  const offer = { ...v } as MerchantCatalogOffer;
+  if (offer.draftEditable && (!inactiveStoreDraft(offer) || offer.draftVersion >= Number.MAX_SAFE_INTEGER)) return;
+  return offer;
 }
 export type MerchantCatalogStatus = "published" | "unpublished" | "available" | "unavailable" | "stockout";
 
@@ -78,11 +89,11 @@ function matchesStatus(offer: MerchantCatalogOffer, status: MerchantCatalogStatu
   }
 }
 
-type CatalogPageOptions = {
+type CatalogPageOptions<Status extends string = MerchantCatalogStatus> = {
   cursor?: string;
   limit?: number;
   query?: string;
-  status?: MerchantCatalogStatus;
+  status?: Status;
 };
 
 const defaultCatalogPageSize = 20;
@@ -95,42 +106,44 @@ export function validMerchantCatalogSearch(query: string): boolean {
   return typeof query === "string" && Array.from(query).length <= 80 && !query.includes("\u0000") && !/[\uD800-\uDFFF]/u.test(query);
 }
 
-function validCatalogPageScope(actorId: string, storeId: string, options: CatalogPageOptions): boolean {
+function validCatalogPageScope<Status extends string>(actorId: string, storeId: string, options: CatalogPageOptions<Status>,
+  validStatus: (value: unknown) => value is Status): boolean {
   return isIdentityActorId(actorId) && isPublicId(storeId) &&
     (options.query === undefined || validMerchantCatalogSearch(options.query)) &&
-    (options.status === undefined || validMerchantCatalogStatus(options.status)) &&
+    (options.status === undefined || validStatus(options.status)) &&
     (options.cursor === undefined || isPublicId(options.cursor)) &&
     (options.limit === undefined || (Number.isInteger(options.limit) && options.limit >= 1 && options.limit <= maxCatalogPageSize));
 }
 
-type CatalogRequestOptions = CatalogPageOptions & { signal?: AbortSignal };
+type CatalogRequestOptions<Status extends string = MerchantCatalogStatus> = CatalogPageOptions<Status> & { signal?: AbortSignal };
 
-function captureCatalogPageOptions(actorId: string, storeId: string, options: unknown): Readonly<CatalogRequestOptions> | undefined {
-  const fields = ownerRecord(options);
+function captureCatalogPageOptions<Status extends string>(actorId: string, storeId: string, options: unknown,
+  validStatus: (value: unknown) => value is Status): Readonly<CatalogRequestOptions<Status>> | undefined {
+  const fields = captureJsonRecord(options);
   if (!fields || Object.keys(fields).some(key => !["cursor", "limit", "query", "status", "signal"].includes(key))) return;
-  const captured = { ...fields } as CatalogRequestOptions;
-  return validCatalogPageScope(actorId, storeId, captured) ? Object.freeze(captured) : undefined;
+  const captured = { ...fields } as CatalogRequestOptions<Status>;
+  return validCatalogPageScope(actorId, storeId, captured, validStatus) ? Object.freeze(captured) : undefined;
 }
 
 export function prepareMerchantCatalogPage(actorId: string, storeId: string, options: CatalogRequestOptions = {}): Readonly<CatalogRequestOptions> {
-  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validMerchantCatalogStatus);
   if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
   return captured;
 }
 
 function parseCatalogPage<T>(
-  payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions> | undefined,
+  payload: unknown, actorId: string, storeId: string, captured: Readonly<CatalogRequestOptions<string>> | undefined,
   admit: (raw: unknown) => { item: T; key: string } | undefined,
 ): Readonly<{ actorId: string; storeId: string; items: T[]; nextCursor?: string }> {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   if (!captured || !value ||
-    !exactOwnerKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
+    !exactJsonKeys(value, Object.hasOwn(value, "nextCursor") ? ["actorId", "storeId", "items", "nextCursor"] :
       ["actorId", "storeId", "items"]) ||
     value.actorId !== actorId || value.storeId !== storeId) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const limit = captured.limit ?? defaultCatalogPageSize;
-  const rows = ownerList(value.items, limit);
+  const rows = captureJsonArray(value.items, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const items: T[] = [];
   let last = captured.cursor ?? "";
@@ -148,7 +161,7 @@ function parseCatalogPage<T>(
 export function parseMerchantCatalogPage(
   payload: unknown, actorId: string, storeId: string, options: CatalogPageOptions = {},
 ): MerchantCatalogPage {
-  const captured = captureCatalogPageOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validMerchantCatalogStatus);
   return parseCatalogPage(payload, actorId, storeId, captured, raw => {
     const item = parseOffer(raw, storeId);
     if (!item || (captured?.status !== undefined && !matchesStatus(item, captured.status))) return;
@@ -156,7 +169,7 @@ export function parseMerchantCatalogPage(
   });
 }
 
-function catalogPagePath(template: string, storeId: string, captured: Readonly<CatalogRequestOptions>): string {
+function catalogPagePath(template: string, storeId: string, captured: Readonly<CatalogRequestOptions<string>>): string {
   const path = template.replace("{storeID}", storeId);
   const params = new URLSearchParams();
   if (captured.limit !== undefined) params.set("limit", String(captured.limit));
@@ -178,26 +191,28 @@ export async function listMerchantCatalog(
 
 export type MerchantSharedCatalogVariant = Readonly<{ productId: string; variantId: string; name: string; offerId: string | null }>;
 export type MerchantSharedCatalogPage = Readonly<{ actorId: string; storeId: string; items: MerchantSharedCatalogVariant[]; nextCursor?: string }>;
-type SharedCatalogOptions = Omit<CatalogRequestOptions, "status">;
+type MerchantSharedCatalogStatus = "offered" | "not-offered";
+type SharedCatalogOptions = CatalogRequestOptions<MerchantSharedCatalogStatus>;
 
-function captureSharedCatalogOptions(actorId: string, storeId: string, input: unknown): Readonly<SharedCatalogOptions> | undefined {
-  const captured = captureCatalogPageOptions(actorId, storeId, input);
-  return captured && !Object.hasOwn(captured, "status") ? captured : undefined;
+function validSharedCatalogStatus(value: unknown): value is MerchantSharedCatalogStatus {
+  return value === "offered" || value === "not-offered";
 }
 export function prepareMerchantSharedCatalogPage(actorId: string, storeId: string, options: SharedCatalogOptions = {}): Readonly<SharedCatalogOptions> {
-  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validSharedCatalogStatus);
   if (!captured) throw new DshPublicError(400, "INVALID_REQUEST");
   return captured;
 }
 
 export function parseMerchantSharedCatalogPage(payload: unknown, actorId: string, storeId: string, options: SharedCatalogOptions = {}): MerchantSharedCatalogPage {
-  const captured = captureSharedCatalogOptions(actorId, storeId, options);
+  const captured = captureCatalogPageOptions(actorId, storeId, options, validSharedCatalogStatus);
   const offers = new Set<string>();
   return parseCatalogPage(payload, actorId, storeId, captured, raw => {
-    const row = ownerRecord(raw);
-    if (!row || !exactOwnerKeys(row, ["productId", "variantId", "name", "offerId"]) ||
+    const row = captureJsonRecord(raw);
+    if (!row || !exactJsonKeys(row, ["productId", "variantId", "name", "offerId"]) ||
       !isPublicId(row.productId) || !isPublicId(row.variantId) || !catalogText(row.name, 160) ||
-      (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId)))) return;
+      (row.offerId !== null && (!isPublicId(row.offerId) || offers.has(row.offerId))) ||
+      (captured?.status === "offered" && row.offerId === null) ||
+      (captured?.status === "not-offered" && row.offerId !== null)) return;
     if (row.offerId !== null) offers.add(row.offerId);
     return { item: { productId: row.productId, variantId: row.variantId, name: row.name, offerId: row.offerId }, key: row.variantId };
   });
@@ -220,7 +235,6 @@ export type MerchantCatalogDraftResult = Readonly<{
   offer: MerchantCatalogOffer;
   replay: boolean;
 }>;
-const operation = /^[A-Za-z0-9._-]{8,128}$/;
 
 export function normalizeMerchantCatalogDraftName(name: string): string {
   // The DSH draft writer uses Go strings.TrimSpace, which uses Unicode White_Space.
@@ -231,18 +245,16 @@ function draftFields(value: Record<string, unknown>): MerchantCatalogDraftChange
   const { operationId, name, priceYer, stockUnits } = value;
   if (typeof name !== "string" || typeof operationId !== "string") return;
   const normalized = normalizeMerchantCatalogDraftName(name);
-  if (!operation.test(operationId) || normalized.length === 0 || [...normalized].length > 160 ||
-    /[\p{Cc}\p{Cs}]/u.test(normalized) ||
-    typeof priceYer !== "string" || !/^[1-9][0-9]{0,18}$/.test(priceYer) ||
-    BigInt(priceYer) > 9223372036854775807n ||
+  if (!isDshOperationId(operationId) || !catalogText(normalized, 160) ||
+    !isDshInt64Yer(priceYer) ||
     typeof stockUnits !== "number" || !Number.isInteger(stockUnits) ||
     stockUnits < 0 || stockUnits > 2147483647) return;
   return { operationId, name, priceYer, stockUnits };
 }
 const draftKeys = ["operationId", "name", "priceYer", "stockUnits"];
 function captureDraft(input: unknown): MerchantCatalogDraftChange | undefined {
-  const value = ownerRecord(input);
-  return value && exactOwnerKeys(value, draftKeys) ? draftFields(value) : undefined;
+  const value = captureJsonRecord(input);
+  return value && exactJsonKeys(value, draftKeys) ? draftFields(value) : undefined;
 }
 export function prepareMerchantCatalogDraft(input: MerchantCatalogDraftChange): MerchantCatalogDraftChange {
   const captured = captureDraft(input);
@@ -255,16 +267,15 @@ export function validMerchantCatalogDraft(input: MerchantCatalogDraftChange): bo
 export function parseMerchantCatalogDraftResult(
   payload: unknown, storeId: string, input: MerchantCatalogDraftChange,
 ): MerchantCatalogDraftResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const offer = parseOffer(value?.offer, storeId);
-  if (!value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
+  if (!value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraft(input);
-  if (!command || offer.productScope === "SHARED" || offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
+  if (!command || offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
     offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.draftVersion !== 1 || offer.published || offer.available || offer.productActive ||
-    offer.variantSellable || offer.requiredAttributesValid) {
+    offer.draftVersion !== 1 || !offer.draftEditable) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { offer, replay: value.replay };
@@ -286,8 +297,8 @@ export type MerchantCatalogDraftEditChange = Readonly<MerchantCatalogDraftChange
 export type MerchantCatalogDraftEditResult = MerchantCatalogDraftResult;
 
 function captureDraftEdit(input: unknown): MerchantCatalogDraftEditChange | undefined {
-  const value = ownerRecord(input);
-  if (!value || !exactOwnerKeys(value, [...draftKeys, "expectedVersion"])) return;
+  const value = captureJsonRecord(input);
+  if (!value || !exactJsonKeys(value, [...draftKeys, "expectedVersion"])) return;
   const command = draftFields(value);
   const { expectedVersion } = value;
   if (!command || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
@@ -306,18 +317,17 @@ export function parseMerchantCatalogDraftEditResult(
   payload: unknown, storeId: string, offerId: string,
   input: MerchantCatalogDraftEditChange,
 ): MerchantCatalogDraftEditResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const offer = parseOffer(value?.offer, storeId);
-  if (!value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
+  if (!value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" || !offer) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   const command = captureDraftEdit(input);
-  if (!command || offer.productScope === "SHARED" || offer.id !== offerId ||
+  if (!command || !inactiveStoreDraft(offer) || offer.id !== offerId ||
     offer.draftVersion !== command.expectedVersion + 1 ||
+    offer.draftEditable !== (offer.draftVersion < Number.MAX_SAFE_INTEGER) ||
     offer.name !== normalizeMerchantCatalogDraftName(command.name) ||
-    offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.published || offer.available || offer.productActive ||
-    offer.variantSellable || offer.requiredAttributesValid) {
+    offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
   return { offer, replay: value.replay };
@@ -347,9 +357,9 @@ export type MerchantInventorySummary = Readonly<{
 export function parseMerchantInventorySummary(
   payload: unknown, actorId: string, storeId: string,
 ): MerchantInventorySummary {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const counts = ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"];
-  if (!value || !exactOwnerKeys(value, ["actorId", "storeId", ...counts]) ||
+  if (!value || !exactJsonKeys(value, ["actorId", "storeId", ...counts]) ||
     !isIdentityActorId(actorId) || !isPublicId(storeId) ||
     value.actorId !== actorId || value.storeId !== storeId ||
     !counts.every(name => typeof value[name] === "number" &&
@@ -394,14 +404,7 @@ export type MerchantCatalogDraftHistoryPage = Readonly<{
   nextBeforeVersion?: string;
 }>;
 
-function validHistoryVersion(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,15}$/.test(value) &&
-    BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
-}
-function validHistoryMoney(value: unknown, positive: boolean): boolean {
-  return typeof value === "string" && money.test(value) && BigInt(value) <= 9223372036854775807n &&
-    (!positive || value !== "0");
-}
+
 function validHistoryStock(value: unknown): boolean {
   return typeof value === "number" && Number.isInteger(value) && value >= 0 && value <= 2147483647;
 }
@@ -411,29 +414,29 @@ function validHistoryTime(value: unknown): boolean {
   return Number.isFinite(stamp) && new Date(stamp).toISOString().slice(0, 19) === value.slice(0, 19);
 }
 function parseHistoryEntry(value: unknown): MerchantCatalogDraftHistoryEntry | undefined {
-  const v = ownerRecord(value);
-  if (!v || !exactOwnerKeys(v, ["version", "previousPriceYer", "priceYer", "previousStockUnits", "stockUnits", "committedAt"]) ||
+  const v = captureJsonRecord(value);
+  if (!v || !exactJsonKeys(v, ["version", "previousPriceYer", "priceYer", "previousStockUnits", "stockUnits", "committedAt"]) ||
     typeof v.version !== "number" || !Number.isSafeInteger(v.version) || v.version < 2 ||
-    !validHistoryMoney(v.previousPriceYer, false) || !validHistoryMoney(v.priceYer, true) ||
+    !isDshInt64Yer(v.previousPriceYer, true) || !isDshInt64Yer(v.priceYer) ||
     !validHistoryStock(v.previousStockUnits) || !validHistoryStock(v.stockUnits) || !validHistoryTime(v.committedAt)) return;
   return { ...v } as MerchantCatalogDraftHistoryEntry;
 }
 function validHistoryScope(actorId: string, storeId: string, offerId: string, limit: number, beforeVersion?: string): boolean {
   return isIdentityActorId(actorId) && isPublicId(storeId) &&
     isPublicId(offerId) && Number.isInteger(limit) && limit >= 1 && limit <= 50 &&
-    (beforeVersion === undefined || validHistoryVersion(beforeVersion));
+    (beforeVersion === undefined || isDshSafeVersionCursor(beforeVersion));
 }
 export function parseMerchantCatalogDraftHistory(
   payload: unknown, actorId: string, storeId: string, offerId: string, limit = 20, beforeVersion?: string,
 ): MerchantCatalogDraftHistoryPage {
-  const v = ownerRecord(payload);
+  const v = captureJsonRecord(payload);
   if (!validHistoryScope(actorId, storeId, offerId, limit, beforeVersion) || !v ||
-    !exactOwnerKeys(v, Object.hasOwn(v, "nextBeforeVersion") ? ["actorId", "storeId", "offerId", "entries", "nextBeforeVersion"] :
+    !exactJsonKeys(v, Object.hasOwn(v, "nextBeforeVersion") ? ["actorId", "storeId", "offerId", "entries", "nextBeforeVersion"] :
       ["actorId", "storeId", "offerId", "entries"]) ||
     v.actorId !== actorId || v.storeId !== storeId || v.offerId !== offerId) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  const rows = ownerList(v.entries, limit);
+  const rows = captureJsonArray(v.entries, limit);
   if (!rows) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const entries: MerchantCatalogDraftHistoryEntry[] = [];
   let previous = beforeVersion === undefined ? Infinity : Number(beforeVersion);
@@ -444,7 +447,7 @@ export function parseMerchantCatalogDraftHistory(
     previous = entry.version;
   }
   if (!Object.hasOwn(v, "nextBeforeVersion")) return { actorId, storeId, offerId, entries };
-  if (!validHistoryVersion(v.nextBeforeVersion) || entries.length !== limit || v.nextBeforeVersion !== String(previous)) {
+  if (!isDshSafeVersionCursor(v.nextBeforeVersion) || entries.length !== limit || v.nextBeforeVersion !== String(previous)) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   return { actorId, storeId, offerId, entries, nextBeforeVersion: v.nextBeforeVersion };
@@ -453,7 +456,7 @@ export async function readMerchantCatalogDraftHistory(
   origin: string, storeId: string, offerId: string, actorId: string, bearer: string,
   options: { limit?: number; beforeVersion?: string; signal?: AbortSignal } = {},
 ): Promise<MerchantCatalogDraftHistoryPage> {
-  const fields = ownerRecord(options);
+  const fields = captureJsonRecord(options);
   if (!fields || Object.keys(fields).some(key => !["limit", "beforeVersion", "signal"].includes(key))) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
@@ -473,8 +476,8 @@ export async function readMerchantCatalogDraftHistory(
 export type MerchantSharedOfferChange = MerchantCatalogDraftChange & Readonly<{ variantId: string }>;
 
 function captureSharedOffer(input: unknown): MerchantSharedOfferChange | undefined {
-  const value = ownerRecord(input);
-  if (!value || !exactOwnerKeys(value, [...draftKeys, "variantId"]) ||
+  const value = captureJsonRecord(input);
+  if (!value || !exactJsonKeys(value, [...draftKeys, "variantId"]) ||
     !isPublicId(value.variantId) || !catalogText(value.name, 160)) return;
   const draft = draftFields(value);
   if (!draft) return;
@@ -488,13 +491,13 @@ export function prepareMerchantSharedOffer(input: MerchantSharedOfferChange): Me
 }
 
 export function parseMerchantSharedOfferResult(payload: unknown, storeId: string, input: MerchantSharedOfferChange): MerchantCatalogDraftResult {
-  const value = ownerRecord(payload);
+  const value = captureJsonRecord(payload);
   const command = captureSharedOffer(input);
   const offer = parseOffer(value?.offer, storeId);
-  if (!command || !value || !exactOwnerKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
+  if (!command || !value || !exactJsonKeys(value, ["offer", "replay"]) || typeof value.replay !== "boolean" ||
     !offer || offer.productScope !== "SHARED" || !isPublicId(offer.productId) || offer.variantId !== command.variantId ||
     offer.name !== command.name || offer.priceYer !== command.priceYer || offer.stockUnits !== command.stockUnits ||
-    offer.draftVersion !== 1 || offer.published || offer.available ||
+    offer.draftVersion !== 1 || offer.draftEditable || offer.published || offer.available ||
     !offer.productActive || !offer.variantSellable || !offer.requiredAttributesValid) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
@@ -507,4 +510,53 @@ export async function attachMerchantSharedVariant(origin: string, storeId: strin
   const path = dshOperations.attachCurrentMerchantSharedVariant.path.replace("{storeID}", storeId);
   const body = await privateOwnerRequest(origin, path, bearer, "POST", command, signal, [200, 201]);
   return parseMerchantSharedOfferResult(body, storeId, command);
+}
+
+export function createBrowserMerchantCatalog(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant"]);
+  const actorId = admitted.actorId;
+  function storePath(operation: keyof typeof dshOperations, storeId: string) {
+    if (!isPublicId(storeId)) throw new DshPublicError(400,"INVALID_REQUEST");
+    return dshOperations[operation].path.replace("{storeID}",storeId);
+  }
+  function offerPath(operation: keyof typeof dshOperations, storeId: string, offerId: string) {
+    if (!isPublicId(offerId)) throw new DshPublicError(400,"INVALID_REQUEST");
+    return storePath(operation,storeId).replace("{offerID}",offerId);
+  }
+  return {
+    list(storeId: string, signal: AbortSignal, options: CatalogRequestOptions = {}) {
+      const id = "listCurrentMerchantStoreCatalog", captured = prepareMerchantCatalogPage(actorId,storeId,options);
+      return execute(signal,id,catalogPagePath(dshOperations[id].path,storeId,captured),undefined,
+        value=>parseMerchantCatalogPage(value,actorId,storeId,captured),catalogPageByteLimit);
+    },
+    shared(storeId: string, signal: AbortSignal, options: SharedCatalogOptions = {}) {
+      const id = "listCurrentMerchantSharedVariants", captured = prepareMerchantSharedCatalogPage(actorId,storeId,options);
+      return execute(signal,id,catalogPagePath(dshOperations[id].path,storeId,captured),undefined,
+        value=>parseMerchantSharedCatalogPage(value,actorId,storeId,captured),catalogPageByteLimit);
+    },
+    create(storeId: string, change: MerchantCatalogDraftChange, signal: AbortSignal) {
+      const id = "createCurrentMerchantCatalogDraft", command=prepareMerchantCatalogDraft(change);
+      return execute(signal,id,storePath(id,storeId),command,value=>parseMerchantCatalogDraftResult(value,storeId,command));
+    },
+    attach(storeId: string, change: MerchantSharedOfferChange, signal: AbortSignal) {
+      const id = "attachCurrentMerchantSharedVariant", command=prepareMerchantSharedOffer(change);
+      return execute(signal,id,storePath(id,storeId),command,value=>parseMerchantSharedOfferResult(value,storeId,command));
+    },
+    edit(storeId: string, offerId: string, change: MerchantCatalogDraftEditChange, signal: AbortSignal) {
+      const id = "updateCurrentMerchantCatalogDraft", command=prepareMerchantCatalogDraftEdit(change);
+      return execute(signal,id,offerPath(id,storeId,offerId),command,value=>parseMerchantCatalogDraftEditResult(value,storeId,offerId,command));
+    },
+    inventory(storeId: string, signal: AbortSignal) {
+      const id = "readCurrentMerchantInventorySummary";
+      return execute(signal,id,storePath(id,storeId),undefined,value=>parseMerchantInventorySummary(value,actorId,storeId));
+    },
+    history(storeId: string, offerId: string, signal: AbortSignal, before?: string) {
+      const id="readCurrentMerchantCatalogDraftHistory",limit=20;
+      if (!validHistoryScope(actorId,storeId,offerId,limit,before)) throw new DshPublicError(400,"INVALID_REQUEST");
+      const query=new URLSearchParams({limit:String(limit)});
+      if(before!==undefined)query.set("beforeVersion",before);
+      return execute(signal,id,offerPath(id,storeId,offerId)+"?"+query.toString(),undefined,
+        value=>parseMerchantCatalogDraftHistory(value,actorId,storeId,offerId,limit,before));
+    },
+  };
 }

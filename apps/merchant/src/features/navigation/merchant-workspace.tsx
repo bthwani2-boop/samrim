@@ -3,7 +3,7 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
 import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
 import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
-import { useState } from "react";
+import { useLocalSearchParams, useRouter } from "expo-router";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
@@ -13,20 +13,18 @@ import WalletScreen from "../finance/wallet-screen";
 import InsightsScreen from "../insights/insights-screen";
 import MerchantStoreRegistration from "../onboarding/merchant-store-registration";
 import MerchantOrdersScreen from "../orders/merchant-orders-screen";
-import MerchantStoreDirectory from "./merchant-store-directory";
+import MerchantStoreDirectory from "../stores/merchant-store-directory";
+import { type MerchantDirectoryFilters, type MerchantPublicationFilter, merchantStoreSummary } from "../stores/store-directory-model";
 import {
-  defaultMerchantDirectoryFilters,
-  type MerchantPublicationFilter,
   type MerchantSection,
-  type MerchantWorkspaceLocation,
   merchantMobileSections,
   merchantNavigation,
-  merchantStoreSummary,
-  navigateMerchantWorkspace,
-  workspaceStoreId,
+  merchantRouteSelection,
+  merchantSectionPaths,
 } from "./merchant-workspace-model";
 
-export default function MerchantWorkspace({ access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+export default function MerchantWorkspace({ section, access, actorId, stores, onRefresh, onSignOut }: Readonly<{
+  section: MerchantSection;
   access: MerchantWorkspaceAccess;
   actorId: string;
   stores: MerchantDSHStanding["stores"];
@@ -36,27 +34,31 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
   const { theme } = useMobileAppearance();
   const { desktop } = usePrimaryNavigation();
   const web = Platform.OS === "web";
-  const webNavigation = merchantNavigation.filter(item => item.id !== "more");
-  const [location, setLocation] = useState<MerchantWorkspaceLocation>({ section: "home" });
-  const { section } = location;
-  const target = "target" in location ? location.target : undefined;
-  const scopedStoreId = workspaceStoreId(target, actorId, stores);
-  const returnTo = "returnTo" in location ? location.returnTo : undefined;
+  const router = useRouter();
+  const params = useLocalSearchParams();
+  const { storeId: scopedStoreId, invalidStore, invalidStatus, status, filters } = merchantRouteSelection(params, stores);
   const staffStore = section === "staff" ? stores.find(store => store.id === scopedStoreId) : undefined;
-  const navigate = (action: Parameters<typeof navigateMerchantWorkspace>[3]) => {
-    setLocation(previous => navigateMerchantWorkspace(previous, actorId, stores, action));
+  const owns = (storeId: string) => Boolean(actorId) && stores.some(store => store.id === storeId);
+  const openSection = (next: MerchantSection) => { if (next !== section) router.push(merchantSectionPaths[next]); };
+  const openStores = (publication: MerchantPublicationFilter) => router.push({ pathname: "/store", params: { publication } });
+  const openStore = (storeId: string) => { if (owns(storeId)) router.push({ pathname: "/store", params: { ...(section === "stores" ? filters : {}), storeId } }); };
+  const selectStore = (storeId: string) => {
+    if (owns(storeId) && storeId !== scopedStoreId) router.replace({ pathname: merchantSectionPaths[section], params: { storeId } });
   };
-  const openSection = (next: MerchantSection) => navigate({ type: "section", section: next });
-  const openStores = (publication: MerchantPublicationFilter) => navigate({ type: "stores", publication });
-  const openStore = (storeId: string) => navigate({ type: "store", section: "stores", storeId });
-  const openStaff = (storeId: string) => navigate({ type: "store", section: "staff", storeId });
-  const openReport = (storeId: string) => navigate({ type: "store", section: "insights", storeId });
-  const openCatalog = (storeId: string, priceStockOnly = false) =>
-    navigate({ type: "store", section: priceStockOnly ? "inventory" : "products", storeId });
-  const openReportCatalog = (storeId: string, status: MerchantCatalogStatus | undefined) =>
-    navigate({ type: "report-catalog", storeId, status });
-  const backLabel = returnTo?.section === "insights" ? "العودة إلى التقرير" :
-    workspaceStoreId(returnTo?.target, actorId, stores) ? "العودة إلى تفاصيل المتجر" : "العودة إلى المتاجر";
+  const openStaff = (storeId: string) => {
+    if (section === "staff") selectStore(storeId);
+    else if (owns(storeId)) router.push({ pathname: "/employees", params: { storeId } });
+  };
+  const openReport = (storeId: string) => { if (owns(storeId)) router.push({ pathname: "/insights", params: { storeId } }); };
+  const openCatalog = (storeId: string, priceStockOnly = false) => {
+    if (owns(storeId)) router.push({ pathname: priceStockOnly ? "/products/quick-prices" : "/products", params: { storeId } });
+  };
+  const openReportCatalog = (storeId: string, status: MerchantCatalogStatus | undefined) => {
+    if (owns(storeId)) router.push({ pathname: "/products/quick-prices", params: { storeId, ...(status ? { status } : {}) } });
+  };
+  const changeFilters = (change: Partial<MerchantDirectoryFilters>) => { if (!scopedStoreId) router.setParams({ ...filters, ...change }); };
+  const closeStore = () => router.replace({ pathname: "/store", params: filters });
+  const back = () => { if (router.canGoBack()) router.back(); else router.replace("/store"); };
   const summary = merchantStoreSummary(stores);
   const selected = merchantNavigation.find(item => item.id === section) ?? merchantNavigation[0];
 
@@ -90,18 +92,6 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
     );
   };
 
-  const metric = (title: string, value: number, publication: MerchantPublicationFilter, label: string) => (
-    <Pressable key={title} accessibilityRole="button" accessibilityLabel={label}
-      accessibilityHint={`عدد المتاجر: ${value}`} onPress={() => openStores(publication)} style={{
-      flexGrow: 1, flexBasis: 120, minWidth: 110, padding: 16, gap: 8,
-      borderColor: theme.borderColor, borderWidth: 1, borderRadius: 14,
-      backgroundColor: theme.surface,
-    }}>
-      <Text style={{ color: theme.colorSecondary, textAlign: "auto" }}>{title}</Text>
-      <Text style={{ color: theme.color, fontSize: 27, fontWeight: "700", textAlign: "auto" }}>{value}</Text>
-    </Pressable>
-  );
-
   const showStores = (
     <Pressable accessibilityRole="button" onPress={() => openStores("all")}
       style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center",
@@ -125,11 +115,11 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             <View accessibilityRole="menu" style={{ gap: 16, marginTop: 18 }}>
               <View testID="merchant-navigation-group-operations" style={{ gap: 4 }}>
                 <Text style={{ color: theme.colorSecondary, fontSize: 12, paddingHorizontal: 14 }}>إدارة الأعمال</Text>
-                {webNavigation.filter(item => item.id !== "wallet" && item.id !== "account").map(item => navigationButton(item))}
+                {merchantNavigation.filter(item => item.id !== "wallet" && item.id !== "account" && item.id !== "more").map(item => navigationButton(item))}
               </View>
               <View testID="merchant-navigation-group-account" style={{ gap: 4 }}>
                 <Text style={{ color: theme.colorSecondary, fontSize: 12, paddingHorizontal: 14 }}>المالية والحساب</Text>
-                {webNavigation.filter(item => item.id === "wallet" || item.id === "account").map(item => navigationButton(item))}
+                {merchantNavigation.filter(item => item.id === "wallet" || item.id === "account" || item.id === "more").map(item => navigationButton(item))}
               </View>
             </View>
             <View style={{ marginTop: "auto", borderTopWidth: 1, borderColor: theme.borderColor, paddingTop: 14, gap: 4 }}>
@@ -161,33 +151,40 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             </View>
           </View>
 
-          {returnTo ? (
-            <Pressable accessibilityRole="button" accessibilityLabel={backLabel}
-              onPress={() => navigate({ type: "back" })}
+          {scopedStoreId && (section === "products" || section === "inventory" || section === "insights") ? (
+            <Pressable accessibilityRole="button" accessibilityLabel="العودة"
+              onPress={back}
               style={{ alignSelf: "flex-start", minHeight: 44, justifyContent: "center" }}>
-              <Text style={{ color: theme.interactiveText }}>{backLabel}</Text>
+              <Text style={{ color: theme.interactiveText }}>العودة</Text>
             </Pressable>
           ) : null}
 
-          {section === "home" ? (
+          {(invalidStore || invalidStatus) && ["stores", "products", "inventory", "staff", "insights", "wallet", "orders"].includes(section) ? (
+            <View style={{ gap: 12 }}>
+              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>المتجر أو التصفية المحددة غير متاحة لحسابك.</Text>
+              {showStores}
+            </View>
+          ) : section === "home" ? (
             <>
               {stores.length > 0 ? (
-                <>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
-                    {metric("متاجري", summary.total, "all", "عرض جميع المتاجر")}
-                    {metric("المتاجر المنشورة", summary.published, "published", "عرض المتاجر المنشورة")}
-                    {metric("غير المنشورة", summary.unpublished, "unpublished", "عرض المتاجر غير المنشورة")}
+                <View style={{ backgroundColor: theme.surface, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, padding: 14, gap: 8 }}>
+                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>متاجري</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
+                    {([
+                      ["all", "الكل", summary.total, "عرض جميع المتاجر"],
+                      ["published", "منشورة", summary.published, "عرض المتاجر المنشورة"],
+                      ["unpublished", "غير منشورة", summary.unpublished, "عرض المتاجر غير المنشورة"],
+                    ] as const).map(([publication, label, count, accessibleLabel]) => (
+                      <Pressable key={publication} accessibilityRole="button" accessibilityLabel={accessibleLabel}
+                        accessibilityHint={`عدد المتاجر: ${count}`} onPress={() => openStores(publication)}
+                        style={{ flexGrow: 1, flexBasis: 88, minHeight: 48, padding: 8, borderRadius: 8,
+                          backgroundColor: theme.background, gap: 2, justifyContent: "center" }}>
+                        <Text style={{ color: theme.color, fontSize: 21, fontWeight: "700", textAlign: "center" }}>{count}</Text>
+                        <Text style={{ color: theme.colorSecondary, textAlign: "center" }}>{label}</Text>
+                      </Pressable>
+                    ))}
                   </View>
-                  <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
-                    {showStores}
-                    <Pressable accessibilityRole="button" accessibilityLabel="إدارة المنتجات"
-                      onPress={() => openSection("products")}
-                      style={{ minHeight: 44, paddingHorizontal: 16, justifyContent: "center",
-                        borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
-                      <Text style={{ color: theme.interactiveText, fontWeight: "700" }}>إدارة المنتجات</Text>
-                    </Pressable>
-                  </View>
-                </>
+                </View>
               ) : null}
               {stores.length === 0 ? (
                 <View testID="merchant-onboarding-next-step" style={{ gap: 20 }}>
@@ -200,7 +197,7 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                   </View>
                   <View style={{ flexDirection: desktop ? "row" : "column", gap: 16, alignItems: "stretch" }}>
                     <View style={{ flex: 2, minWidth: 0 }}>
-                      <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
+                      <MerchantStoreRegistration access={access} actorId={actorId} onCreated={onRefresh} />
                     </View>
                     <View testID="merchant-onboarding-roadmap" style={{
                       flex: 1, minWidth: 0, backgroundColor: theme.surface, borderWidth: 1,
@@ -228,48 +225,44 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
                 </View>
               ) : (
                 <View style={{ gap: 12 }}>
-                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>إدارة متاجرك</Text>
-                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10 }}>
+                  <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>إدارة المتاجر</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 12 }}>
                     {stores.slice(0, 4).map(store => (
                       <View key={store.id} style={{
-                        flexGrow: 1, flexBasis: desktop ? 240 : "100%", minWidth: 0,
+                        flexGrow: 1, flexBasis: desktop ? 280 : "100%", minWidth: 0,
                         borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14,
-                        backgroundColor: theme.surface, padding: 16, gap: 10,
+                        backgroundColor: theme.surface, padding: 14, gap: 10,
                       }}>
                         <Text style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>{store.name}</Text>
-                        <Text style={{ color: theme.colorSecondary }}>
-                          {store.relation === "MARKETPLACE" ? "سوق بثواني" : "متجر مباشر"} · {store.published ? "منشور" : "غير منشور"}
-                        </Text>
+                        <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", gap: 8 }}>
+                          <Text style={{ color: theme.colorSecondary }}>{store.relation === "MARKETPLACE" ? "سوق بثواني" : "متجر مباشر"}</Text>
+                          <Text style={{ color: store.published ? theme.successText : theme.warningText, fontWeight: "600" }}>
+                            {store.published ? "منشور" : "غير منشور"}
+                          </Text>
+                        </View>
+                        <Pressable accessibilityRole="button" accessibilityLabel={`فتح متجر ${store.name}`}
+                          onPress={() => openStore(store.id)}
+                          style={{ minHeight: 48, justifyContent: "center", padding: 10, borderRadius: 10, backgroundColor: theme.actionBackground }}>
+                          <Text style={{ color: theme.onAction, fontWeight: "700", textAlign: "center" }}>إدارة المتجر</Text>
+                        </Pressable>
                         <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 8 }}>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`فتح متجر ${store.name}`}
-                            onPress={() => openStore(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, backgroundColor: theme.actionBackground }}>
-                            <Text style={{ color: theme.onAction, fontWeight: "700" }}>إدارة المتجر</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`منتجات متجر ${store.name}`}
-                            onPress={() => openCatalog(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>المنتجات</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`أسعار ومخزون متجر ${store.name}`}
-                            onPress={() => openCatalog(store.id, true)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>أسعار ومخزون المسودات</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`تقرير مخزون متجر ${store.name}`}
-                            onPress={() => openReport(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>تقرير المخزون</Text>
-                          </Pressable>
-                          <Pressable accessibilityRole="button" accessibilityLabel={`موظفو متجر ${store.name}`}
-                            onPress={() => openStaff(store.id)}
-                            style={{ minHeight: 44, justifyContent: "center", paddingHorizontal: 12, borderRadius: 8, borderWidth: 1, borderColor: theme.borderColor }}>
-                            <Text style={{ color: theme.interactiveText }}>الموظفون</Text>
-                          </Pressable>
+                          {([
+                            ["المنتجات", `منتجات متجر ${store.name}`, () => openCatalog(store.id)],
+                            ["أسعار ومخزون المسودات", `أسعار ومخزون متجر ${store.name}`, () => openCatalog(store.id, true)],
+                            ["تقرير المخزون", `تقرير مخزون متجر ${store.name}`, () => openReport(store.id)],
+                            ["الموظفون", `موظفو متجر ${store.name}`, () => openStaff(store.id)],
+                          ] as const).map(([label, accessibleLabel, action]) => (
+                            <Pressable key={label} accessibilityRole="button" accessibilityLabel={accessibleLabel} onPress={action}
+                              style={{ flexGrow: 1, flexBasis: "44%", minWidth: 120, minHeight: 48, padding: 8,
+                                justifyContent: "center", borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
+                              <Text style={{ color: theme.interactiveText, fontWeight: "600", textAlign: "center" }}>{label}</Text>
+                            </Pressable>
+                          ))}
                         </View>
                       </View>
                     ))}
                   </View>
+                  {stores.length > 4 ? showStores : null}
                 </View>
               )}
             </>
@@ -277,28 +270,18 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             <>
               <MerchantStoreDirectory key={JSON.stringify([actorId, scopedStoreId])}
                 access={access} actorId={actorId} stores={stores}
-                filters={{
-                  query: location.query ?? defaultMerchantDirectoryFilters.query,
-                  publication: location.publication ?? defaultMerchantDirectoryFilters.publication,
-                  relation: location.relation ?? defaultMerchantDirectoryFilters.relation,
-                }}
+                filters={filters}
                 selectedStoreId={scopedStoreId}
-                onFilterChange={filters => navigate({ type: "directory-filter", filters })}
-                onOpenStore={openStore} onCloseStore={() => navigate({ type: "directory-list" })}
+                onFilterChange={changeFilters}
+                onOpenStore={openStore} onCloseStore={closeStore}
                 onOpenCatalog={openCatalog} onOpenReport={openReport} onRefresh={onRefresh} />
-              <MerchantStoreRegistration actorId={actorId} onCreated={onRefresh} />
+              <MerchantStoreRegistration access={access} actorId={actorId} onCreated={onRefresh} />
             </>
           ) : section === "products" || section === "inventory" ? (
-            target && !scopedStoreId ? (
-              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
-                المتجر المحدد لم يعد متاحًا لحسابك.
-              </Text>
-            ) : (
-              <MerchantPrivateCatalog access={access}
-                key={JSON.stringify([actorId, section, scopedStoreId, location.status])}
-                actorId={actorId} stores={stores} initialStoreId={scopedStoreId}
-                initialStatus={location.status} inventoryOnly={section === "inventory"} />
-            )
+            <MerchantPrivateCatalog access={access}
+              key={JSON.stringify([actorId, section, scopedStoreId, status])}
+              actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore}
+              initialStatus={status} inventoryOnly={section === "inventory"} />
           ) : section === "staff" ? (
             <View style={{ gap: 12 }}>
               <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 19, fontWeight: "700" }}>اختر المتجر لإدارة الموظفين</Text>
@@ -321,45 +304,26 @@ export default function MerchantWorkspace({ access, actorId, stores, onRefresh, 
             </View>
           ) : section === "insights" ? (
             <InsightsScreen access={access} key={JSON.stringify([actorId, scopedStoreId])} actorId={actorId} stores={stores}
-              initialStoreId={scopedStoreId} onOpenCatalog={openReportCatalog} />
-          ) : section === "orders" && !web ? (
-            <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} />
+              storeId={scopedStoreId} onSelectStore={selectStore} onOpenCatalog={openReportCatalog} />
+          ) : section === "orders" ? (
+            <MerchantOrdersScreen key={actorId} access={access} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
           ) : section === "wallet" ? (
-            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} />
-          ) : section === "account" ? (
+            <WalletScreen access={access} key={actorId} actorId={actorId} stores={stores} storeId={scopedStoreId} onSelectStore={selectStore} />
+          ) : section === "account" || section === "more" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
               <DeviceNotificationSettings testIdPrefix="merchant" />
+              {section === "more" ? merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
+                .map(item => navigationButton(item)) : null}
             </View>
-          ) : section === "more" && !web ? (
-            <View style={{ gap: 10 }}>
-              <AppearancePreferences />
-              <DeviceNotificationSettings testIdPrefix="merchant" />
-              {merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
-                .map(item => navigationButton(item))}
-            </View>
-          ) : (
-            <View testID="merchant-section-unavailable" style={{
-              padding: 24, borderWidth: 1, borderColor: theme.borderColor,
-              borderRadius: 14, gap: 10, backgroundColor: theme.surface,
-            }}>
-              <Text accessibilityRole="alert" style={{ color: theme.warningText, fontSize: 18, fontWeight: "700" }}>
-                هذه الوظيفة غير متاحة حاليًا
-              </Text>
-              <Text style={{ color: theme.colorSecondary }}>
-                {section === "orders" ? "لم تُفعّل إدارة الطلبات بعد. يمكنك متابعة إعداد متجرك ومنتجاته." :
-                  "لم تُفعّل الأرصدة والمستحقات بعد. لن تُعرض مبالغ غير مؤكدة."}
-              </Text>
-              {showStores}
-            </View>
-          )}
+          ) : null}
         </ScrollView>
       </View>
       {!desktop && web ? (
         <ScrollView horizontal keyboardShouldPersistTaps="handled" style={{
           flexGrow: 0, backgroundColor: theme.surface, borderTopWidth: 1, borderColor: theme.borderColor,
         }} contentContainerStyle={{ gap: 4, padding: 4, alignItems: "center" }}>
-          {webNavigation.map(item => navigationButton(item))}
+          {merchantNavigation.map(item => navigationButton(item))}
         </ScrollView>
       ) : !desktop ? (
         <View accessibilityRole="tablist" style={{

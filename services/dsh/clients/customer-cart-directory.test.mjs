@@ -35,6 +35,47 @@ test("directory requires admitted actor and cursor and detaches owner rows", () 
   assert.throws(() => dsh.parseCustomerCartDirectory(inherited, actor), {status: 502});
 });
 
+test("browser directory confines the grant to DSH and drops replies after a family change", async t => {
+  const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  try {
+    const identity = "http://identity.bthwani.localhost:3211";
+    const owner = "http://dsh.bthwani.localhost:3212";
+    const grant = Buffer.alloc(68, 11).toString("base64url");
+    const familyId = "12345678-1234-4234-8234-123456789abc";
+    const session = { actorId: actor, role: "customer", sessionExpiresAt: new Date(Date.now() + 60_000).toISOString() };
+    const state = { enabled: true, session, renewalRequired: false, familyId };
+    const signal = new AbortController().signal;
+    const calls = [];
+    let replaced = false;
+    const reply = body => Response.json(body, { headers: { "Cache-Control": "no-store" } });
+    t.mock.method(globalThis, "fetch", async (url, init) => {
+      calls.push(String(url));
+      if (url === identity + "/v1/browser/sessions/current") {
+        assert.equal(init.credentials, "include");
+        return reply(replaced && calls.length === 4 ? { ...state, familyId: "12345678-1234-4234-8234-123456789abd" } : state);
+      }
+      if (url === identity + "/v1/browser/sessions/owner-grant") {
+        assert.equal(init.headers["X-Session-Context"], "customer:" + actor + ":" + familyId);
+        return reply({ grant, expiresAt: new Date(Date.now() + 15_000).toISOString() });
+      }
+      assert.equal(url, owner + "/v1/carts");
+      assert.equal(init.headers.Authorization, "Bearer " + grant);
+      assert.equal(init.credentials, "omit");
+      return reply(page);
+    });
+    assert.deepEqual(await dsh.createBrowserCustomerCommerce(identity, owner, { ...session, familyId }).listCarts(signal), { value: page, expiresAt: Date.parse(session.sessionExpiresAt) });
+    assert.equal(calls.length, 4);
+    calls.length = 0;
+    replaced = true;
+    await assert.rejects(dsh.createBrowserCustomerCommerce(identity, owner, { ...session, familyId }).listCarts(signal), { status: 409 });
+    assert.equal(calls.length, 4);
+  } finally {
+    if (prior) Object.defineProperty(globalThis, "location", prior);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
 test("directory rejects invalid runtime selectors before dispatch", async t => {
   const mock = t.mock.method(globalThis, "fetch", async () => Response.json(page, {headers: {"Cache-Control":"no-store"}}));
   await assert.rejects(dsh.listCurrentCustomerCarts(origin, bearer, "customer\u0000a"), {status: 401});

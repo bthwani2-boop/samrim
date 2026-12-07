@@ -1,9 +1,12 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isIsolatedDshOrigin, isPublicId, ownerDateTimeParts } from "./client-core.ts";
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import type { CheckoutFulfillmentMode } from "./customer-checkout-review.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isDateTime, ownerDateTimeParts } from "./owner-datetime.ts";
+import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isPublicId } from "./wire-values.ts";
 
 const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
 const readyStages = {
@@ -20,7 +23,7 @@ export type OrderPreparation = Readonly<{
   version: number;
 }>;
 
-function isOrderId(value: unknown): value is string {
+export function isOrderId(value: unknown): value is string {
   return typeof value === "string" && value.length === 38 && /^order-[a-f0-9]{32}$/.test(value);
 }
 
@@ -82,11 +85,22 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-  const operation = storeId === undefined ? dshOperations.listCurrentCustomerOrders : dshOperations.listCurrentMerchantStoreOrders;
-  const route = storeId === undefined ? operation.path : operation.path.replace("{storeID}", storeId);
-  const path = after === undefined ? route : route + "?after=" + after;
-  const value = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 8192));
+  const value = await privateOwnerRequest(origin, directoryPath(storeId, after), bearer, "GET", undefined, signal, [200], 8192);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseDirectory(value, actorId, storeId, after);
+}
+
+function directoryPath(storeId: string | undefined, after?: string) {
+  if ((storeId !== undefined && !isPublicId(storeId)) || (after !== undefined && !isOrderId(after))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const route = storeId === undefined ? dshOperations.listCurrentCustomerOrders.path :
+    dshOperations.listCurrentMerchantStoreOrders.path.replace("{storeID}", storeId);
+  return after === undefined ? route : route + "?after=" + after;
+}
+
+function parseDirectory(raw: unknown, actorId: string, storeId: string | undefined, after?: string): CustomerOrderDirectory {
+  const value = captureJsonRecord(raw);
   const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   if (!value || value.actorId !== actorId || (storeId !== undefined && value.storeId !== storeId)) throw invalid();
   const hasCursor = Object.hasOwn(value, "nextCursor");
@@ -94,14 +108,14 @@ async function requestOrderDirectory(origin: string, bearer: string, actorId: st
   if (storeId !== undefined) keys.push("storeId");
   if (hasCursor) keys.push("nextCursor");
   const pageSize = 20;
-  const rows = ownerList(value.orders, pageSize);
-  if (!rows || !exactOwnerKeys(value, keys)) throw invalid();
+  const rows = captureJsonArray(value.orders, pageSize);
+  if (!rows || !exactJsonKeys(value, keys)) throw invalid();
   const seen = new Set<string>();
   let previous: DirectoryKey | undefined;
   if (after !== undefined) seen.add(after);
   const orders = rows.map(raw => {
-    const entry = ownerRecord(raw);
-    if (!entry || !exactOwnerKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
+    const entry = captureJsonRecord(raw);
+    if (!entry || !exactJsonKeys(entry, ["orderId", "storeId", "confirmedAt"])) throw invalid();
     if (!isOrderId(entry.orderId) || seen.has(entry.orderId) || !isPublicId(entry.storeId) ||
       (storeId !== undefined && entry.storeId !== storeId)) throw invalid();
     const { orderId, confirmedAt } = entry;
@@ -124,11 +138,19 @@ export async function readOrderPreparation(origin: string, bearer: string, store
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
   if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-  const operation = dshOperations.readOrderPreparation;
-  const path = operation.path.replace("{storeID}", storeId).replace("{orderID}", orderId);
-  const record = ownerRecord(await privateOwnerRequest(origin, path, bearer, operation.method, undefined, signal, [200], 4096));
+  const raw = await privateOwnerRequest(origin, preparationPath(storeId, orderId), bearer, "GET", undefined, signal, [200], 4096);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-  if (!record || !exactOwnerKeys(record, ["storeId", "orderId", "fulfillmentMode", "stage", "version"]) ||
+  return parsePreparation(raw, storeId, orderId);
+}
+
+function preparationPath(storeId: string, orderId: string) {
+  if (!isPublicId(storeId) || !isOrderId(orderId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  return dshOperations.readOrderPreparation.path.replace("{storeID}", storeId).replace("{orderID}", orderId);
+}
+
+function parsePreparation(raw: unknown, storeId: string, orderId: string): OrderPreparation {
+  const record = captureJsonRecord(raw);
+  if (!record || !exactJsonKeys(record, ["storeId", "orderId", "fulfillmentMode", "stage", "version"]) ||
       record.storeId !== storeId || record.orderId !== orderId) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   const { fulfillmentMode, stage, version } = record;
   if (typeof fulfillmentMode !== "string" || !Object.hasOwn(readyStages, fulfillmentMode) ||
@@ -139,4 +161,31 @@ export async function readOrderPreparation(origin: string, bearer: string, store
   const expectedStage = version === 4 ? readyStages[mode] : stages[version - 1];
   if (!expectedStage || stage !== expectedStage) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return { storeId, orderId, fulfillmentMode: mode, stage: expectedStage, version };
+}
+
+
+function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>["execute"]) {
+  return (signal: AbortSignal, storeId: string, orderId: string) =>
+    execute(signal, "readOrderPreparation", preparationPath(storeId, orderId), undefined,
+      raw => parsePreparation(raw, storeId, orderId), 4096);
+}
+
+/** Operator can read one scoped preparation milestone, not the customer directory. */
+export function createBrowserOperatorOrderPreparation(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  return browserPreparation(createBrowserDshAccess(identityOrigin, dshOrigin, session, ["operator"]).execute);
+}
+
+/** The same owner projections and validation serve native and browser reads.
+ * Browser grants are role-, destination-, operation- and family-bound. */
+export function createBrowserCustomerOrders(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["customer"]);
+  const { actorId } = admitted;
+
+  return {
+    list(signal: AbortSignal, after?: string) {
+      return execute(signal, "listCurrentCustomerOrders", directoryPath(undefined, after), undefined,
+        raw => parseDirectory(raw, actorId, undefined, after), 8192);
+    },
+    preparation: browserPreparation(execute),
+  };
 }

@@ -4,6 +4,7 @@ import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } 
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
+import ts from "typescript";
 import { canonicalGitEnvironment } from "../security/verify-secrets.mjs";
 import { moduleReferences, verifyApplicationBoundaries } from "./verify-application-boundaries.mjs";
 
@@ -26,6 +27,57 @@ test("Babel extracts actual module references, not comments, strings or JSX text
   assert.deepEqual(issues, []);
 });
 
+test("compiler dependency directives cannot create a parallel source admission path", t => {
+  const { root, put, check } = fixture(t);
+  const entry = "apps/customer/src/features/cart/reader.ts";
+  const foreign = "apps/merchant/src/features/cart/private.d.ts";
+  const typePackage = "node_modules/@types/synthetic/index.d.ts";
+  put(foreign, "type ForeignMarker = number;");
+  put(typePackage, "type PackageMarker = number;");
+  const source = [
+    '/// <reference path="../../../../merchant/src/features/cart/private.d.ts" />',
+    '/// <reference types="synthetic" />',
+    'const value: ForeignMarker & PackageMarker = 1;',
+  ].join("\n");
+  put(entry, source);
+  const program = ts.createProgram([join(root, entry)], { noLib: true, noEmit: true, types: [], typeRoots: [join(root, "node_modules/@types")] });
+  assert.ok(program.getSourceFile(join(root, foreign)), "native compiler loaded private foreign source");
+  assert.ok(program.getSourceFile(join(root, typePackage)), "native compiler loaded ambient package source");
+  assert.deepEqual(program.getSemanticDiagnostics(program.getSourceFile(join(root, entry))), []);
+  const issues = check().issues;
+  assert.ok(issues.some(issue => issue.includes("reader.ts:") && issue.includes("reference path")));
+  assert.ok(issues.some(issue => issue.includes("reader.ts:") && issue.includes("reference types")));
+  put(entry, [
+    '/// <reference lib="dom" />',
+    'import type { PublicType } from "@bthwani/identity";',
+    'export type Local = PublicType;',
+    '/// <reference path="ignored-after-declaration.d.ts" />',
+  ].join("\n"));
+  assert.deepEqual(check().issues, []);
+  assert.deepEqual(moduleReferences('const text = \'/// <reference types="synthetic" />\';', "x.ts").issues, []);
+});
+
+test("native executable hosts cannot become application runtime module authorities", t => {
+  const { put, check } = fixture(t);
+  const entry = "apps/customer/src/features/cart/read.ts";
+  const hosts = ["vm", "worker_threads", "child_process", "cluster", "repl", "inspector", "inspector/promises"];
+  for (const host of hosts) {
+    for (const specifier of [host, "node:" + host]) {
+      const value = JSON.stringify(specifier);
+      for (const source of ["import " + value, "export * from " + value, "require(" + value + ")", "import(" + value + ")"]) {
+        assert.ok(moduleReferences(source, entry).issues.some(issue => issue.includes("native execution host")), source);
+      }
+    }
+  }
+  put(entry, 'import "node:vm";');
+  assert.ok(check().issues.some(issue => issue.includes("read.ts:") && issue.includes("native execution host")));
+  put(entry, 'import "node:path";');
+  put("apps/customer/src/features/cart/read.test.mjs", 'import { execFileSync } from "node:child_process";');
+  assert.deepEqual(check().issues, []);
+  assert.ok(moduleReferences('import "node:module";', "fixture.test.mjs", true).issues.length);
+  assert.ok(moduleReferences('import "node:vm";', "fixture.test.mjs", true).issues.length);
+});
+
 test("rejects computed and indirect module access without evaluating code", () => {
   for (const source of [
     "import(name)", "require(name)", "require.resolve(name)", "module.require(name)",
@@ -37,6 +89,93 @@ test("rejects computed and indirect module access without evaluating code", () =
   ]) {
     assert.ok(moduleReferences(source, "x.ts").issues.length, source);
   }
+});
+
+test("module identity is canonical before owner and test-role classification", t => {
+  const { put, check } = fixture(t);
+  const illegal = [
+    "data:text/javascript,export%20const%20synthetic%3D1",
+    "https://example.invalid/module.mjs",
+    "file:///synthetic/fixture.mjs",
+    "./cart.test.mjs?view=1",
+    "./cart.test.mjs#view",
+    "./cart%2etest.mjs",
+    "./cart.\ttest.mjs",
+    "./cart.\ntest.mjs",
+    "@bthwani/identity?variant=1",
+    "node:fs?variant=1",
+    "node:nonexistent-owner-module",
+  ];
+  put("apps/customer/src/features/cart/cart.test.mjs", "export const synthetic = 1;");
+  put("apps/customer/src/features/cart/cart.ts", "export const synthetic = 1;");
+  const source = illegal.map(name => "import(" + JSON.stringify(name) + ");").join("\n");
+  put("apps/customer/src/features/cart/read.ts", source);
+  const result = check();
+  assert.equal(moduleReferences(source, "read.ts").issues.length, illegal.length);
+  assert.ok(result.issues.filter(issue => issue.includes("read.ts:")).length >= illegal.length);
+  put("apps/customer/src/features/cart/read.ts", 'import "./cart.ts"; import "@bthwani/identity"; import "node:path";');
+  assert.deepEqual(check().issues, []);
+});
+
+test("public export targets use the same canonical module identity as source references", t => {
+  const { put, pkg, check } = fixture(t);
+  put("packages/design-system/src/cart.test.mjs", "export const synthetic = 'fixture';");
+  put("packages/design-system/src/cart%2etest.mjs", "export const synthetic = 'literal';");
+  put("packages/design-system/src/cart.test.mjs#view", "export const synthetic = 'literal';");
+  put("packages/design-system/src/cart.mjs", "export const synthetic = 'runtime';");
+  pkg("packages/design-system", "design-system", {
+    ".": "./src/index.ts",
+    "./encoded": "./src/cart%2etest.mjs",
+    "./fragment": { import: "./src/cart.test.mjs#view", default: "./src/cart.mjs" },
+    "./valid": "./src/cart.mjs",
+  });
+  const result = check();
+  for (const key of ["./encoded", "./fragment"]) {
+    assert.ok(result.issues.some(issue => issue.includes("invalid public export " + key)), key);
+  }
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./valid": "./src/cart.mjs" });
+  assert.deepEqual(check().issues, []);
+});
+
+test("owner manifests cannot introduce a second module entrypoint", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/src/features/cart/cart.test.mjs", "export const value = 1;");
+  put("apps/customer/src/features/cart/components/entry/package.json", JSON.stringify({ main: "../../cart.test.mjs" }));
+  put("apps/customer/src/features/cart/consumer.ts", 'require("./components/entry");');
+  put("packages/design-system/src/fixture.test.mjs", "export const value = 2;");
+  put("packages/design-system/package.json", JSON.stringify({
+    name: "@bthwani/design-system", private: true,
+    main: "./src/fixture.test.mjs", exports: { ".": "./src/index.ts" },
+  }));
+  const { issues } = check();
+  assert.ok(issues.some(issue => issue.includes("components/entry/package.json") && issue.includes("nested package manifest")));
+  assert.ok(issues.some(issue => issue.includes("design-system/package.json") && issue.includes("main must match")));
+  put("packages/design-system/package.json", JSON.stringify({
+    name: "@bthwani/design-system", private: true,
+    main: "./src/index.ts", exports: { ".": { types: "./src/index.ts", default: "./src/index.ts" } },
+  }));
+  assert.ok(!check().issues.some(issue => issue.includes("main must match")));
+});
+
+test("manifest resolution has no second routing authority", t => {
+  const { put, check } = fixture(t);
+  put("apps/customer/src/features/cart/cart-fixture.ts", "export const value = 1;");
+  put("packages/design-system/src/owner-fixture.ts", "export const value = 2;");
+  const app = { name: "@bthwani/customer", private: true };
+  const owner = { name: "@bthwani/design-system", private: true, main: "./src/index.ts", types: "./src/index.ts", exports: { ".": "./src/index.ts" } };
+  put("apps/customer/package.json", JSON.stringify({ ...app, browser: { "@bthwani/dsh": "./src/features/cart/cart-fixture.ts" } }));
+  put("packages/design-system/package.json", JSON.stringify({ ...owner, "react-native": "./src/owner-fixture.ts", browser: { "./src/index.ts": "./src/owner-fixture.ts" }, module: "./src/owner-fixture.ts", "jsnext:main": "./src/owner-fixture.ts", source: "./src/owner-fixture.ts", imports: { "#private": "./src/owner-fixture.ts" }, typings: "./src/owner-fixture.ts", types: "./src/owner-fixture.ts", typesVersions: { "*": { "*": ["src/owner-fixture.ts"] } } }));
+  const issues = check().issues;
+  for (const field of ["react-native", "browser", "module", "jsnext:main", "source", "imports", "typings", "types", "typesVersions"]) {
+    assert.ok(issues.some(issue => issue.includes("design-system/package.json:") && issue.includes(field)), field);
+  }
+  assert.ok(issues.some(issue => issue.includes("customer/package.json:") && issue.includes("browser")));
+  put("apps/customer/package.json", JSON.stringify(app));
+  put("packages/design-system/package.json", JSON.stringify(owner));
+  assert.deepEqual(check().issues, []);
+  put("packages/design-system/src/index.web.ts", "export const value = 3;");
+  put("packages/design-system/package.json", JSON.stringify({ ...owner, exports: { ".": { browser: "./src/index.web.ts", types: "./src/index.ts", default: "./src/index.ts" } } }));
+  assert.deepEqual(check().issues, []);
 });
 
 function fixture(t) {
@@ -109,7 +248,7 @@ test("checks shared package ownership and distinct non-test consumers", t => {
   pkg("packages/money-format", "money-format", { ".": "./src/index.ts" });
   put("packages/money-format/src/index.ts", "export const fmt = 1;");
   put("apps/customer/app/index.tsx", 'import "@bthwani/money-format"');
-  put("apps/merchant/app/index.test.ts", 'import "@bthwani/money-format"');
+  put("apps/merchant/src/features/catalog/consumer.test.mjs", 'import "@bthwani/money-format"');
   assert.ok(check().issues.some(x => x.includes("money-format") && x.includes("consumer")));
   put("apps/merchant/app/index.tsx", 'import "@bthwani/money-format"');
   assert.deepEqual(check().issues, []);
@@ -191,6 +330,35 @@ test("uses native ignore rules without omitting tracked app modules", t => {
   assert.ok(!issues.some(issue => issue.includes(ignored)));
 });
 
+test("authored modules cannot hide behind generated directory or declaration names", t => {
+  const { put, git, check } = fixture(t);
+  put(".gitignore", "node_modules/\n.next/\napps/customer/expo-env.d.ts\napps/control-panel/next-env.d.ts\n");
+  const hidden = [
+    "apps/customer/.next/retained.ts",
+    "apps/merchant/src/features/catalog/node_modules/retained.ts",
+    "packages/design-system/src/dist/retained.mts",
+    "services/dsh/clients/coverage/retained.cts",
+  ];
+  for (const file of hidden) put(file, "export {};");
+  git("add", "-f", "--", ...hidden.slice(0, 2));
+  const spoofed = [
+    "apps/customer/src/features/cart/expo-env.d.ts",
+    "packages/design-system/src/next-env.d.ts",
+    "services/dsh/clients/expo-env.d.ts",
+  ];
+  for (const file of spoofed) put(file, "import \"@bthwani/merchant\";");
+  put("apps/customer/expo-env.d.ts", "import \"@bthwani/merchant\";");
+  put("apps/control-panel/next-env.d.ts", "import \"@bthwani/merchant\";");
+  put("apps/customer/.next/ignored.ts", "import \"@bthwani/merchant\";");
+  let issues = check().issues;
+  for (const file of [...hidden, ...spoofed]) assert.ok(issues.some(issue => issue.includes(file)), file);
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts", "apps/customer/.next/ignored.ts"])
+    assert.ok(!issues.some(issue => issue.includes(file)), file);
+  git("add", "-f", "--", "apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts");
+  issues = check().issues;
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts"])
+    assert.ok(issues.some(issue => issue.includes(file)), file);
+});
 test("public runtime modules remain within their scanned source roots", t => {
   const { put, check } = fixture(t);
   put("services/dsh/clients/index.ts", 'import "./local.ts"; import "../backend/bridge.ts";');
@@ -245,4 +413,95 @@ test("contains native process authority across import, export and CommonJS refer
     "export {env} from 'node:process'",
     "type P = import('node:process').Process;",
   ]) assert.deepEqual(moduleReferences(source, "x.ts").issues, [], source);
+});
+
+test("router roots cannot contain authored test entrypoints or test support", t => {
+  const { put, check } = fixture(t);
+  const paths = [
+    "apps/customer/app/cart/cart.test.mjs",
+    "apps/customer/app/cart/test-cart.tsx",
+    "apps/captain/app/(tabs)/tests/support.ts",
+    "apps/control-panel/app/(workspace)/catalog/route.spec.ts",
+    "apps/merchant/app/cart-test-support.mjs",
+  ];
+  for (const path of paths) put(path, "export {};");
+  const { issues } = check();
+  for (const path of paths) assert.ok(issues.some(issue => issue.includes(path) && issue.includes("test source in route root")), path);
+});
+
+test("runtime imports and public exports cannot depend on explicitly test-only source", t => {
+  const { put, pkg, check } = fixture(t);
+  put("apps/customer/app/index.tsx", [
+    'import "../tests/fixture";',
+    'import "../src/features/cart/cart.test";',
+    'export { fixture } from "../src/features/cart/cart-test-support.mjs";',
+  ].join("\n"));
+  put("apps/customer/tests/fixture.ts", "export const fixture = 1;");
+  put("apps/customer/src/features/cart/cart.test.mjs", "export {};");
+  put("apps/customer/src/features/cart/cart-test-support.mjs", "export const fixture = 1;");
+  put("apps/customer/src/features/cart/cart.ts", "export const cart = 1;");
+  put("apps/customer/tests/cart.test.mjs", 'import "../src/features/cart/cart.ts"; import "../src/features/cart/cart-test-support.mjs";');
+  put("services/dsh/clients/index.ts", 'import "./private.test.mjs";');
+  put("services/dsh/clients/private.test.mjs", "export {};");
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./test": "./src/fixture.test.mjs" });
+  put("packages/design-system/src/fixture.test.mjs", "export {};");
+  const { issues } = check();
+  for (const ref of ["../tests/fixture", "../src/features/cart/cart.test", "../src/features/cart/cart-test-support.mjs", "./private.test.mjs"]) {
+    assert.ok(issues.some(issue => issue.includes(ref) && issue.includes("runtime dependency on test source")), ref);
+  }
+  assert.ok(issues.some(issue => issue.includes("./test") && issue.includes("invalid public export")));
+  assert.ok(!issues.some(issue => issue.startsWith("apps/customer/tests/cart.test.mjs:")));
+});
+
+test("contains opaque global authority and admits explicit native fixture properties", () => {
+  for (const source of [
+    "const g = globalThis; g.process.getBuiltinModule(name)",
+    "const {process: p} = globalThis; p.getBuiltinModule(name)",
+    "globalThis['pro' + 'cess'].getBuiltinModule(name)",
+    "globalThis.globalThis.process.getBuiltinModule(name)",
+    "globalThis.global.require(name)",
+    "const {env, ...rest} = process",
+    "const {getBuiltinModule: load} = process",
+    "const p = Object.getOwnPropertyDescriptor(globalThis, 'process')",
+    "Object.defineProperty(globalThis, key, descriptor)",
+    "const p = process.binding(name)",
+  ]) {
+    assert.ok(moduleReferences(source, "x.mjs").issues.length, source);
+    assert.ok(moduleReferences(source, "x.test.mjs", true).issues.length, source);
+  }
+  assert.ok(moduleReferences("Object.defineProperty(globalThis, 'location', descriptor)", "x.mjs").issues.length);
+  for (const source of [
+    "const {env: config, argv} = process; const e = config.NODE_ENV;",
+    "globalThis.location?.origin",
+    "const globalThis = {process: {name: 'local'}}; const g = globalThis;",
+    "import {env} from 'node:process'; export {env};",
+  ]) assert.deepEqual(moduleReferences(source, "x.mjs").issues, [], source);
+  for (const source of [
+    "Object.getOwnPropertyDescriptor(globalThis, 'location')",
+    "Object.defineProperty(globalThis, 'window', descriptor)",
+    "Reflect.deleteProperty(globalThis, 'document')",
+    "function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); }",
+  ]) assert.deepEqual(moduleReferences(source, "x.test.mjs", true).issues, [], source);
+});
+
+test("explicit fixture roles never become runtime modules, exports or native routes", t => {
+  const { put, pkg, check } = fixture(t);
+  const refs = ["cart-recovery-fixture.mjs", "cart-recovery-fixture", "fixture.ts", "receipt.fixture.web.ts", "fixtures/sample.ts"];
+  for (const name of refs.filter(name => name !== "cart-recovery-fixture")) {
+    put("apps/customer/src/features/cart/" + name, "export const sample = 1;");
+  }
+  put("apps/customer/app/index.tsx", refs.map(name => 'import "../src/features/cart/' + name + '";').join("\n"));
+  put("apps/customer/app/cart-fixture.tsx", "export default function Fixture(){return null}");
+  put("apps/customer/src/features/cart/cart.test.mjs", 'import "./cart-recovery-fixture.mjs";');
+  put("services/dsh/clients/owner-fixture.ts", "export const sample = 1;");
+  put("services/dsh/clients/index.ts", 'export {sample} from "./owner-fixture";');
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./sample": "./src/theme-fixture.ts" });
+  put("packages/design-system/src/theme-fixture.ts", "export const sample = 1;");
+  const { issues } = check();
+  for (const name of refs) assert.ok(issues.some(issue => issue.includes("[" + "../src/features/cart/" + name + "]") &&
+    issue.includes("runtime dependency on test source")), name);
+  assert.ok(issues.some(issue => issue.includes("cart-fixture.tsx") && issue.includes("test source in route root")));
+  assert.ok(issues.some(issue => issue.includes("./owner-fixture") && issue.includes("runtime dependency on test source")));
+  assert.ok(issues.some(issue => issue.includes("./sample") && issue.includes("invalid public export")));
+  assert.ok(!issues.some(issue => issue.startsWith("apps/customer/src/features/cart/cart.test.mjs:")));
 });

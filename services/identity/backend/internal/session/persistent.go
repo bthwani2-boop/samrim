@@ -29,11 +29,6 @@ type PersistentOwner interface {
 	EndPersistent(context.Context, [32]byte, *SessionContext) error
 }
 
-// SessionContext is an optional narrowing condition, never authorization.
-// The presented refresh digest remains the sole credential. Match the
-// durable family under its lock, including after access expiry.
-type SessionContext struct{ ActorID, Role string }
-
 var ErrPersistentContextChanged = errors.New("refresh family context changed")
 
 var ErrPersistenceExists = errors.New("persistent session already registered")
@@ -109,7 +104,18 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	if !errors.Is(err, sql.ErrNoRows) {
 		return PersistentGrant{}, err
 	}
-	token, refreshDigest, err := randomPersistentToken()
+	grant, err := createSessionFamilyTx(ctx, tx, nil, digest, actor, role, actorVersion, roleVersion, idleMinutes, absoluteMinutes)
+	if err != nil {
+		return PersistentGrant{}, err
+	}
+	if err = tx.Commit(); err != nil {
+		return PersistentGrant{}, err
+	}
+	return grant, nil
+}
+
+func createSessionFamilyTx(ctx context.Context, tx *sql.Tx, scope *browserSessionScope, digest [32]byte, actor, role string, actorVersion, roleVersion int64, idleMinutes, absoluteMinutes int) (PersistentGrant, error) {
+	token, refreshDigest, err := mintSessionToken(scope, browserRefreshPurpose)
 	if err != nil {
 		return PersistentGrant{}, err
 	}
@@ -130,14 +136,15 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	if err != nil {
 		return PersistentGrant{}, err
 	}
-	if err = tx.Commit(); err != nil {
-		return PersistentGrant{}, err
-	}
 	return PersistentGrant{token, refreshExpiry}, nil
 }
 
 func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext) (PersistentRotation, error) {
-	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+	return r.rotatePersistent(ctx, digest, expected, nil, nil)
+}
+
+func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, expected *SessionContext, scope *browserSessionScope, access *[32]byte) (PersistentRotation, error) {
+	if !expected.valid() {
 		return PersistentRotation{}, ErrPersistentContextChanged
 	}
 	tx, err := r.begin(ctx, false)
@@ -197,9 +204,12 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, 
 	if !bytes.Equal(currentAccess, observedAccess) && !consumed.Valid {
 		return PersistentRotation{}, ErrUnauthorized
 	}
+	if scope != nil && (role != scope.role || (access != nil && !bytes.Equal(access[:], currentAccess))) {
+		return PersistentRotation{}, ErrPersistentContextChanged
+	}
 	// Check the caller's narrowing condition before consumption, issuance,
 	// or replay-driven revocation. The credential itself remains authority.
-	if !familyRevoked.Valid && expected != nil && (expected.ActorID != actor || expected.Role != role) {
+	if !familyRevoked.Valid && !expected.matches(actor, role, familyID) {
 		return PersistentRotation{}, ErrPersistentContextChanged
 	}
 	// A consumed refresh token is a confirmed replay. Revoke the whole family
@@ -238,11 +248,11 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, 
 		currentActorVersion != actorVersion || currentRoleVersion != roleVersion {
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	access, accessDigest, err := randomPersistentToken()
+	accessToken, accessDigest, err := mintSessionToken(scope, browserAccessPurpose)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
-	refresh, refreshDigest, err := randomPersistentToken()
+	refresh, refreshDigest, err := mintSessionToken(scope, browserRefreshPurpose)
 	if err != nil {
 		return PersistentRotation{}, err
 	}
@@ -282,11 +292,15 @@ func (r *PostgresReader) RotatePersistent(ctx context.Context, digest [32]byte, 
 	if err = tx.Commit(); err != nil {
 		return PersistentRotation{}, err
 	}
-	return PersistentRotation{access, accessExpiry, refresh, refreshExpiry}, nil
+	return PersistentRotation{accessToken, accessExpiry, refresh, refreshExpiry}, nil
 }
 
 func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte, expected *SessionContext) error {
-	if expected != nil && !validSessionContext(expected.ActorID, expected.Role) {
+	return r.endPersistent(ctx, digest, expected, nil, nil)
+}
+
+func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, expected *SessionContext, scope *browserSessionScope, access *[32]byte) error {
+	if !expected.valid() {
 		return ErrPersistentContextChanged
 	}
 	tx, err := r.begin(ctx, false)
@@ -341,7 +355,27 @@ func (r *PostgresReader) EndPersistent(ctx context.Context, digest [32]byte, exp
 			return ErrUnauthorized
 		}
 	}
-	if expected != nil && (expected.ActorID != actor || expected.Role != role) {
+	if scope != nil {
+		if role != scope.role {
+			return ErrPersistentContextChanged
+		}
+		if access != nil && !bytes.Equal(access[:], currentAccess) {
+			// If a rotation committed but its response was lost, the browser
+			// can still present both old cookies. Recover through its consumed
+			// refresh record only while it is inside the settlement window and
+			// the accompanying access credential is independently denied.
+			if !consumed.Valid {
+				return ErrPersistentContextChanged
+			}
+			if _, err := lookupPrincipal(ctx, tx, *access); !errors.Is(err, ErrUnauthorized) {
+				if err != nil {
+					return err
+				}
+				return ErrPersistentContextChanged
+			}
+		}
+	}
+	if !expected.matches(actor, role, familyID) {
 		return ErrPersistentContextChanged
 	}
 	// A caller holding the just-consumed refresh token can still explicitly

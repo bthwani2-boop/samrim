@@ -16,110 +16,12 @@ import (
 	"syscall"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customercart"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
 )
-
-// isolatedStoreAvailabilityHandler keeps public discovery unchanged unless
-// the dedicated synthetic development service is explicitly enabled.
-// It never activates authenticated Store mutation on an unverified schema.
-func isolatedStoreAvailabilityHandler(db *sql.DB, schema string, public http.Handler, allowedOrigins map[string]bool) (http.Handler, error) {
-	if os.Getenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY") != "true" {
-		return public, nil
-	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!ownerschema.Isolated(schema) {
-		return nil, fmt.Errorf("protected Store operations require a dedicated dsh_test_* database schema")
-	}
-	listen := os.Getenv("DSH_LISTEN_ADDR")
-	if !isolatedAvailabilityTransport(listen, os.Getenv) {
-		return nil, fmt.Errorf("isolated Store availability requires explicit loopback or the verified isolated container transport")
-	}
-	// An explicit container opt-in must also prove the real owner database and
-	// required tables. A similarly named namespace or a missing audit does not
-	// qualify, and no bootstrap/upgrade is run from the serving process.
-	if listen == "0.0.0.0:8080" {
-		ctx, cancel := context.WithTimeout(context.Background(), 4*time.Second)
-		defer cancel()
-		if err := verifyAvailabilityContainerDatabase(ctx, db, schema); err != nil {
-			return nil, err
-		}
-	}
-	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
-	if err != nil {
-		return nil, fmt.Errorf("current Identity verifier is required: %w", err)
-	}
-	grants, err := storeavailability.NewPostgresStoreGrants(db, schema)
-	if err != nil {
-		return nil, err
-	}
-	policies, err := storeavailability.NewPostgresPolicySource(db, schema)
-	if err != nil {
-		return nil, err
-	}
-	repository, err := storeavailability.NewPostgresRepository(db, schema)
-	if err != nil {
-		return nil, err
-	}
-	service, err := storeavailability.NewService(identity, grants, policies, repository)
-	if err != nil {
-		return nil, err
-	}
-	private, err := storeavailability.NewHandler(service)
-	if err != nil {
-		return nil, err
-	}
-	policyRead, err := storeavailability.NewCityPolicyHandler(identity, policies, policies)
-	if err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/v1/stores/", privateOwnerCORS(private, allowedOrigins))
-	mux.Handle("/v1/operators/cities/", privateOwnerCORS(policyRead, allowedOrigins))
-	mux.Handle("/v1/operators/stores/{storeID}/financial-standing", storeavailability.NewOperatorFinancialStandingHandler(identity, grants))
-	mux.Handle("/", public)
-	return mux, nil
-}
-
-// The draft Cart is an isolated, owner-backed DSH capability. It can be
-// exposed only on verified development loopback (including host-only Docker
-// publishing) with the same current Identity session verifier.
-// No Cart request is an Order, checkout or financial mutation.
-func isolatedCustomerCartHandler(db *sql.DB, schema, address string, public http.Handler) (http.Handler, error) {
-	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
-		return public, nil
-	}
-	if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
-		!ownerschema.Isolated(schema) || !isolatedAvailabilityTransport(address, os.Getenv) {
-		return nil, fmt.Errorf("Customer Cart requires isolated DSH schema and loopback-only transport")
-	}
-	identity, err := identityaccess.NewIdentitySessionHTTP(os.Getenv("DSH_IDENTITY_VERIFIER_URL"))
-	if err != nil {
-		return nil, fmt.Errorf("current Identity verifier is required for Customer Cart: %w", err)
-	}
-	cart, err := customercart.NewHandler(db, schema, identity)
-	if err != nil {
-		return nil, err
-	}
-	mux := http.NewServeMux()
-	mux.Handle("/v1/customers/me/multi-store-checkouts/", cart)
-	mux.Handle(orders.PreparationPath, orders.NewPreparationHandler(db, schema, identity))
-	mux.Handle(orders.CustomerDirectoryPath, orders.NewCustomerDirectoryHandler(db, schema, identity))
-	mux.Handle(orders.MerchantDirectoryPath, orders.NewMerchantDirectoryHandler(db, schema, identity))
-	mux.Handle("/v1/carts", cart)
-	mux.Handle("/v1/carts/", cart)
-	mux.Handle("/v1/customers/me/favorite-stores", cart)
-	mux.Handle("/v1/customers/me/favorite-stores/", cart)
-	mux.Handle("/v1/addresses", cart)
-	mux.Handle("/v1/addresses/", cart)
-	mux.Handle("/", public)
-	return mux, nil
-}
 
 // Compose's default stop grace is ten seconds; use a single shorter
 // deadline for both HTTP servers, leaving time for the owner DB to close.
@@ -230,7 +132,7 @@ func admitDSHServingAddress(schema string, getenv func(string) string) (string, 
 		if address != "0.0.0.0:8080" ||
 			getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" ||
 			!ownerschema.Isolated(schema) ||
-			getenv("REF_POSTGRES_DB") != storeavailability.DevelopmentDatabase ||
+			getenv("REF_POSTGRES_DB") != ownerschema.DevelopmentDatabase ||
 			!isolatedAvailabilityTransport(address, getenv) {
 			return "", denied
 		}
@@ -270,16 +172,15 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			return err
 		}
 	}
-	db, err := discovery.OpenFromEnvironment()
+	db, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		return err
 	}
 	defer db.Close()
 	db.SetMaxOpenConns(12)
 	db.SetConnMaxLifetime(5 * time.Minute)
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		return err
+	if !ownerschema.Valid(schema) {
+		return errors.New("invalid DSH schema identifier")
 	}
 	startup, cancel := context.WithTimeout(ctx, 15*time.Second)
 	defer cancel()
@@ -288,50 +189,34 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 	}
 
 	switch mode {
-	case "verify-development-db":
-		if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-			return errors.New("DSH development database verification requires isolated mode")
-		}
-		if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
-			return err
-		}
-		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
-		if err != nil {
-			return err
-		}
-		fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
-		if cartVerified {
-			fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
-		}
 	case "bootstrap":
-		if err := owner.BootstrapFresh(startup, "database/schema"); err != nil {
+		if err := ownerbootstrap.BootstrapFresh(startup, db, schema, "database/schema"); err != nil {
 			return fmt.Errorf("fresh DSH baseline denied: %w", err)
 		}
 		fmt.Println("DSH_FRESH_BASELINE_PASS schema=" + schema)
 	case "isolated-seed":
 		switch seedProfile {
 		case "discovery-demo":
-			err = owner.ImportSyntheticDemo(startup)
+			err = ownerbootstrap.ImportSyntheticDemo(startup, db, schema)
 		case "development-registration":
-			err = storeavailability.SeedDevelopmentRegistration(startup, db, schema)
+			err = policies.SeedDevelopmentRegistration(startup, db, schema)
 		default:
-			err = owner.ImportSynthetic(startup)
+			err = ownerbootstrap.ImportSynthetic(startup, db, schema)
 		}
 		if err != nil {
 			return err
 		}
 		fmt.Println("DSH_ISOLATED_OWNER_IMPORT_PASS schema=" + schema)
-	case "serve":
-		if os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" || os.Getenv("REF_POSTGRES_DB") == storeavailability.DevelopmentDatabase {
-			if os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
-				return errors.New("DSH development runtime requires isolated mode")
-			}
-			if err := storeavailability.VerifyDevelopmentRuntime(startup, db, schema); err != nil {
-				return err
-			}
-		}
-		if _, err := verifyConfiguredCustomerCart(startup, db, schema); err != nil {
+	case "verify-development-db", "serve":
+		owner, err := discovery.New(db, schema)
+		if err != nil {
 			return err
+		}
+		verifyOnly := mode == "verify-development-db"
+		requireDedicatedRuntime := verifyOnly || os.Getenv("BTHWANI_ISOLATED_CONTAINER_MODE") == "true" ||
+			os.Getenv("REF_POSTGRES_DB") == ownerschema.DevelopmentDatabase
+		if requireDedicatedRuntime && os.Getenv("BTHWANI_ISOLATED_TEST_MODE") != "true" {
+			return errors.New("DSH development runtime requires isolated mode")
 		}
 		origins := map[string]bool{}
 		for _, origin := range strings.Split(os.Getenv("DSH_PUBLIC_CORS_ORIGINS"), ",") {
@@ -343,25 +228,30 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 			Owner: owner, AllowedOrigins: origins,
 			StoreAvailabilityEnabled: os.Getenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY") == "true",
 		}
-		handler, err := isolatedStoreAvailabilityHandler(db, schema, public, origins)
-		if err != nil {
-			return fmt.Errorf("DSH protected Store availability cannot start: %w", err)
+		if err := public.VerifyPublicReadiness(startup, requireDedicatedRuntime); err != nil {
+			var cause interface{ SQLState() string }
+			if errors.As(err, &cause) {
+				return fmt.Errorf("DSH public discovery readiness (SQLSTATE %s)", cause.SQLState())
+			}
+			return fmt.Errorf("DSH public discovery readiness: %w", err)
 		}
-		handler, err = isolatedCaptainStandingHandler(db, schema, handler, origins)
+		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
 		if err != nil {
-			return fmt.Errorf("DSH protected Captain standing cannot start: %w", err)
+			return err
 		}
-		handler, err = isolatedMerchantStandingHandler(db, schema, addr, handler)
-		if err != nil {
-			return fmt.Errorf("DSH protected Merchant standing cannot start: %w", err)
+		if verifyOnly {
+			if err := verifyConfiguredEmployeeStorage(startup, db, schema); err != nil {
+				return err
+			}
+			fmt.Println("DSH_DEVELOPMENT_DATABASE_PASS")
+			if cartVerified {
+				fmt.Println("DSH_CUSTOMER_CART_DATABASE_PASS")
+			}
+			return nil
 		}
-		handler, err = isolatedCustomerCartHandler(db, schema, addr, handler)
+		handler, err := isolatedOwnerHandler(startup, db, schema, addr, public, origins)
 		if err != nil {
-			return fmt.Errorf("DSH Customer Cart cannot start: %w", err)
-		}
-		handler, err = isolatedEmployeeHandler(startup, db, schema, addr, handler)
-		if err != nil {
-			return fmt.Errorf("DSH employee directory cannot start: %w", err)
+			return fmt.Errorf("DSH protected capabilities cannot start: %w", err)
 		}
 		secureCaptain, err := isolatedCaptainTLS(schema, os.Getenv, handler)
 		if err != nil {
@@ -388,7 +278,7 @@ func verifyConfiguredCustomerCart(ctx context.Context, db *sql.DB, schema string
 	if os.Getenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART") != "true" {
 		return false, nil
 	}
-	if err := customercart.VerifyRuntime(ctx, db, schema); err != nil {
+	if err := customeraccess.VerifyRuntime(ctx, db, schema); err != nil {
 		return false, fmt.Errorf("DSH Customer Cart cannot start: %w", err)
 	}
 	return true, nil

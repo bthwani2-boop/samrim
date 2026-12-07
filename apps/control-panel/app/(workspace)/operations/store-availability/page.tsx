@@ -1,43 +1,38 @@
-import { getStoreOperationalAvailability, type StoreOperationalAvailability } from "@bthwani/dsh";
-import { isIdentityCredential } from "@bthwani/identity";
+"use client";
+
+import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, formatStoreScheduleMinute, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
-export const dynamic = "force-dynamic";
 
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
-const localClock = (minutes: number) =>
-  `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
 
-export default async function StoreOperationalInspector({
+async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>) {
-  const access = await currentOperatorAccess();
+}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("operations")) {
-    return <WorkspaceUnavailable title="إتاحة المتجر التشغيلية" description="تتطلب بيانات التشغيل الخاصة صلاحية operations من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="إتاحة المتجر التشغيلية" description="تتطلب قراءة بيانات التشغيل صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
   const storeId = parseStoreAvailabilityQuery(await searchParams);
-  const owner = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const owner = dshDevelopmentBrowserOrigin;
   let snapshot: StoreOperationalAvailability | null = null;
   let message = "";
   if (storeId === null) {
     message = "معرّف المتجر أو معاملات الرابط غير صالحة. أعد البحث.";
   } else if (storeId) {
-    const bearer = await currentOperatorCredential();
-    if (!isIdentityCredential(bearer)) {
-      message = "الجلسة غير مؤكدة لدى Identity. أعد تسجيل الدخول.";
-    } else if (!owner) {
+
+    if (!owner) {
       message = "اتصال DSH المعزول غير مهيأ؛ لا يمكن عرض بيانات التشغيل.";
     } else {
       try {
-        snapshot = await getStoreOperationalAvailability(
-          owner, storeId, bearer, AbortSignal.timeout(5000),
-        );
+        snapshot = (await createBrowserStoreAvailability(identityDevelopmentBrowserOrigin, owner, browserAccess.session).read(storeId, signal)).value;
       } catch {
         message = "رفض المالك قراءة المتجر أو تعذّر الاتصال. لا تُعرض بيانات تشغيل غير مؤكدة.";
       }
@@ -54,7 +49,7 @@ export default async function StoreOperationalInspector({
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
           معرّف المتجر في DSH
           <input name="storeId" aria-label="معرّف المتجر" required
-            maxLength={64} pattern="[a-z0-9\-]{1,64}"
+            maxLength={64} pattern={publicIdInputPattern}
             defaultValue={storeId ?? ""} placeholder="معرّف متجر فعلي"
             style={{ minHeight: 44, width: "100%" }} />
         </label>
@@ -78,7 +73,7 @@ export default async function StoreOperationalInspector({
                 {snapshot.weekly.map(period => (
                   <li key={`${period.weekday}-${period.opens}-${period.closes}`} className={styles.sectionCard}>
                     <strong>{weekdays[period.weekday] ?? "يوم غير معروف"}</strong>
-                    <span dir="ltr">{localClock(period.opens)} – {localClock(period.closes)}</span>
+                    <span dir="ltr">{formatStoreScheduleMinute(period.opens)} – {formatStoreScheduleMinute(period.closes)}</span>
                   </li>
                 ))}
               </ul>
@@ -86,11 +81,13 @@ export default async function StoreOperationalInspector({
           <p>سبب التعديل المسجل: {snapshot.reason}</p>
           <p>آخر تعديل بواسطة صاحب الصلاحية لدى المالك: <code dir="ltr">{snapshot.actingActorId}</code></p>
           {snapshot.weekly !== null ? (
-            <StorePauseForm key={JSON.stringify([access.actorId, snapshot.storeId, snapshot.version])}
-              snapshot={snapshot} actorId={access.actorId} />
+            <StorePauseForm key={JSON.stringify([access.actorId, access.familyId, snapshot.storeId, snapshot.version])}
+              snapshot={snapshot} session={browserAccess.session} />
           ) : null}
         </section>
       )}
     </main>
   );
 }
+
+export default function StoreOperationalInspector(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

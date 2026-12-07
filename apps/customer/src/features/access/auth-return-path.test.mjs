@@ -60,3 +60,18 @@ test("Customer login retains the exact public Offer only on admitted Store prese
     assert.equal(customerAuthDestination(path, "store-a", "offer-b"), "/");
   }
 });
+
+test("Customer login resumes the Store and its admitted discovery filters together", () => {
+  const browse = { city: "sanaa", vertical: "grocery", mode: "offers", q: "  حليب  " };
+  for (const [pathname, key] of [["/store/[id]", "id"], ["/storefront/[storeId]", "storeId"]]) {
+    assert.deepEqual(customerAuthDestination(pathname, "store-a", "offer-b", browse), {
+      pathname, params: { [key]: "store-a", offer: "offer-b", ...browse, q: "حليب" },
+    });
+  }
+  assert.deepEqual(customerAuthDestination("/store/[id]", "store-a", undefined, {
+    ...browse, city: ["sanaa", "aden"],
+  }), { pathname: "/store/[id]", params: { id: "store-a" } });
+  assert.deepEqual(customerAuthDestination("/cart/[storeId]", "store-a", undefined, browse), {
+    pathname: "/cart/[storeId]", params: { storeId: "store-a" },
+  });
+});

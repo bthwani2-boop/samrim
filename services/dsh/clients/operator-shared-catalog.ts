@@ -1,9 +1,10 @@
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isPublicId } from "./client-core.ts";
+import { catalogPageItems, catalogText } from "./catalog-admission.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { catalogPageItems, catalogText } from "./operator-catalog-admission.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
+import { DshPublicError } from "./owner-error.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 type SharedProduct = Readonly<{ id: string; name: string; active: boolean }>;
 export type SharedCatalogProductPage = Readonly<{ actorId: string; verticalId: string; items: SharedProduct[]; nextCursor?: string }>;
@@ -12,15 +13,15 @@ export type SharedCatalogDraftReceipt = Readonly<{
   actorId: string; verticalId: string; operationId: string; productId: string; variantId: string; name: string; replay: boolean;
 }>;
 
-function parsePage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
-  const page = ownerRecord(value);
+export function parseSharedCatalogProductPage(value: unknown, actorId: string, verticalId: string, after: string): SharedCatalogProductPage {
+  const page = captureJsonRecord(value);
   if (!page || page.actorId !== actorId || page.verticalId !== verticalId ||
-    !exactOwnerKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
+    !exactJsonKeys(page, Object.hasOwn(page, "nextCursor") ? ["actorId", "verticalId", "items", "nextCursor"] : ["actorId", "verticalId", "items"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const admitted = catalogPageItems(page, after, raw => {
-    const row = ownerRecord(raw);
-    if (!row || !exactOwnerKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) ||
+    const row = captureJsonRecord(raw);
+    if (!row || !exactJsonKeys(row, ["id", "name", "active"]) || !isPublicId(row.id) ||
       !catalogText(row.name, 160) || typeof row.active !== "boolean") return;
     return { id: row.id, name: row.name, active: row.active };
   });
@@ -34,22 +35,22 @@ export async function listOperatorSharedCatalogProducts(origin: string, actorId:
   }
   const path = dshOperations.listOperatorSharedCatalogProducts.path.replace("{verticalID}", verticalId);
   const value = await privateOwnerRequest(origin, after ? `${path}?after=${after}` : path, bearer, "GET", undefined, signal);
-  return parsePage(value, actorId, verticalId, after ?? "");
+  return parseSharedCatalogProductPage(value, actorId, verticalId, after ?? "");
 }
 
 export function prepareSharedCatalogDraftChange(verticalId: string, input: unknown): SharedCatalogDraftChange | undefined {
-  const value = ownerRecord(input);
-  if (!isPublicId(verticalId) || !value || !exactOwnerKeys(value, ["operationId", "name", "reason"]) ||
-    typeof value.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/u.test(value.operationId) ||
+  const value = captureJsonRecord(input);
+  if (!isPublicId(verticalId) || !value || !exactJsonKeys(value, ["operationId", "name", "reason"]) ||
+    !isDshOperationId(value.operationId) ||
     !catalogText(value.name, 160) || !catalogText(value.reason, 500)) return;
   return { operationId: value.operationId, name: value.name, reason: value.reason };
 }
 
 export function parseSharedCatalogDraftReceipt(value: unknown, actorId: string, verticalId: string, input: SharedCatalogDraftChange): SharedCatalogDraftReceipt | undefined {
   const change = prepareSharedCatalogDraftChange(verticalId, input);
-  const receipt = ownerRecord(value);
+  const receipt = captureJsonRecord(value);
   if (!isIdentityActorId(actorId) || !change || !receipt ||
-    !exactOwnerKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
+    !exactJsonKeys(receipt, ["actorId", "verticalId", "operationId", "productId", "variantId", "name", "replay"]) ||
     receipt.actorId !== actorId || receipt.verticalId !== verticalId || receipt.operationId !== change.operationId ||
     receipt.name !== change.name || !isPublicId(receipt.productId) || !isPublicId(receipt.variantId) || typeof receipt.replay !== "boolean") return;
   return { actorId, verticalId, operationId: change.operationId, productId: receipt.productId,

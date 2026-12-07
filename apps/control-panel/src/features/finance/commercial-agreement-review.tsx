@@ -1,10 +1,13 @@
-import { DshPublicError, isPublicId, type OperatorStoreFinancialStanding, readOperatorStoreFinancialStanding } from "@bthwani/dsh";
-import { type CommercialAgreementReview, readOperatorCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
-import { currentOperatorAccess, currentOperatorCredential } from "../../server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config";
+"use client";
+
+import { DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readBrowserOperatorStoreFinancialStanding } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { type CommercialAgreementReview, createBrowserFinanceAgreement, WltReadError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
-import { admitsRouteQuery } from "../route-admission/query.ts";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import CommercialAgreementCommandForm from "./commercial-agreement-command-form";
 
 const states = {
@@ -26,29 +29,26 @@ type StandingRead = { status: "ready"; relation: OperatorStoreFinancialStanding[
   { status: keyof typeof standingMessages };
 type Query = Record<string, string | string[] | undefined>;
 
-export default async function CommercialAgreementReviewPage({ title, query }: Readonly<{ title: string; query: Query }>) {
-  const access = await currentOperatorAccess();
+async function load({ title, query }: Readonly<{ title: string; query: Query }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("finance")) {
-    return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية finance الحالية." owner="Identity" />;
+    return <WorkspaceUnavailable title={title} description="تتطلب مراجعة الشروط المالية صلاحية العمليات المالية الحالية." reason="access-unverified" />;
   }
-  const admitted = admitsRouteQuery(query, ["storeId"]);
-  const raw = admitted && Object.hasOwn(query, "storeId") ? query.storeId : undefined;
+  const admitted = captureJsonRecord(query, [], ["storeId"]);
+  const raw = admitted?.storeId;
   const valid = admitted && (raw === undefined || isPublicId(raw));
   const storeId = valid && isPublicId(raw) ? raw : "";
   let result: CommercialAgreementReview | null = null;
   let standing: StandingRead | null = null;
   let message = valid ? "" : "معرّف المتجر أو معاملات البحث غير صالحة.";
   if (storeId) {
-    const dshOrigin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-    const wltOrigin = isolatedOperatorOrigin(process.env.OPERATOR_FINANCE_WLT_ORIGIN);
-    const bearer = await currentOperatorCredential();
-    if (!bearer) {
-      standing = { status: "denied" };
-    } else if (!dshOrigin) {
+    const dshOrigin = dshDevelopmentBrowserOrigin;
+    const wltOrigin = wltDevelopmentBrowserOrigin;
+    if (!dshOrigin) {
       standing = { status: "unavailable" };
     } else {
       try {
-        const read = await readOperatorStoreFinancialStanding(dshOrigin, bearer, storeId, access.actorId, AbortSignal.timeout(5000));
+        const read = (await readBrowserOperatorStoreFinancialStanding(identityDevelopmentBrowserOrigin, dshOrigin, browserAccess.session, storeId, signal)).value;
         standing = { status: "ready", relation: read.relation };
       } catch (error) {
         standing = { status: error instanceof DshPublicError
@@ -59,11 +59,11 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
       }
     }
     if (standing.status === "ready") {
-      if (!wltOrigin?.startsWith("http://127.0.0.1:") || !bearer) {
+      if (!wltOrigin) {
         message = "اتصال WLT المعزول غير مهيأ؛ لا يمكن إثبات حالة الاتفاقية.";
       } else {
         try {
-          result = await readOperatorCommercialAgreementReview(wltOrigin, bearer, storeId, AbortSignal.timeout(5000));
+          result = (await createBrowserFinanceAgreement(identityDevelopmentBrowserOrigin, wltOrigin, browserAccess.session).review(storeId, signal)).value;
         } catch (error) {
           if (error instanceof WltReadError && (error.status === 401 || error.status === 403)) {
             standing = { status: "denied" };
@@ -81,7 +81,7 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
       <form action="/finance/merchant-store-commissions" method="get" style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "end", marginBlock: "1rem" }}>
         <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 15rem" }}>
           معرّف المتجر
-          <input name="storeId" required maxLength={64} pattern="[a-z0-9\-]{1,64}" defaultValue={storeId} style={{ minHeight: 44, width: "100%" }} />
+          <input name="storeId" required maxLength={64} pattern={publicIdInputPattern} defaultValue={storeId} style={{ minHeight: 44, width: "100%" }} />
         </label>
         <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>قراءة الاتفاقية</button>
       </form>
@@ -110,11 +110,13 @@ export default async function CommercialAgreementReviewPage({ title, query }: Re
       </section>}
       {result && standing?.status === "ready" && (!proposal || standing.relation === proposal.storeRelation) && <>
         {proposal?.reviewState === "AWAITING_FINANCE_REVIEW" &&
-          <CommercialAgreementCommandForm key={JSON.stringify([access.actorId, storeId, "decision", proposal.operationId])}
+          <CommercialAgreementCommandForm session={browserAccess.session} key={JSON.stringify([access.actorId, storeId, "decision", proposal.operationId])}
             actorId={access.actorId} storeId={storeId} kind="decisions" version={proposal.version} proposalOperationId={proposal.operationId} />}
-        <CommercialAgreementCommandForm key={JSON.stringify([access.actorId, storeId, "proposal", proposal?.version ?? 0])}
+        <CommercialAgreementCommandForm session={browserAccess.session} key={JSON.stringify([access.actorId, storeId, "proposal", proposal?.version ?? 0])}
           actorId={access.actorId} storeId={storeId} kind="proposals" version={proposal?.version ?? 0} />
       </>}
     </main>
   );
 }
+
+export default function CommercialAgreementReviewPage(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

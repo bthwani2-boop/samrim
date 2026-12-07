@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
 import { isIdentityActorId } from "@bthwani/identity";
-import { type AgreementDecisionInput, isAgreementRecoveryFingerprint, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft, resolveAgreementRecovery, WltDecisionError } from "@bthwani/wlt";
+import { type AgreementDecisionInput, claimAgreementRecovery, isAgreementRecoveryFingerprint, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft, WltDecisionError } from "@bthwani/wlt";
 
 export type MerchantDecision = AgreementDecisionInput<"ACCEPTED" | "DECLINED">;
 export type DecisionDraft = Omit<MerchantDecision, "operationId">;
@@ -8,9 +8,9 @@ export type DecisionDraft = Omit<MerchantDecision, "operationId">;
 type RecoveryPort = Readonly<{
   read: (key: string) => Promise<string | null>;
   write: (key: string, value: string) => Promise<void>;
-  lock: <T>(key: string, run: () => Promise<T>) => Promise<T>;
+  lock: <T>(key: string, action: () => Promise<T>) => Promise<T>;
   digest: (value: string) => Promise<string>;
-  operationId: () => string;
+  randomUUID: () => string;
 }>;
 
 export async function submitAgreementDecision(port: RecoveryPort, actorId: string, storeId: string, draft: DecisionDraft,
@@ -28,11 +28,11 @@ export async function submitAgreementDecision(port: RecoveryPort, actorId: strin
   const key = `bthwani.merchant.agreement-decision.v1.${scopeDigest}`;
   await port.lock(key, async () => {
     if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
-    const recovery = resolveAgreementRecovery(await port.read(key), [fingerprint], () => port.operationId());
-    if (!recovery) throw new WltDecisionError("UNCONFIRMED", 409);
+    const recovery = await claimAgreementRecovery([fingerprint], () => port.randomUUID(),
+      () => port.read(key), record => port.write(key, record), admitted);
+    if (recovery.outcome === "NOT_ADMITTED") throw new WltDecisionError("NOT_SENT", 403);
+    if (recovery.outcome !== "CONFIRMED") throw new WltDecisionError("UNCONFIRMED", 409);
     const command = prepareMerchantAgreementDecision({ ...terms, operationId: recovery.operationId });
-    if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
-    if (recovery.record !== null) await port.write(key, recovery.record);
     if (!admitted()) throw new WltDecisionError("NOT_SENT", 403);
     await send(command);
   });

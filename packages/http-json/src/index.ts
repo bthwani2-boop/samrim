@@ -1,26 +1,90 @@
+/** Admit an exact serialized HTTP(S) origin with an explicit port.
+ * Default-port spelling is excluded unless the consuming contract explicitly
+ * admits it; URL.port is empty for that case. Host and trust remain owner policy.
+ * Never coerce input or repair an alias. */
+export function parseExplicitHttpOrigin(raw: unknown, allowHttps = false, allowDefaultPort = false): URL | null {
+  if (typeof raw !== "string") return null;
+  try {
+    const url = new URL(raw);
+    if (url.protocol !== "http:" && !(allowHttps === true && url.protocol === "https:")) return null;
+    if (raw === url.origin && Number(url.port) > 0) return url;
+    if (allowDefaultPort === true && url.port === "" &&
+        raw === url.origin + (url.protocol === "http:" ? ":80" : ":443")) return url;
+    return null;
+  } catch { return null; }
+}
+
 /** Domain-neutral bounded HTTP representation admission. */
 type Message = Pick<Request, "headers" | "body"> & Partial<Pick<Request, "bodyUsed">>;
 export type BodyOptions = Readonly<{
-  mode: "json" | "form" | "empty";
+  mode: "json" | "empty";
   maxBytes: number;
   timeoutMs: number;
   signal?: AbortSignal | null;
-  expiresAt?: number;
+  deadline?: HttpDeadline;
   allowEncoded?: boolean;
   boundEncoded?: boolean;
   canonicalEmptyLength?: boolean;
   allowEmptyChunks?: boolean;
-  requireNullBody?: boolean;
   discardUnacquired?: boolean;
   admitHeaders?: (headers: Headers) => void;
 }>;
-type Options = Readonly<{
-  direction: "request" | "response";
-  signal: AbortSignal;
-  maxBytes: number;
-  timeoutMs: number;
-  expectedDocument?: string;
+/** An exchange and its bounded phases share one nondecreasing clock.
+ * A corrupt sample retires the entire clock; a phase may only narrow its
+ * parent's original cutoff. Native timers wake stalled IO, never admit data. */
+export type HttpDeadline = Readonly<{
+  valid: boolean;
+  remaining(): number;
+  narrow(timeoutMs: number): HttpDeadline;
 }>;
+
+/** A native monotonic sample stream. Invalid or backward samples permanently
+ * retire this observation; a new observation must explicitly create a clock. */
+export function createMonotonicClock(): () => number | null {
+  let latest = 0;
+  let retired = false;
+  return () => {
+    if (retired) return null;
+    const now = performance.now();
+    if (!Number.isFinite(now) || now < latest) {
+      retired = true;
+      return null;
+    }
+    latest = now;
+    return now;
+  };
+}
+
+export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpDeadline {
+  const sample = createMonotonicClock();
+  const initial = sample();
+
+  function window(start: number | null, budget: number, upper: number, parentValid: boolean): HttpDeadline {
+    const cutoff = start === null ? Number.NaN : Math.min(start + budget, upper);
+    const valid = parentValid && start !== null && Number.isSafeInteger(budget) &&
+      budget > 0 && budget <= 2147483647 && Number.isFinite(cutoff);
+    let retired = !valid;
+    return Object.freeze({
+      valid,
+      remaining() {
+        if (retired) return 0;
+        const now = sample();
+        if (now === null || now >= cutoff) {
+          retired = true;
+          return 0;
+        }
+        return cutoff - now;
+      },
+      narrow(childBudget: number) {
+        return window(retired ? null : sample(), childBudget, cutoff, valid);
+      },
+    });
+  }
+
+  return window(initial, timeoutMs, expiresAt ?? Infinity,
+    expiresAt === undefined || Number.isFinite(expiresAt));
+}
+
 type Frame = { ceiling: number; expected: number | null };
 export class HttpBodyError extends Error {
   constructor(readonly kind: "media" | "bounds" | "length" | "framing" | "stream" | "deadline" | "cancelled" | "text", message: string, readonly jsonMedia = false) {
@@ -41,13 +105,9 @@ export function discardResponse(response: Pick<Response, "body"> & Partial<Pick<
 function jsonMedia(media: string | null): boolean {
   return media !== null && /^application\/json(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
 }
-export function admitsJSONMediaType(headers: Headers): boolean { return jsonMedia(headers.get("Content-Type")); }
-export function admitsFormMediaType(headers: Headers): boolean {
-  const media = headers.get("Content-Type");
-  return media !== null && /^application\/x-www-form-urlencoded(?:[ \t]*;[ \t]*charset[ \t]*=[ \t]*(?:utf-8|"utf-8"))?$/i.test(media);
-}
 function admitFrame(headers: Headers, options: BodyOptions): Frame {
   const { maxBytes, mode } = options;
+  if (mode !== "json" && mode !== "empty") throw new HttpBodyError("media", "Unsupported body representation");
   if (!Number.isSafeInteger(maxBytes) || maxBytes < 0 || (mode !== "empty" && maxBytes === 0)) {
     throw new HttpBodyError("bounds", "Invalid body bounds");
   }
@@ -55,7 +115,7 @@ function admitFrame(headers: Headers, options: BodyOptions): Frame {
   if (mode === "json") {
     const media = headers.get("Content-Type");
     if (!jsonMedia(media)) throw new HttpBodyError("media", "Invalid JSON media", media?.split(";")[0]?.trim().toLowerCase() === "application/json");
-  } else if (mode === "form" && !admitsFormMediaType(headers)) throw new HttpBodyError("media", "Invalid form media");
+  }
   const length = headers.get("Content-Length");
   const transfer = headers.get("Transfer-Encoding");
   const encoding = headers.get("Content-Encoding")?.toLowerCase() ?? "identity";
@@ -81,6 +141,11 @@ function admitFrame(headers: Headers, options: BodyOptions): Frame {
 type NumberProfile = "integer" | "decimal" | "finite";
 type NumberPolicy = NumberProfile | ((member: string | undefined, parent: string | undefined) => NumberProfile);
 
+function admitNumberProfile(value: unknown): NumberProfile {
+  if (value === "integer" || value === "decimal" || value === "finite") return value;
+  throw new Error("Invalid JSON number policy");
+}
+
 /** Preserve integral wire meaning before binary64 rounding can disguise a
  * fraction or underflow as a valid revision, count or quantity. Non-integral
  * finite values remain binary64 decimals; the domain owner checks their range. */
@@ -104,6 +169,12 @@ function admitsWireNumber(lexeme: string, numbers: NumberProfile): boolean {
 
 /** Admit the original JSON text after its transport has bounded and decoded it. */
 export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal"): unknown {
+  // The wire profile is narrower than ECMAScript JSON.parse, which coerces
+  // arbitrary input to a string. Admit original text and the closed numeric
+  // policy before native parsing; a resolver must return a valid profile
+  // for every numeric token. Never inspect a different coerced document.
+  if (typeof text !== "string") throw new Error("Invalid JSON text");
+  const policy = typeof numbers === "function" ? numbers : admitNumberProfile(numbers);
   // Native JSON alone owns grammar. Inspect its already validated text in a
   // forward-only pass: no backtracking expression, recursive grammar parser
   // or reserialization that could lose original names and number spellings.
@@ -144,7 +215,7 @@ export function parseJSONDocument(text: string, numbers: NumberPolicy = "decimal
     // remaining numeric characters cannot occur in a neighbouring JSON token.
     if (character === "-" || "0123456789".includes(character)) {
       while (index < text.length && "0123456789.eE+-".includes(text.charAt(index))) index++;
-      const profile = typeof numbers === "function" ? numbers(frame?.member, frame?.parent) : numbers;
+      const profile = typeof policy === "function" ? admitNumberProfile(policy(frame?.member, frame?.parent)) : policy;
       if (!admitsWireNumber(text.slice(start, index), profile)) throw new Error("Invalid JSON wire number");
     }
   }
@@ -164,8 +235,8 @@ export function decodeHTTPText(bytes: Uint8Array, maxTextLength?: number): strin
 /** The single framing, byte-stream ownership and deadline engine. Owner policy
  * is admitted before acquisition; projection is part of the same lifetime. */
 export async function readBoundedBody<T>(message: Message, options: BodyOptions, project: (bytes: Uint8Array) => T): Promise<T> {
-  const startedAt = performance.now();
-  const { timeoutMs, expiresAt, signal } = options;
+  const { timeoutMs, deadline, signal } = options;
+  const lifetime = deadline ? deadline.narrow(timeoutMs) : createHttpDeadline(timeoutMs);
   let body: ReadableStream<Uint8Array> | null = null;
   let reader: ReadableStreamDefaultReader<Uint8Array> | undefined;
   let timer: ReturnType<typeof setTimeout> | undefined;
@@ -177,14 +248,12 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     // reading metadata, acquiring a reader or projecting even an empty body.
     body = message.body;
     if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-    if (!Number.isSafeInteger(timeoutMs) || timeoutMs <= 0 || timeoutMs > 2147483647 ||
-        !Number.isFinite(startedAt) || (expiresAt !== undefined && !Number.isFinite(expiresAt))) {
-      throw new HttpBodyError("bounds", "Invalid body deadline");
-    }
-    const expires = Math.min(startedAt + timeoutMs, expiresAt ?? Infinity);
+    if (!lifetime.valid) throw new HttpBodyError("bounds", "Invalid body deadline");
     const assertCurrent = () => {
       if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-      if (finished || !(performance.now() < expires)) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+      const remaining = lifetime.remaining();
+      if (finished || remaining <= 0) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+      return remaining;
     };
 
     // Fetch body ownership requires both an undisturbed stream and an
@@ -204,15 +273,14 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       assertCurrent();
       return result;
     }
-    if (options.requireNullBody) throw new HttpBodyError("stream", "Unexpected body stream");
     if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
     reader = body.getReader();
     const acquired = reader;
-    assertCurrent();
+    const remaining = assertCurrent();
     const stopped = new Promise<never>((_, reject) => {
       interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
       signal?.addEventListener("abort", interrupt, { once: true });
-      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.max(1, Math.ceil(expires - performance.now())));
+      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
     });
 
     const result = await Promise.race([stopped, (async () => {
@@ -249,13 +317,44 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
   }
 }
 
-/** Existing same-origin JSON boundary: malformed input returns null. */
-export async function readBoundedJSON(message: Message, options: Options): Promise<unknown> {
+/** Capture plain JSON data fields once, without invoking accessors or
+ * iterators. Domain-specific keys, values and error outcomes remain with their owner. */
+export function captureJsonRecord(value: unknown, required?: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined {
   try {
-    return await readBoundedBody(message, { mode: "json", maxBytes: options.maxBytes, timeoutMs: options.timeoutMs, signal: options.signal, allowEncoded: options.direction === "response" }, bytes => {
-      const text = decodeHTTPText(bytes);
-      if (options.expectedDocument !== undefined && text !== options.expectedDocument) return null;
-      return parseJSONDocument(text);
-    });
-  } catch { return null; }
+    if (!value || typeof value !== "object" || Array.isArray(value)) return undefined;
+    const prototype = Object.getPrototypeOf(value);
+    if (prototype !== null && prototype !== Object.prototype) return undefined;
+    const fields = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+    const record: Record<string, unknown> = Object.create(null);
+    for (const key of Reflect.ownKeys(fields)) {
+      if (typeof key !== "string" || (required !== undefined && !required.includes(key) && !optional.includes(key))) return undefined;
+      const field = fields[key];
+      if (!field?.enumerable || !Object.hasOwn(field, "value")) return undefined;
+      record[key] = field.value;
+    }
+    if (required !== undefined && !required.every(key => Object.hasOwn(record, key))) return undefined;
+    return record;
+  } catch { return undefined; }
+}
+
+export function captureJsonArray(value: unknown, limit: number, minimum = 0): unknown[] | undefined {
+  try {
+    if (!Number.isSafeInteger(limit) || !Number.isSafeInteger(minimum) || minimum < 0 || minimum > limit ||
+        !Array.isArray(value) || Object.getPrototypeOf(value) !== Array.prototype) return undefined;
+    const length = Object.getOwnPropertyDescriptor(value, "length")?.value;
+    if (!Number.isSafeInteger(length) || length < minimum || length > limit) return undefined;
+    const fields = Object.getOwnPropertyDescriptors(value) as Record<string, PropertyDescriptor>;
+    if (!Object.hasOwn(fields, "length") || fields.length?.value !== length || Reflect.ownKeys(fields).length !== length + 1) return undefined;
+    const items: unknown[] = [];
+    for (let index = 0; index < length; index++) {
+      const field = fields[String(index)];
+      if (!Object.hasOwn(fields, String(index)) || !field?.enumerable || !Object.hasOwn(field, "value")) return undefined;
+      items.push(field.value);
+    }
+    return items;
+  } catch { return undefined; }
+}
+
+export function exactJsonKeys(value: Record<string, unknown>, keys: readonly string[]): boolean {
+  return Object.keys(value).length === keys.length && keys.every(key => Object.hasOwn(value, key));
 }

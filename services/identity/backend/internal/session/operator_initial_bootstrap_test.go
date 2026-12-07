@@ -19,11 +19,11 @@ func TestInitialOperatorTicketProofRejectsMalformedOrAmbiguousValues(t *testing.
 		if candidate == proof {
 			continue
 		}
-		if _, valid := decodeInitialProof(candidate); valid {
+		if _, valid := decodeOpaque256(candidate); valid {
 			t.Errorf("accepted invalid one-time proof")
 		}
 	}
-	if _, valid := decodeInitialProof(proof); !valid {
+	if _, valid := decodeOpaque256(proof); !valid {
 		t.Fatal("valid 32-byte proof rejected")
 	}
 	if (*OperatorPasskeyAuth)(nil).initialOwnerAvailable() {

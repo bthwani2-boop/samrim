@@ -1,66 +1,51 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
 import {
-  type CaptainPersonalFundingBalance, isolatedNativeWltOrigin, parseCaptainPersonalFundingBalance,
-  readCurrentCaptainPersonalFunding, WltReadError,
+  type CaptainPersonalFundingBalance, type FundingHistory,
+  mergeFundingHistory, parseCaptainPersonalFundingBalance, parseFundingHistory,
+  reconcileFundingHistory, WltReadError,
 } from "@bthwani/wlt";
 import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
-import type { withVerifiedCaptainOwner } from "../access/admission-transport";
 
-type Receipt = Readonly<{ value: CaptainPersonalFundingBalance; expiresAt: number }>;
-type Reader = (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt>;
-type NativeConfig = Readonly<{
-  platform: string;
-  development: boolean;
-  identityOrigin: string | undefined;
-  wltOrigin: string | undefined;
-}>;
-
-export async function readCaptainWallet(
-  expected: CaptainStanding, signal: AbortSignal, config: NativeConfig,
-  withOwner: typeof withVerifiedCaptainOwner,
-): Promise<Receipt> {
-  signal.throwIfAborted();
-  // The installed development client uses the approved ADB reverse ports;
-  // no device-class heuristic, credential storage or substitute session here.
-  const origin = isolatedNativeWltOrigin(config.platform, undefined,
-    config.identityOrigin, config.wltOrigin, config.development, "read");
-  if (!origin) throw new WltReadError(503);
-  return withOwner(signal, expected, false, (_dsh, bearer, actorId, lifetime) =>
-    readCurrentCaptainPersonalFunding(origin, bearer, actorId, lifetime));
-}
-
+type WalletReadback = Readonly<{ actorId: string; balance: CaptainPersonalFundingBalance; history: FundingHistory }>;
+type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
+type Reader = (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<WalletReadback>>;
+type PageReader = (expected: CaptainStanding, cursor: string, signal: AbortSignal) => Promise<Receipt<FundingHistory>>;
 type Ready = Readonly<{
   kind: "ready";
-  balance: Readonly<CaptainPersonalFundingBalance>;
+  balance: CaptainPersonalFundingBalance;
+  history: FundingHistory;
   expiresAt: number;
   refreshing: boolean;
+  loadingMore: boolean;
 }>;
 export type CaptainWalletView = Ready | Readonly<{ kind: "checking" | "unavailable" }>;
 const checking = Object.freeze({ kind: "checking" } as const);
 
-/** Presentation only. Reuse the Captain access lifetime and verified owner
- * handoff; never keep financial data through inactivity, expiry or denial. */
-export function createCaptainWalletAccess(standing: CaptainStanding, read: Reader) {
+/** One verified presentation lifetime. Never retain money data across visits,
+ * expiry or denial; owner history and cursor rules belong to WLT. */
+export function createCaptainWalletAccess(standing: CaptainStanding, read: Reader, readPage: PageReader, now?: () => number) {
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
   let snapshot: CaptainWalletView = checking;
   const listeners = new Set<() => void>();
-  const lifetime = createCaptainAccessLifetime(true, () => publish(checking),
-    visit => { void check(visit); }, visit => { void check(visit); });
+  const lifetime = createCaptainAccessLifetime(() => {
+    publish(checking);
+  }, visit => { void check(visit); }, visit => { void check(visit); }, now);
 
   function publish(next: CaptainWalletView) {
     if (snapshot === next) return;
     snapshot = next;
     for (const notify of listeners) notify();
   }
+  function currentExpiry(at: number) {
+    return Number.isSafeInteger(at) && lifetime.isLive(at);
+  }
   function getSnapshot(): CaptainWalletView {
-    return snapshot.kind === "ready" && snapshot.expiresAt <= Date.now() ? checking : snapshot;
+    return snapshot.kind === "ready" && !currentExpiry(snapshot.expiresAt) ? checking : snapshot;
   }
   function rejectRead() {
     lifetime.clearExpiry();
     publish(Object.freeze({ kind: "unavailable" }));
   }
-  // Every displayed receipt retains its own original expiry, including while
-  // a same-actor foreground read is pending. A new read cannot extend it.
   function publishReady(visit: object, next: Ready) {
     lifetime.scheduleExpiry(visit, next.expiresAt, () => {
       if (snapshot !== next) return;
@@ -70,12 +55,13 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     publish(next);
   }
   function check(visit: object) {
+    const previous = getSnapshot();
     return lifetime.run(visit, {
       timeout: 20_000,
       start() {
         const prior = getSnapshot();
         if (prior.kind === "ready") {
-          publishReady(visit, Object.freeze({ ...prior, refreshing: true }));
+          publishReady(visit, Object.freeze({ ...prior, refreshing: true, loadingMore: false }));
         } else {
           lifetime.clearExpiry();
           publish(checking);
@@ -84,14 +70,51 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
       async task(signal) {
         const result = await read(expected, signal);
         signal.throwIfAborted();
-        const balance = Object.freeze(parseCaptainPersonalFundingBalance(result.value));
-        if (balance.actorId !== expected.actorId || !Number.isSafeInteger(result.expiresAt) ||
-            result.expiresAt <= Date.now()) throw new WltReadError(502);
-        return Object.freeze({ kind: "ready" as const, balance, expiresAt: result.expiresAt, refreshing: false });
+        const balance = parseCaptainPersonalFundingBalance(result.value.balance);
+        const history = parseFundingHistory(result.value.history);
+        if (result.value.actorId !== expected.actorId || balance.actorId !== expected.actorId ||
+            history.actorId !== expected.actorId || !currentExpiry(result.expiresAt)) throw new WltReadError(502);
+        const reconciled = previous.kind === "ready"
+          ? reconcileFundingHistory(previous.history, history, currentExpiry(previous.expiresAt))
+          : { history, retained: false };
+        return {
+          balance, history: reconciled.history,
+          expiresAt: reconciled.retained && previous.kind === "ready"
+            ? Math.min(previous.expiresAt, result.expiresAt) : result.expiresAt,
+        };
       },
       success(next) {
-        if (next.expiresAt <= Date.now()) { rejectRead(); return; }
-        publishReady(visit, next);
+        if (!currentExpiry(next.expiresAt)) { rejectRead(); return; }
+        publishReady(visit, Object.freeze({
+          kind: "ready", ...next,
+          refreshing: false, loadingMore: false,
+        }));
+      },
+      failure: rejectRead,
+      timeoutReached: rejectRead,
+    });
+  }
+  function loadMore(previous: CaptainWalletView) {
+    const visit = lifetime.capture();
+    if (!visit || previous !== getSnapshot() || previous.kind !== "ready" ||
+        previous.refreshing || previous.loadingMore || lifetime.busy() ||
+        !previous.history.hasMore || previous.history.nextCursor === null) return;
+    const cursor = previous.history.nextCursor;
+    const pending: Ready = Object.freeze({ ...previous, loadingMore: true });
+    void lifetime.run(visit, {
+      timeout: 20_000,
+      start() { publishReady(visit, pending); },
+      async task(signal) {
+        const result = await readPage(expected, cursor, signal);
+        signal.throwIfAborted();
+        if (result.value.actorId !== expected.actorId || !currentExpiry(result.expiresAt) ||
+            !currentExpiry(previous.expiresAt)) throw new WltReadError(502);
+        const history = mergeFundingHistory(previous.history, parseFundingHistory(result.value, cursor));
+        return { history, expiresAt: Math.min(previous.expiresAt, result.expiresAt) };
+      },
+      success(next) {
+        if (snapshot !== pending || !currentExpiry(next.expiresAt)) { rejectRead(); return; }
+        publishReady(visit, Object.freeze({ ...previous, ...next, loadingMore: false }));
       },
       failure: rejectRead,
       timeoutReached: rejectRead,
@@ -107,9 +130,10 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     focus: lifetime.focus,
     refresh(previous: CaptainWalletView) {
       const visit = lifetime.capture();
-      if (!visit || previous !== getSnapshot() || previous.kind === "checking" ||
-          (previous.kind === "ready" && previous.refreshing)) return;
+      if (!visit || previous !== getSnapshot() || previous.kind === "checking" || lifetime.busy() ||
+          (previous.kind === "ready" && (previous.refreshing || previous.loadingMore))) return;
       void check(visit);
     },
+    loadMore,
   };
 }

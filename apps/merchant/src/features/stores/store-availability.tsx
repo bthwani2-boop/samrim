@@ -1,26 +1,13 @@
-import type { StoreOperationalAvailability } from "@bthwani/dsh";
+import { formatStoreScheduleMinute, type StoreOperationalAvailability, storePauseActive } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
-import { ActivityIndicator, Platform, Pressable, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
-import { clock, createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
-import type { RecoveryPort } from "./store-availability-recovery";
+import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
+import { createStoreAvailabilityController, type ScheduleDraft } from "./store-availability-controller";
 import { readMerchantAvailability, saveMerchantAvailability } from "./store-availability-transport";
 
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recoveryPort: RecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
-  write: async (key, value) => {
-    if (Platform.OS === "web") window.localStorage.setItem(key, value);
-    else await SecureStore.setItemAsync(key, value, secureOptions);
-  },
-  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
-  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
-  randomUUID,
-};
+
 const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأربعاء", "الخميس", "الجمعة", "السبت"];
 
 function pauseTime(snapshot: StoreOperationalAvailability): string {
@@ -40,7 +27,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
   useLayoutEffect(() => controller.bindWorkspace(access), [controller, access]);
   const { snapshot, minutes, reason, schedule, saving, notice } = view;
   const pending = view.recovery?.record && !view.recovery.record.attempt.settled ? view.recovery.record : null;
-  const paused = Boolean(snapshot?.pausedUntil && Date.parse(snapshot.pausedUntil) > Date.now());
+  const paused = snapshot ? storePauseActive(snapshot.pausedUntil, Date.now()) : null;
   const canSave = controller.canSave(view, paused);
   const visible = view;
   const text = { color: theme.color };
@@ -79,7 +66,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
           : visible.snapshot.weekly.map(period => <View key={`${period.weekday}-${period.opens}-${period.closes}`}
             style={{ flexDirection: "row", flexWrap: "wrap", justifyContent: "space-between", gap: 8 }}>
             <Text style={text}>{weekdays[period.weekday]}</Text>
-            <Text style={text}>{clock(period.opens)} – {clock(period.closes)}{period.closes <= period.opens ? " (اليوم التالي)" : ""}</Text>
+            <Text style={text}>{formatStoreScheduleMinute(period.opens)} – {formatStoreScheduleMinute(period.closes)}{period.closes <= period.opens ? " (اليوم التالي)" : ""}</Text>
           </View>)}
         <Text style={secondary}>إصدار السجل: {visible.snapshot.version}</Text>
         {visible.snapshot.reason ? <Text style={secondary}>سبب آخر تعديل: {visible.snapshot.reason}</Text> : null}
@@ -120,7 +107,7 @@ function AvailabilityScope({ access, storeId, actorId }: { access: MerchantWorks
                 ))}
                 <Pressable accessibilityRole="button" accessibilityLabel={`إضافة فترة يوم ${day}`}
                   disabled={saving} onPress={() => {
-                    const period = { id: randomUUID(), weekday, opens: "", closes: "" };
+                    const period = { id: recoveryPort.randomUUID(), weekday, opens: "", closes: "" };
                     setSchedule(current => current && ({
                       ...current, periods: [...current.periods, period], closedWeek: false,
                     }));

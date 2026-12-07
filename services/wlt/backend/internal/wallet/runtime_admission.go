@@ -39,6 +39,8 @@ WITH
   ),
   required_relations(name, kind, readable) AS (
     VALUES
+      ('captain_financial_relationship_events','r',false),
+      ('funding_intents','r',false),
       ('wallet_funding_journal','r',false),
       ('wallet_funding_entries','v',false),
       ('wallet_funding_balances','v',false),
@@ -46,6 +48,7 @@ WITH
       ('customer_wallet_balances','v',true),
       ('customer_wallet_availability','v',true),
       ('customer_funding_history','v',true),
+      ('captain_funding_history','v',true),
       ('store_commercial_agreement_proposals','r',false),
       ('store_commercial_agreement_decisions','r',false),
       ('commercial_agreement_review_states','v',false),
@@ -58,6 +61,8 @@ WITH
     VALUES
       ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true),
+      ('wlt.verify_captain_financial_relationship_event()',false),
+      ('wlt.verify_captain_provider_intent()',false),
       ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false),
       ('wlt.release_order_payment(text,text,text,text)',false),
       ('wlt.available_order_wallet_yer(text)',false),
@@ -77,8 +82,10 @@ WITH
   ),
   sandbox_commands AS (
     SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)'),
-      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)')
+      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)'),
+      to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)'),
+      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)'),
+      to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)')
     )
   ),
   -- Compare ACL rows independently of effective checks. Only the owner can
@@ -125,6 +132,11 @@ WITH
   -- predicates identically on the pinned major version.
   required_triggers(relation, name, signature, event_mask, when_clause) AS (
     VALUES
+      ('captain_financial_relationship_events','captain_financial_relationship_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('captain_financial_relationship_events','captain_financial_relationship_transition','wlt.verify_captain_financial_relationship_event()',7,NULL),
+      ('funding_intents','captain_provider_intent_activation','wlt.verify_captain_provider_intent()',7,' WHEN ((new.relationship_revision IS NOT NULL)) EXECUTE FUNCTION '),
+      ('funding_intents','funding_intents_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('wallet_funding_journal','wallet_funding_matches_intent','wlt.verify_funding_intent()',7,' WHEN ((new.reverses_funding_id IS NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
       ('wallet_funding_journal','wallet_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
@@ -138,6 +150,16 @@ WITH
   -- referenced identity and supporting immediate, valid unique index.
   required_checks(relation, names) AS (
     VALUES
+      ('captain_financial_relationship_events', ARRAY[
+        'captain_financial_relationship_events_action_check','captain_financial_relationship_events_actor_id_check',
+        'captain_financial_relationship_events_check','captain_financial_relationship_events_check1',
+        'captain_financial_relationship_event_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
+        'captain_financial_relationship_events_performed_by_check','captain_financial_relationship_events_revision_check',
+        'captain_financial_relationship_events_terms_digest_check']),
+      ('funding_intents', ARRAY[
+        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intent_relationship_scope','funding_intents_amount_yer_check',
+        'funding_intents_currency_check','funding_intents_evidence_kind_check','funding_intents_intent_id_check',
+        'funding_intents_provider_id_check','funding_intents_provider_reference_check','funding_intents_purpose_check']),
       ('wallet_funding_journal', ARRAY[
         'wallet_funding_actor_domain','wallet_funding_role_domain','wallet_funding_fee_domain','wallet_funding_journal_amount_yer_check',
         'wallet_funding_journal_currency_check','wallet_funding_journal_funding_id_check',
@@ -163,6 +185,8 @@ WITH
   ),
   required_not_null(relation, column_names) AS (
     VALUES
+      ('captain_financial_relationship_events', ARRAY['actor_id','revision','operation_id','action','terms_digest','performed_by','recorded_at']),
+      ('funding_intents', ARRAY['intent_id','actor_id','purpose','evidence_kind','provider_id','provider_reference','amount_yer','currency','recorded_at']),
       ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
       ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
       ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
@@ -171,6 +195,11 @@ WITH
   ),
   required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
     VALUES
+      ('captain_financial_relationship_events','captain_financial_relationship_events_pkey','p',ARRAY['actor_id','revision'],NULL::text,NULL::text[]),
+      ('captain_financial_relationship_events','captain_financial_relationship_events_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
+      ('funding_intents','funding_intent_relationship_fk','f',ARRAY['actor_id','relationship_revision'],'captain_financial_relationship_events',ARRAY['actor_id','revision']),
+      ('funding_intents','funding_intents_pkey','p',ARRAY['intent_id'],NULL::text,NULL::text[]),
+      ('funding_intents','funding_intents_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
       ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
       ('wallet_funding_journal','wallet_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
       ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
@@ -375,8 +404,8 @@ const RuntimeAdmissionSQL = ownerAdmissionSQL + `
 `
 
 // Sandbox admission uses the same immutable journal and exact ACL inventory.
-// Both synthetic functions must exist; the serving role never executes them.
+// All isolated commands must exist; the serving role never executes them.
 const sandboxAdmissionSQL = ownerAdmissionSQL + `
   AND principal.rolname='bthwani_wlt_sandbox'
-  AND (SELECT count(*) FROM sandbox_commands)=2
+  AND (SELECT count(*) FROM sandbox_commands)=4
 `

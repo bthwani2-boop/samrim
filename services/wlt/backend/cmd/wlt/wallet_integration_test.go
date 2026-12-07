@@ -17,10 +17,13 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"sync"
 	"testing"
 	"time"
+
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
 )
 
 func TestFreshWalletRuntimeAdmission(t *testing.T) {
@@ -38,8 +41,30 @@ func TestFreshWalletRuntimeAdmission(t *testing.T) {
 	if err := db.PingContext(ctx); err != nil {
 		t.Fatalf("runtime connection unavailable: %v", err)
 	}
-	if err := checkDatabase(ctx, db); (err == nil) != (want == "admit") {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); (err == nil) != (want == "admit") {
 		t.Fatalf("runtime admission: want %s, got %v", want, err)
+	}
+	// Exercise the standalone native verification through the very same startup
+	// gate against the real disposable runtime principal. Occupy the configured
+	// listener address to establish that verification never starts serving.
+	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer listener.Close()
+	verification, stop := context.WithTimeout(t.Context(), 5*time.Second)
+	defer stop()
+	err = runDevelopment(verification, func(key string) string {
+		return map[string]string{
+			"BTHWANI_ISOLATED_TEST_MODE": "true",
+			"WLT_DEV_LISTEN_ADDR":        listener.Addr().String(),
+			"WLT_DATABASE_URL":           walletFixtureDSN("bthwani_wlt_runtime", "bthwani_wlt_dev", password),
+			"WLT_IDENTITY_ORIGIN":        "http://127.0.0.1:3302",
+			"WLT_DSH_ORIGIN":             "http://127.0.0.1:8080",
+		}[key]
+	}, true)
+	if (err == nil) != (want == "admit") {
+		t.Fatalf("standalone database admission: want %s, got %v", want, err)
 	}
 	if want == "admit" {
 		t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
@@ -66,7 +91,10 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	assertWalletFixturePrincipal(t, owner, "bthwani_wlt_dev", "bthwani_wlt_owner", "bthwani_wlt_owner")
 	assertWalletFixturePrincipal(t, reader, "bthwani_wlt_dev", "bthwani_wlt_runtime", "bthwani_wlt_owner")
 	assertWalletFixturePrincipal(t, identity, "bthwani_identity_dev", "bthwani_identity_fixture", "bthwani_identity_fixture")
-	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	// The native owner runner permits 180s for this multi-stage integration test.
+	// Reserve the final minute for cleanup and diagnostics; the cumulative 30s
+	// budget expired during provider reconciliation after earlier stages passed.
+	ctx, cancel := context.WithTimeout(t.Context(), 120*time.Second)
 	defer cancel()
 	apply := func(dir, name string) {
 		t.Helper()
@@ -77,7 +105,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		executeFixture(t, ctx, owner, string(source))
 	}
 	apply("schema", "00_ledger.sql")
-	if err := checkDatabase(ctx, reader); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 		t.Fatal("current runtime accepted a ledger without runtime projections and commands")
 	}
 	apply("schema", "10_projections.sql")
@@ -88,12 +116,22 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
 	})
-	// Post only from the isolated fixture owner; the HTTP runtime cannot post synthetic funding.
-	// Preserve this exact posting while installing the separate sandbox.
+	// Prepare the canonical synthetic intent before an original journal write.
+	// The HTTP runtime has no synthetic posting authority. Keep the exact
+	// baseline posting across the optional sandbox installation.
 	const post = `INSERT INTO wlt.wallet_funding_journal
 		(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency)
 		VALUES ($1,$2,'customer','synthetic',$3,$4,0,$5)`
-	executeFixture(t, ctx, owner, post, "funding-0001", "wallet-one", "synthetic-a", int64(9007199254740993), "YER")
+	prepare := func(id, actor, reference string, amount int64) {
+		t.Helper()
+		executeFixture(t, ctx, owner, fundingIntentFixture, id, actor, "SYNTHETIC", "synthetic", reference, amount)
+	}
+	postPrepared := func(id, actor, reference string, amount int64) {
+		t.Helper()
+		executeFixture(t, ctx, owner, post, id, actor, reference, amount, "YER")
+	}
+	prepare("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
+	postPrepared("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
 	var baselineBalance string
 	err := reader.QueryRowContext(ctx,
 		"SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id = $1", "wallet-one").Scan(&baselineBalance)
@@ -103,16 +141,17 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	// Core journal integrity cannot depend on optional synthetic commands.
 	t.Run("core journal admission independent of sandbox", func(t *testing.T) {
 		verifyCoreJournalAdmission(t, ctx, owner, reader)
+		verifyCoreFundingIntent(t, ctx, owner, reader)
 	})
 	apply("sandbox", "10_test_funding.sql")
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("optional reversal command must not prevent core runtime admission", err)
 	}
 	apply("sandbox", "20_test_reversal.sql")
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
-	if err := checkDatabase(ctx, owner); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, owner); err == nil {
 		t.Fatal("runtime accepted the migration identity")
 	}
 	t.Run("reject persistent ownership outside WLT schema", func(t *testing.T) {
@@ -191,7 +230,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		t.Run(privilege.name, func(t *testing.T) {
 			executeFixture(t, ctx, owner, privilege.grant)
 			defer executeFixture(t, ctx, owner, privilege.revoke)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("runtime accepted excess privileges")
 			}
 		})
@@ -202,12 +241,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	} {
 		t.Run("required execute "+signature, func(t *testing.T) {
 			withoutRuntimeExecute(t, ctx, owner, signature, func() {
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Fatal("runtime admitted without required command execution")
 				}
 
 			})
-			if err := checkDatabase(ctx, reader); err != nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 				t.Fatal("restored command grant rejected", err)
 			}
 		})
@@ -215,12 +254,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Run("unexpected execute recipient "+recipient+" "+signature, func(t *testing.T) {
 				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION "+signature+" TO "+recipient)
 				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION "+signature+" FROM "+recipient)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Error("runtime admitted a routine grant to an unauthorized recipient")
 				}
 				if recipient == "PUBLIC" {
 					withoutRuntimeExecute(t, ctx, owner, signature, func() {
-						if err := checkDatabase(ctx, reader); err == nil {
+						if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 							t.Error("runtime admitted a routine without its direct grant")
 						}
 					})
@@ -228,7 +267,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			})
 		}
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
 
@@ -258,30 +297,30 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Run(object.name, func(t *testing.T) {
 				executeFixture(t, ctx, owner, object.create)
 				defer executeFixture(t, ctx, owner, object.drop)
-				if err := checkDatabase(ctx, reader); err != nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 					t.Fatal("ungranted owner object incorrectly refused", err)
 				}
 				executeFixture(t, ctx, owner, object.grant)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Error("unexpected catalog object admitted")
 				}
 				executeFixture(t, ctx, owner, object.revoke)
-				if err := checkDatabase(ctx, reader); err != nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 					t.Fatal("revoked grant did not restore admission", err)
 				}
 			})
 		}
 		executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime")
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Error("temporary-object creation admitted")
 		}
 		executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM bthwani_wlt_runtime")
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.commercial_agreement_review_states RENAME TO admission_test_missing_state")
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Error("missing required owner projection admitted")
 		}
 		executeFixture(t, ctx, owner, "ALTER VIEW wlt.admission_test_missing_state RENAME TO commercial_agreement_review_states")
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored owner baseline refused", err)
 		}
 		t.Log("WLT_RUNTIME_CATALOG_ADMISSION_PASS")
@@ -312,9 +351,12 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	empty, merchant := session("wallet-empty", "customer", 3), session("wallet-one", "merchant", 4)
 	captain := session("wallet-two", "captain", 5)
 
-	// Add postings after sandbox setup and verify they coexist with the original one.
-	executeFixture(t, ctx, owner, post, "funding-0002", "wallet-two", "synthetic-b", int64(41), "YER")
+	// Every original fixture posting consumes a matching immutable intent.
+	// Prepare once, then contend on the actual journal unique keys.
+	prepare("funding-0002", "wallet-two", "synthetic-b", 41)
+	postPrepared("funding-0002", "wallet-two", "synthetic-b", 41)
 	t.Run("order wallet reservations", func(t *testing.T) { verifyOrderFundingReservations(t, ctx, owner, reader) })
+	prepare("funding-0003", "wallet-one", "synthetic-c", 57)
 	const attempts = 8
 	results := make(chan error, attempts)
 	var contenders sync.WaitGroup
@@ -337,16 +379,33 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if winners != 1 {
 		t.Fatalf("duplicate postings committed: %d", winners)
 	}
+	// The intent claims the operation ID and external reference before the
+	// journal; neither can be reassigned to a different operation or actor.
+	_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0004", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-c", int64(99))
+	assertSQLState(t, err, "23505")
+	_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0001", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-d", int64(99))
+	assertSQLState(t, err, "23505")
+	// Independently reject nonmatching original postings at the journal boundary.
 	_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-c", int64(99), "YER")
-	assertSQLState(t, err, "23505")
-	_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", int64(99), "USD")
 	assertSQLState(t, err, "23514")
-	// A different actor cannot reuse a posted provider reference or funding ID.
+	_, err = owner.ExecContext(ctx, post, "funding-0002", "wallet-two", "synthetic-b", int64(41), "USD")
+	assertSQLState(t, err, "23514")
 	_, err = owner.ExecContext(ctx, post, "funding-0001", "wallet-two", "synthetic-d", int64(99), "YER")
-	assertSQLState(t, err, "23505")
+	assertSQLState(t, err, "23514")
 	for _, amount := range []int64{0, -1} {
-		_, err = owner.ExecContext(ctx, post, "funding-0004", "wallet-two", "synthetic-d", amount, "YER")
+		_, err = owner.ExecContext(ctx, fundingIntentFixture, "funding-0004", "wallet-two", "SYNTHETIC", "synthetic", "synthetic-d", amount)
 		assertSQLState(t, err, "23514")
+		_, err = owner.ExecContext(ctx, post, "funding-0002", "wallet-two", "synthetic-b", amount, "YER")
+		assertSQLState(t, err, "23514")
+	}
+	var intentCount, exactIntentCount int
+	if err = owner.QueryRowContext(ctx, `SELECT count(*), count(j.funding_id)
+		FROM wlt.funding_intents i LEFT JOIN wlt.wallet_funding_journal j
+		ON j.funding_id=i.intent_id AND j.actor_id=i.actor_id AND j.beneficiary_role='customer'
+		AND j.provider_id=i.provider_id AND j.provider_reference=i.provider_reference
+		AND j.amount_yer=i.amount_yer AND j.currency=i.currency
+		WHERE i.intent_id IN ('funding-0001','funding-0002','funding-0003','funding-0004')`).Scan(&intentCount, &exactIntentCount); err != nil || intentCount != 3 || exactIntentCount != 3 {
+		t.Fatalf("canonical funding intents=%d matched journals=%d err=%v", intentCount, exactIntentCount, err)
 	}
 	_, err = owner.ExecContext(ctx, "DELETE FROM wlt.wallet_funding_journal WHERE funding_id = 'funding-0001'")
 	assertSQLState(t, err, "23514")
@@ -368,6 +427,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	origin := startIdentity(t, ctx, filepath.Join(fixtureRoot, "bin", "identity"), identityDSN, identitySchema)
 	dshDB, dshOrigin := startAgreementDSH(t, ctx, fixtureRoot, origin, merchant, password)
+	t.Run("Operator browser financial read and write through real owners", func(t *testing.T) {
+		verifyBrowserFinanceAuthority(t, ctx, owner, executor, identity, origin, dshOrigin, merchant)
+	})
 	t.Run("Merchant agreement command authority", func(t *testing.T) {
 		verifyMerchantCommandAuthority(t, ctx, owner, reader, executor, dshDB, dshOrigin, origin, merchant, one)
 	})
@@ -384,7 +446,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			verifyProposalCommandAuthority(t, ctx, owner, reader, executor, identity, dshDB, origin, dshOrigin, merchant, proposer, other, revoked)
 		})
 	})
-	handler, err := (servingConfiguration{identityOrigin: origin, dshOrigin: dshOrigin}).handler(reader)
+	handler, err := wallet.NewHandler(reader, origin, dshOrigin, false, "", "")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -730,6 +792,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if i == 3 {
 			id = "funding-PAGE-03" // Mixed case must use the same bytewise collation as the SDK.
 		}
+		executeFixture(t, ctx, owner, fundingIntentFixture, id, "wallet-one", "SYNTHETIC", "synthetic", fmt.Sprintf("page-%02d", i), int64(1))
 		executeFixture(t, ctx, owner, tiedPost, id,
 			"wallet-one", fmt.Sprintf("page-%02d", i), int64(1), "YER", tiedAt)
 	}
@@ -865,7 +928,16 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("captain personal funding uses the same role scoped journal", func(t *testing.T) {
 		verifyCaptainPersonalFunding(t, ctx, owner, reader, sandboxDSN, origin, server.URL, two, captain)
 	})
-	t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+	t.Run("captain financial relationship and provider posting", func(t *testing.T) {
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actors(id,status) VALUES ('relationship-proposer','ACTIVE'),('relationship-reviewer','ACTIVE'),('relationship-denied','ACTIVE')")
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.actor_roles(actor_id,role,status) VALUES ('relationship-proposer','operator','ACTIVE'),('relationship-reviewer','operator','ACTIVE'),('relationship-denied','operator','ACTIVE')")
+		executeFixture(t, ctx, identity, "INSERT INTO identity_test_wlt.operator_permissions(actor_id,permission) VALUES ('relationship-proposer','finance'),('relationship-reviewer','finance')")
+		verifyCaptainFinancialRelationship(t, ctx, owner, reader, dshDB, sandboxDSN, origin, dshOrigin, server.URL, captain, two,
+			session("relationship-proposer", "operator", 31), session("relationship-reviewer", "operator", 32), session("relationship-denied", "operator", 33))
+	})
+	if !t.Failed() {
+		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
+	}
 }
 
 // The disposable owner fixture intentionally introduces a duplicate row
@@ -1084,15 +1156,15 @@ func createFixtureOwnedObject(t *testing.T, ctx context.Context, db *sql.DB) fun
 
 func verifyRuntimeOwnershipDrift(t *testing.T, ctx context.Context, db *sql.DB) {
 	t.Helper()
-	if err := checkDatabase(ctx, db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err != nil {
 		t.Fatal("valid initial runtime rejected", err)
 	}
 	remove := createFixtureOwnedObject(t, ctx, db)
-	if err := checkDatabase(ctx, db); err == nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err == nil {
 		t.Error("runtime admitted while owning an object outside its schema")
 	}
 	remove()
-	if err := checkDatabase(ctx, db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, db); err != nil {
 		t.Fatal("runtime did not recover after removing its disposable object", err)
 	}
 }
@@ -1115,7 +1187,9 @@ func startIdentity(t *testing.T, ctx context.Context, binary, dsn, schema string
 	_ = listener.Close()
 	command := exec.CommandContext(ctx, binary)
 	command.Env = []string{"BTHWANI_ISOLATED_TEST_MODE=true", "IDENTITY_DEV_LISTEN_ADDR=" + addr,
-		"IDENTITY_DB_SCHEMA=" + schema, "IDENTITY_TEST_DATABASE_URL=" + dsn}
+		"IDENTITY_DB_SCHEMA=" + schema, "IDENTITY_TEST_DATABASE_URL=" + dsn,
+		"IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_AUTH=true", "IDENTITY_OPERATOR_PASSKEY_RPID=localhost",
+		"IDENTITY_OPERATOR_PASSKEY_ORIGINS=" + operatorBrowserOrigin, "IDENTITY_BROWSER_SESSION_ORIGIN=http://identity.bthwani.localhost:" + strconv.Itoa(listener.Addr().(*net.TCPAddr).Port)}
 	if err = command.Start(); err != nil {
 		t.Fatal(err)
 	}
@@ -1159,13 +1233,15 @@ func readWallet(t *testing.T, ctx context.Context, origin, token, route string, 
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
-	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.post_sandbox_wallet_funding(text,text,bigint,bigint,text)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
+	if err := owner.QueryRowContext(ctx, "SELECT to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)') IS NULL AND to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)') IS NULL AND to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)') IS NULL AND to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)') IS NULL").Scan(&absent); err != nil || !absent {
 		t.Fatalf("core proof requires no sandbox command: %t %v", absent, err)
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("complete core baseline refused without sandbox commands", err)
 	}
 	for _, trigger := range []struct{ relation, name string }{
+		{"funding_intents", "funding_intents_immutable"},
+		{"wallet_funding_journal", "wallet_funding_matches_intent"},
 		{"wallet_funding_journal", "wallet_funding_immutable"},
 		{"wallet_funding_journal", "wallet_funding_reversal_matches_original"},
 		{"wallet_funding_journal", "wallet_funding_reservation_guard"},
@@ -1179,19 +1255,20 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Run(name+" disabled", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DISABLE TRIGGER "+name)
 			defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ENABLE TRIGGER "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required enabled financial trigger")
 			}
 		})
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TRIGGER "+name+" ON "+table+" RENAME TO fixture_missing_trigger")
 			defer executeFixture(t, ctx, owner, "ALTER TRIGGER fixture_missing_trigger ON "+table+" RENAME TO "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required financial trigger")
 			}
 		})
 	}
 	for _, trigger := range []struct{ name, function string }{
+		{"wallet_funding_matches_intent", "wlt.verify_funding_intent()"},
 		{"wallet_funding_reversal_matches_original", "wlt.verify_funding_reversal()"},
 		{"wallet_funding_reservation_guard", "wlt.guard_reserved_funding_reversal()"},
 	} {
@@ -1202,12 +1279,12 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			executeFixture(t, ctx, owner, "CREATE TRIGGER "+trigger.name+" BEFORE INSERT ON "+table+
 				" FOR EACH ROW WHEN (false) EXECUTE FUNCTION "+trigger.function)
 			defer executeFixture(t, ctx, owner, "DROP TRIGGER "+trigger.name+" ON "+table)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted a reversal trigger with an ineffective predicate")
 			}
 		})
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("restored financial trigger baseline refused", err)
 	}
 	t.Run("funding timestamp domain", func(t *testing.T) {
@@ -1231,6 +1308,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-proof-time", "core-proof-time-actor", "SYNTHETIC", "synthetic", "core-proof-time", int64(19)); err != nil {
+					t.Fatal(err)
+				}
 				_, err = tx.ExecContext(ctx, insert, tc.stamp)
 				if !tc.valid {
 					assertSQLState(t, err, "23514")
@@ -1276,6 +1356,18 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, "SAVEPOINT actor_intent"); err != nil {
+					t.Fatal(err)
+				}
+				_, intentErr := tx.ExecContext(ctx, fundingIntentFixture, "actor-domain-check", tc.actor, "SYNTHETIC", "synthetic", "actor-domain-check", int64(1))
+				if !tc.valid {
+					assertSQLState(t, intentErr, "23514")
+					if _, err := tx.ExecContext(ctx, "ROLLBACK TO SAVEPOINT actor_intent"); err != nil {
+						t.Fatal(err)
+					}
+				} else if intentErr != nil {
+					t.Fatal(intentErr)
+				}
 				var actor string
 				err = tx.QueryRowContext(ctx, "INSERT INTO wlt.wallet_funding_journal(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer) VALUES('actor-domain-check',$1,'customer','synthetic','actor-domain-check',1,0) RETURNING actor_id", tc.actor).Scan(&actor)
 				if !tc.valid {
@@ -1326,11 +1418,11 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Run(name+" absent", func(t *testing.T) {
 			executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_missing_check")
 			defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_missing_check TO "+name)
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted without required financial constraint identity")
 			}
 		})
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored financial constraint refused", err)
 		}
 		if check.kind != "c" {
@@ -1344,7 +1436,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT fixture_original_check TO "+name)
 				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" ADD CONSTRAINT "+name+" CHECK (true) "+mode)
 				defer executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" DROP CONSTRAINT "+name)
-				if err := checkDatabase(ctx, reader); err == nil {
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}
 			})
@@ -1357,7 +1449,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" RENAME CONSTRAINT fixture_original_key TO "+key)
 		executeFixture(t, ctx, owner, "ALTER TABLE "+table+" ADD CONSTRAINT "+key+" UNIQUE (funding_id,provider_reference)")
 		defer executeFixture(t, ctx, owner, "ALTER TABLE "+table+" DROP CONSTRAINT "+key)
-		if err := checkDatabase(ctx, reader); err == nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 			t.Fatal("reader admitted an unrelated unique key under the required name")
 		}
 	})
@@ -1374,15 +1466,15 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			statement := "ALTER TABLE wlt." + column.relation + " ALTER COLUMN " + column.name
 			executeFixture(t, ctx, owner, statement+" DROP NOT NULL")
 			defer executeFixture(t, ctx, owner, statement+" SET NOT NULL")
-			if err := checkDatabase(ctx, reader); err == nil {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
 				t.Fatal("reader admitted a nullable required financial column")
 			}
 		})
-		if err := checkDatabase(ctx, reader); err != nil {
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 			t.Fatal("restored not-null constraint refused", err)
 		}
 	}
-	if err := checkDatabase(ctx, reader); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("restored complete core baseline refused", err)
 	}
 	// Direct owner fixture writes exercise the durable constraints, not an
@@ -1411,6 +1503,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 			}
 			defer tx.Rollback()
 			at := time.Now().UTC().Truncate(time.Microsecond)
+			if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-proof-original", "core-proof-actor", "SYNTHETIC", tc.originalProvider, "core-proof-reference", int64(19)); err != nil {
+				t.Fatal(err)
+			}
 			if _, err := tx.ExecContext(ctx, post, "core-proof-original", "core-proof-actor", tc.originalProvider, "core-proof-reference", int64(19), at, nil); err != nil {
 				t.Fatal(err)
 			}
@@ -1441,6 +1536,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		const post = `INSERT INTO wlt.wallet_funding_journal
 			(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,reverses_funding_id)
 			VALUES($1,'core-fee-actor','customer',$2,'core-fee-reference',17,$3,$4)`
+		if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-fee-original", "core-fee-actor", "PROVIDER", "sandbox", "core-fee-reference", int64(17)); err != nil {
+			t.Fatal(err)
+		}
 		if _, err := tx.ExecContext(ctx, post, "core-fee-original", "sandbox", 3, nil); err != nil {
 			t.Fatal(err)
 		}
@@ -1493,6 +1591,9 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal(err)
 				}
 				defer tx.Rollback()
+				if _, err := tx.ExecContext(ctx, fundingIntentFixture, "core-fee-domain", "core-fee-actor", "PROVIDER", "synthetic", "core-fee-domain", int64(17)); err != nil {
+					t.Fatal(err)
+				}
 				_, err = tx.ExecContext(ctx, prefix+tc.tail)
 				if tc.state != "" {
 					assertSQLState(t, err, tc.state)

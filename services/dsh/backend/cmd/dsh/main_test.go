@@ -8,26 +8,62 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) {
+	disableOwnerCapabilities(t)
+	const address = "addr-00000000000000000000000000000001"
+	const order = "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"
+	// Exercise the serving composition, not only the individual handlers.
+	// Every private read in the Cart/Orders owner group must be absent without
+	// opt-in and require current Identity when the isolated group is admitted.
+	readTargets := []string{
+		"/v1/customers/me/multi-store-checkouts/operation-1",
+		"/v1/carts",
+		"/v1/carts/store-a",
+		"/v1/carts/store-a/merchandise-estimate?expectedVersion=0",
+		"/v1/carts/store-a/serviceability?addressId=" + address,
+		"/v1/carts/store-a/checkout-intents",
+		"/v1/carts/store-a/checkout-intents/operation-1",
+		"/v1/customers/me/favorite-stores",
+		"/v1/customers/me/favorite-stores/store-a",
+		"/v1/addresses",
+		"/v1/addresses/" + address,
+		"/v1/customers/me/orders",
+		"/v1/stores/store-a/orders",
+		order,
+	}
+	assertReads := func(t *testing.T, h http.Handler, status int) {
+		t.Helper()
+		for _, target := range readTargets {
+			rec := httptest.NewRecorder()
+			h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target, nil))
+			if rec.Code != status {
+				t.Errorf("GET %s: got %d, want %d", target, rec.Code, status)
+			}
+			if status == http.StatusUnauthorized && (rec.Header().Get("Cache-Control") != "no-store" || rec.Header().Get("WWW-Authenticate") == "") {
+				t.Errorf("GET %s: missing private rejection headers: %v", target, rec.Header())
+			}
+		}
+	}
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
-	t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", "")
-	h, err := isolatedCustomerCartHandler(nil, "dsh", ":8080", public)
-	if err != nil {
-		t.Fatal(err)
-	}
-	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts/store-a", nil))
-	if rec.Code != http.StatusTeapot {
-		t.Fatal("cart became available without owner opt-in")
+	for _, flag := range []string{"", "false"} {
+		t.Run("disabled="+flag, func(t *testing.T) {
+			t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", flag)
+			h, err := isolatedOwnerHandler(t.Context(), nil, "dsh", ":8080", public, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			assertReads(t, h, http.StatusTeapot)
+		})
 	}
 
 	db, err := sql.Open("postgres", "postgres://fake:fake@127.0.0.1:1/synthetic?sslmode=disable")
@@ -58,39 +94,29 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 			if tc.name == "untrusted Docker verifier" {
 				t.Setenv("DSH_IDENTITY_VERIFIER_URL", "https://outside.example")
 			}
-			h, err := isolatedCustomerCartHandler(db, tc.schema, tc.addr, public)
-			if tc.allowed && err != nil {
-				t.Fatalf("safe Cart opt-in refused: %v", err)
-			}
-			if !tc.allowed && err == nil {
-				t.Fatalf("unsafe Cart opt-in accepted")
-			}
-			if tc.allowed {
-				rec := httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts/store-a", nil))
-				if rec.Code != http.StatusUnauthorized {
-					t.Fatalf("Cart route did not enforce current Identity: %d", rec.Code)
+			h, err := isolatedOwnerHandler(t.Context(), db, tc.schema, tc.addr, public, nil)
+			if !tc.allowed {
+				if err == nil || h != nil {
+					t.Fatal("unsafe Cart/Orders opt-in accepted")
 				}
-				rec = httptest.NewRecorder()
-				h.ServeHTTP(rec, httptest.NewRequest("GET", "/v1/carts", nil))
-				if rec.Code != http.StatusUnauthorized {
-					t.Fatalf("Cart directory mount did not enforce Identity: %d", rec.Code)
-				}
-				const preparation = "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"
-				for _, request := range []struct {
-					method, target string
-					status         int
-				}{
-					{http.MethodGet, preparation, http.StatusUnauthorized},
-					{http.MethodHead, preparation, http.StatusMethodNotAllowed},
-					{http.MethodPost, preparation, http.StatusMethodNotAllowed},
-					{http.MethodGet, preparation + "?after=unexpected", http.StatusBadRequest},
-				} {
+				return
+			}
+			if err != nil || h == nil {
+				t.Fatalf("safe Cart/Orders opt-in refused: %v", err)
+			}
+			assertReads(t, h, http.StatusUnauthorized)
+			for _, target := range []string{order, "/v1/customers/me/orders", "/v1/stores/store-a/orders"} {
+				for _, method := range []string{http.MethodHead, http.MethodPost} {
 					rec := httptest.NewRecorder()
-					h.ServeHTTP(rec, httptest.NewRequest(request.method, request.target, nil))
-					if rec.Code != request.status || rec.Header().Get("Cache-Control") != "no-store" {
-						t.Fatalf("Order preparation mount %s: %d %q", request.method, rec.Code, rec.Header().Get("Cache-Control"))
+					h.ServeHTTP(rec, httptest.NewRequest(method, target, nil))
+					if rec.Code != http.StatusMethodNotAllowed || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Errorf("%s %s: got %d %q", method, target, rec.Code, rec.Header().Get("Cache-Control"))
 					}
+				}
+				rec := httptest.NewRecorder()
+				h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, target+"?after=unexpected", nil))
+				if rec.Code != http.StatusBadRequest || rec.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("GET %s invalid cursor: got %d %q", target, rec.Code, rec.Header().Get("Cache-Control"))
 				}
 			}
 		})
@@ -98,11 +124,13 @@ func TestCustomerCartDockerOptInRequiresIsolatedContainerAndOwner(t *testing.T) 
 }
 
 func TestAvailabilityMountIsAbsentUnlessIsolatedAndExplicitlyEnabled(t *testing.T) {
+	disableOwnerCapabilities(t)
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.WriteHeader(http.StatusTeapot)
 	})
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "")
-	h, err := isolatedStoreAvailabilityHandler(nil, "dsh", public, nil)
+	h, err := isolatedOwnerHandler(t.Context(), nil, "dsh", os.Getenv("DSH_LISTEN_ADDR"), public, nil)
 	if err != nil || h == nil {
 		t.Fatalf("public-only default was not constructed: err=%v", err)
 	}
@@ -111,6 +139,7 @@ func TestAvailabilityMountIsAbsentUnlessIsolatedAndExplicitlyEnabled(t *testing.
 	if unchanged.Code != http.StatusTeapot {
 		t.Fatalf("non-opted-in request no longer uses existing public handler: %d", unchanged.Code)
 	}
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
 	for _, c := range []struct {
@@ -124,7 +153,7 @@ func TestAvailabilityMountIsAbsentUnlessIsolatedAndExplicitlyEnabled(t *testing.
 		t.Run(c.name, func(t *testing.T) {
 			t.Setenv("BTHWANI_ISOLATED_TEST_MODE", c.isolated)
 			t.Setenv("DSH_IDENTITY_VERIFIER_URL", c.identity)
-			if _, err := isolatedStoreAvailabilityHandler(nil, c.schema, public, nil); err == nil {
+			if _, err := isolatedOwnerHandler(t.Context(), nil, c.schema, os.Getenv("DSH_LISTEN_ADDR"), public, nil); err == nil {
 				t.Fatal("protected Store operation started outside a verified development boundary")
 			}
 		})
@@ -132,13 +161,15 @@ func TestAvailabilityMountIsAbsentUnlessIsolatedAndExplicitlyEnabled(t *testing.
 }
 
 func TestProtectedAvailabilityCannotBindWildcardAddress(t *testing.T) {
+	disableOwnerCapabilities(t)
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusNoContent) })
 	for _, addr := range []string{"", ":8080", "0.0.0.0:8080", "example.com:8080"} {
 		t.Setenv("DSH_LISTEN_ADDR", addr)
-		_, err := isolatedStoreAvailabilityHandler(nil, "dsh_test_a02", public, nil)
+		_, err := isolatedOwnerHandler(t.Context(), nil, "dsh_test_a02", os.Getenv("DSH_LISTEN_ADDR"), public, nil)
 		if err == nil || !strings.Contains(err.Error(), "loopback") {
 			t.Fatalf("unsafe address %q accepted or denied for the wrong reason: %v", addr, err)
 		}
@@ -146,7 +177,9 @@ func TestProtectedAvailabilityCannotBindWildcardAddress(t *testing.T) {
 }
 
 func TestOptInHandlerForwardsPublicReadsAndProtectsStoreMutation(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
@@ -163,7 +196,7 @@ func TestOptInHandlerForwardsPublicReadsAndProtectsStoreMutation(t *testing.T) {
 		}
 		w.WriteHeader(http.StatusNoContent)
 	})
-	handler, err := isolatedStoreAvailabilityHandler(db, "dsh_test_a02", public, map[string]bool{"http://127.0.0.1:18102": true})
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_a02", os.Getenv("DSH_LISTEN_ADDR"), public, map[string]bool{"http://127.0.0.1:18102": true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -186,7 +219,9 @@ func TestOptInHandlerForwardsPublicReadsAndProtectsStoreMutation(t *testing.T) {
 }
 
 func TestProtectedStoreCorsDoesNotGrantAuthorization(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
@@ -196,7 +231,7 @@ func TestProtectedStoreCorsDoesNotGrantAuthorization(t *testing.T) {
 	}
 	defer db.Close()
 	const allowed = "http://127.0.0.1:18102"
-	handler, err := isolatedStoreAvailabilityHandler(db, "dsh_test_a02", http.NotFoundHandler(), map[string]bool{allowed: true})
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_a02", os.Getenv("DSH_LISTEN_ADDR"), http.NotFoundHandler(), map[string]bool{allowed: true})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -213,6 +248,7 @@ func TestProtectedStoreCorsDoesNotGrantAuthorization(t *testing.T) {
 }
 
 func TestCustomerCartContainerRejectsUnverifiedDatabaseTransport(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("BTHWANI_ISOLATED_CONTAINER_MODE", "true")
@@ -232,7 +268,7 @@ func TestCustomerCartContainerRejectsUnverifiedDatabaseTransport(t *testing.T) {
 		t.Run(tc.name, func(t *testing.T) {
 			t.Setenv("DSH_DB_HOST", tc.host)
 			t.Setenv("REF_POSTGRES_DB", tc.database)
-			h, err := isolatedCustomerCartHandler(db, "dsh_test_cart", "0.0.0.0:8080", fallback)
+			h, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_cart", "0.0.0.0:8080", fallback, nil)
 			if h != nil || err == nil {
 				t.Fatal("unverified database transport admitted cart, address and favorite routes")
 			}
@@ -445,6 +481,7 @@ func TestDSHServingLifecycleBoundsUnfinishedRequest(t *testing.T) {
 }
 
 func TestStoreAvailabilityContainerTransportRequiresExplicitVerifiedBoundary(t *testing.T) {
+	disableOwnerCapabilities(t)
 	good := map[string]string{
 		"BTHWANI_ISOLATED_CONTAINER_MODE": "true",
 		"DSH_IDENTITY_VERIFIER_URL":       isolatedDSHVerifierURL,
@@ -455,13 +492,13 @@ func TestStoreAvailabilityContainerTransportRequiresExplicitVerifiedBoundary(t *
 	if !isolatedAvailabilityTransport("0.0.0.0:8080", get) {
 		t.Fatal("dedicated development container transport refused")
 	}
-	for _, db := range []string{"bthwani_refoundation", storeavailability.RegressionDatabase, "bthwani_identity_dev", "bthwani_wlt_dev"} {
+	for _, db := range []string{"bthwani_refoundation", ownerschema.RegressionDatabase, "bthwani_identity_dev", "bthwani_wlt_dev"} {
 		good["REF_POSTGRES_DB"] = db
 		if isolatedAvailabilityTransport("0.0.0.0:8080", get) {
 			t.Fatalf("foreign fixture container transport admitted for %s", db)
 		}
 	}
-	good["REF_POSTGRES_DB"] = storeavailability.DevelopmentDatabase
+	good["REF_POSTGRES_DB"] = ownerschema.DevelopmentDatabase
 	for _, addr := range []string{":8080", "0.0.0.0:9090", "192.0.2.10:8080", "[::]:8080", ""} {
 		if isolatedAvailabilityTransport(addr, get) {
 			t.Fatalf("unsafe listener %q admitted", addr)
@@ -484,9 +521,10 @@ func TestStoreAvailabilityContainerTransportRequiresExplicitVerifiedBoundary(t *
 		t.Setenv(key, value)
 	}
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("DSH_LISTEN_ADDR", "0.0.0.0:8080")
-	if handler, err := isolatedStoreAvailabilityHandler(nil, "dsh_test_availability", http.NotFoundHandler(), nil); handler != nil || err == nil {
+	if handler, err := isolatedOwnerHandler(t.Context(), nil, "dsh_test_availability", os.Getenv("DSH_LISTEN_ADDR"), http.NotFoundHandler(), nil); handler != nil || err == nil {
 		t.Fatal("unverified owner database admitted")
 	}
 }

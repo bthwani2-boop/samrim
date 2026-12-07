@@ -1,5 +1,7 @@
-import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, DshPublicError, isPublicId, validCustomerCheckoutReviewInput } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { type CustomerCheckoutReview, type CustomerCheckoutReviewInput, captureCustomerCheckoutReviewInput, DshPublicError, isPublicId, reviewCurrentCustomerCheckout } from "@bthwani/dsh";
+import { isIdentityActorId, isIdentitySessionDenied } from "@bthwani/identity";
+import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
+import { runCustomerOwnerOperation } from "../access/owner-operation-lifetime.ts";
 
 // Presentation recovery for the finite conflict codes admitted by the DSH SDK.
 export const checkoutConflictRecovery = {
@@ -26,49 +28,35 @@ export function checkoutReviewFailure(error: unknown): CheckoutReviewOwnerOutcom
     ? { kind: "conflict", code: error.code } : { kind: "unavailable" };
 }
 
-export function parseCheckoutReviewConflict(body: unknown): CheckoutReviewOwnerOutcome {
-  if (typeof body !== "object" || body === null || Array.isArray(body) ||
-      Object.keys(body).length !== 1 || !Object.hasOwn(body, "error")) return { kind: "unavailable" };
-  const code = (body as { error: unknown }).error;
-  return isCheckoutReviewConflict(code) ? { kind: "conflict", code } : { kind: "unavailable" };
-}
-
 // Snapshot before dispatch. One monotonic budget covers Identity, DSH and
 // readback; one absolute Identity expiry bounds the admitted presentation.
 export async function runCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, caller: AbortSignal,
   operation: (submitted: CustomerCheckoutReviewInput, signal: AbortSignal) => Promise<ReviewState>): Promise<ReviewState> {
   const unavailable = { kind: "unavailable" } as const;
-  if (caller.aborted || typeof actor !== "string" || !actor || typeof store !== "string" ||
-      !isPublicId(store)) return unavailable;
-  const cutoff = performance.now() + 12000;
-  const deadline = new AbortController();
-  const signal = AbortSignal.any([caller, deadline.signal]);
-  const current = () => {
-    if (performance.now() >= cutoff) deadline.abort();
-    return !signal.aborted;
-  };
-  let interrupt!: () => void;
-  const stopped = new Promise<ReviewState>(resolve => {
-    interrupt = () => resolve(unavailable);
-    signal.addEventListener("abort", interrupt, { once: true });
-  });
-  const timer = setTimeout(() => deadline.abort(), 12000);
-  try {
-    if (!validCustomerCheckoutReviewInput(input)) return unavailable;
-    const submitted = Object.freeze({ ...input });
-    if (!validCustomerCheckoutReviewInput(submitted) || !current()) return unavailable;
-    const result = await Promise.race([operation(submitted, signal), stopped]);
-    if (!current()) return unavailable;
-    if ((result.kind === "ready" || result.kind === "conflict") &&
-        (!Number.isFinite(result.expiresAt) || result.expiresAt <= Date.now())) return unavailable;
-    return result;
-  } catch (error) {
-    // Commerce errors and expired evidence are never proof of Identity session loss.
-    if (current() && error instanceof IdentityClientError &&
-        error.status === 401 && error.code === "UNAUTHORIZED") return { kind: "signed-out" };
-    return unavailable;
-  } finally {
-    clearTimeout(timer);
-    signal.removeEventListener("abort", interrupt);
+  if (caller.aborted || !isIdentityActorId(actor) || !isPublicId(store)) return unavailable;
+  const submitted = captureCustomerCheckoutReviewInput(input);
+  if (!submitted) return unavailable;
+  return runCustomerOwnerOperation<ReviewState>(caller, 12000,
+    signal => operation(submitted, signal),
+    (error, interrupted) => !interrupted && isIdentitySessionDenied(error) ? { kind: "signed-out" } : unavailable,
+    result => result.kind === "ready" || result.kind === "conflict" ? result.expiresAt : null);
+}
+
+/** Native review preserves Identity readback and rejects browser families before dispatch. */
+export function createNativeCheckoutReview(origin: string | null, withRead: ReturnType<typeof createCustomerNativeSession>["withRead"]) {
+  return function readCheckoutReview(actor: string, store: string, input: CustomerCheckoutReviewInput, signal: AbortSignal, familyId?: string) {
+    return runCheckoutReview(actor, store, input, signal, async (submitted, lifetime) => {
+      if (familyId !== undefined) return { kind: "signed-out" };
+      if (!origin) return { kind: "unavailable" };
+      const result = await withRead(lifetime, bearer =>
+        reviewCurrentCustomerCheckout(origin, bearer, actor, store, submitted, lifetime), actor);
+      lifetime.throwIfAborted();
+      if (result.kind === "settled-error") {
+        const outcome = checkoutReviewFailure(result.error);
+        return outcome.kind === "unavailable" ? outcome : { ...outcome, expiresAt: result.expiresAt };
+      }
+      if (result.kind !== "ready") return result;
+      return { kind: "ready", review: result.value, expiresAt: result.expiresAt };
+    });
   }
 }

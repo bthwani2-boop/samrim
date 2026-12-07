@@ -163,7 +163,7 @@ test("Captain location and notification readiness share the same active native b
   listeners.get("change")("active");
   await settle();
   const old = owner.getSnapshot();
-  assert.deepEqual(old, { kind: "ready", granted: false, canAskAgain: true, servicesEnabled: true });
+  assert.deepEqual(old, { kind: "ready", granted: false, servicesEnabled: true, action: "request-permission" });
   listeners.get("blur")();
   await owner.command(old);
   await owner.refresh(old);

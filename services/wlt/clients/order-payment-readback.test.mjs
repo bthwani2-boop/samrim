@@ -3,10 +3,9 @@ import { once } from "node:events";
 import { createServer } from "node:http";
 import test from "node:test";
 import {
-  isolatedNativeWltOrigin,
-  parseCustomerFundingHistory,
   parseCustomerOrderPaymentReadback,
   parseCustomerWalletBalance,
+  parseFundingHistory,
   readCurrentCustomerOrderPaymentAllocation,
 } from "./index.ts";
 
@@ -71,9 +70,9 @@ test("all financial read projections reject substituted required fields", () => 
   const history = { actorId, currency: "YER", items: [entry], hasMore: false, nextCursor: null };
   for (const [original, parser] of [
     [balance, parseCustomerWalletBalance],
-    [history, parseCustomerFundingHistory],
+    [history, parseFundingHistory],
     [result, parse],
-    [entry, (value) => parseCustomerFundingHistory({ ...history, items: [value] })],
+    [entry, (value) => parseFundingHistory({ ...history, items: [value] })],
     [allocation, (value) => parse({ ...result, allocation: value })],
   ]) {
     assert.deepEqual(parser(original), parser({ ...original }));
@@ -84,48 +83,6 @@ test("all financial read projections reject substituted required fields", () => 
       assert.throws(() => parser(own), { status: 502 }, key);
     }
   }
-});
-
-test("native financial admission distinguishes approved development transport from mutations", () => {
-  const identity = "http://10.0.2.2:1";
-  const wallet = "http://10.0.2.2:65535";
-  const read = (platform, device, i, w, development = true) =>
-    isolatedNativeWltOrigin(platform, device, i, w, development, "read");
-  assert.equal(read("android", false, identity, wallet), wallet);
-  for (const candidate of [undefined, null, [wallet], new String(wallet),
-    "http://10.0.2.2:65536", "http://10.0.2.2:01", identity, "http://127.0.0.1:3213"]) {
-    assert.equal(read("android", false, identity, candidate), null);
-  }
-  // Identity's exact origin contract excludes serialized default-port aliases.
-  // WLT itself retains its explicitly admitted default port.
-  assert.equal(read("android", false, "http://10.0.2.2:80", wallet), null);
-  assert.equal(isolatedNativeWltOrigin("android", false, "http://10.0.2.2:80", wallet, true, "merchant-consent"), null);
-  assert.equal(read("android", false, identity, "http://10.0.2.2:80"), "http://10.0.2.2:80");
-  assert.equal(read("android", false, [identity], wallet), null);
-  assert.equal(read("ios", false, identity, wallet), null);
-  assert.equal(read("android", true, identity, wallet), null);
-  assert.equal(read("android", false, identity, wallet, false), null);
-  const hostIdentity = "http://127.0.0.1:3211";
-  const hostWallet = "http://127.0.0.1:3213";
-  for (const device of [true, false, undefined]) {
-    assert.equal(read("android", device, hostIdentity, hostWallet), hostWallet);
-    assert.equal(read("android", device, hostIdentity, hostWallet, false), null);
-    assert.equal(isolatedNativeWltOrigin("android", device, hostIdentity, hostWallet, true, "merchant-consent"), null);
-  }
-  for (const wrong of ["http://localhost:3213", "http://127.0.0.1:3212", "http://127.0.0.1:3213/", "https://127.0.0.1:3213"]) {
-    assert.equal(read("android", true, hostIdentity, wrong), null);
-  }
-  assert.equal(read("android", true, "http://127.0.0.1:3212", hostWallet), null);
-  for (const invalid of ["http://127.1:3211", "http://127.0.0.1:03211", "http://127.0.0.1:3211/", "http://user@127.0.0.1:3211", "https://127.0.0.1:3211", "http://10.0.2.2:3211"]) {
-    assert.equal(read("android", true, invalid, hostWallet), null);
-  }
-  for (const invalid of ["http://10.0.2.2:1/", "http://10.0.2.2:01", "http://user@10.0.2.2:1", "https://10.0.2.2:1", "http://127.0.0.1:1"]) {
-    assert.equal(read("android", false, invalid, wallet), null);
-    assert.equal(isolatedNativeWltOrigin("android", false, invalid, wallet, true, "merchant-consent"), null);
-  }
-  assert.equal(read("ios", true, hostIdentity, hostWallet), null);
-  assert.equal(isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, true, "finance"), null);
-  assert.equal(isolatedNativeWltOrigin("android", false, identity, wallet, true, "merchant-consent"), wallet);
 });
 
 test("allocation SDK sends only the known checkout and verifies real HTTP response scope", async () => {
@@ -182,5 +139,52 @@ test("allocation SDK sends only the known checkout and verifies real HTTP respon
     assert.deepEqual(await read(), result);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
+  }
+});
+
+
+test("WLT financial owner projections are immutable at every admitted read boundary", async () => {
+  const sdk = await import("./index.ts");
+  const balance = sdk.parseCustomerWalletBalance({ actorId, currency: "YER", balanceYer: "100", availableYer: "90" });
+  const captain = sdk.parseCaptainPersonalFundingBalance({ actorId, currency: "YER", postedPersonalFundingYer: "100" });
+  const receipt = parse(result);
+  const absent = parse({ ...result, allocation: null });
+  const history = sdk.parseFundingHistory({ actorId, currency: "YER", items: [
+    { fundingId: "funding-001", amountYer: "100", postedAt: "2026-11-27T00:00:00Z" },
+  ], hasMore: false, nextCursor: null });
+  const modes = ["BTHWANI_CAPTAIN"];
+  const review = sdk.parseCommercialAgreementReview({ storeId: "store-a", proposal: {
+    version: 1, operationId: "proposal-001", storeRelation: "DIRECT", currency: "YER",
+    reviewState: "AWAITING_MERCHANT_CONSENT", feeModel: "COMMISSION", collector: "PLATFORM_MANAGED",
+    commissionBasisPoints: 100, subscriptionAmountYer: null, subscriptionPeriodDays: null,
+    fulfillmentModes: modes, proposedEffectiveAt: "2026-11-27T00:00:00Z",
+  } }, "store-a");
+  const projections = [balance, captain, receipt, receipt.allocation, absent, history, history.items, history.items[0],
+    review, review.proposal, review.proposal.fulfillmentModes,
+    sdk.parseCommercialAgreementReview({ storeId: "store-a", proposal: null }, "store-a")];
+  assert.deepEqual(projections.map(Object.isFrozen), projections.map(() => true));
+  assert.throws(() => { balance.availableYer = "999"; }, TypeError);
+  assert.throws(() => { receipt.allocation.walletYer = "0"; }, TypeError);
+  assert.throws(() => { history.items[0].amountYer = "1"; }, TypeError);
+  assert.throws(() => { review.proposal.fulfillmentModes.push("CUSTOMER_PICKUP"); }, TypeError);
+  modes.push("CUSTOMER_PICKUP");
+  assert.deepEqual(review.proposal.fulfillmentModes, ["BTHWANI_CAPTAIN"]);
+});
+
+test("merged and reconciled financial history remains deeply immutable", async () => {
+  const { mergeFundingHistory, reconcileFundingHistory } = await import("./index.ts");
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: "2026-11-27T00:00:00Z",
+  }));
+  const head = { actorId, currency: "YER", items: entries, hasMore: true,
+    nextCursor: Buffer.from(entries[9].postedAt + "|" + entries[9].fundingId).toString("base64url") };
+  const tail = { ...head, items: [{ ...entries[9], fundingId: "funding-09" }], hasMore: false, nextCursor: null };
+  const merged = mergeFundingHistory(head, tail);
+  const reconciled = reconcileFundingHistory(merged, head, true);
+  for (const value of [merged, reconciled.history]) {
+    assert.ok(Object.isFrozen(value));
+    assert.ok(Object.isFrozen(value.items));
+    assert.ok(value.items.every(Object.isFrozen));
+    assert.throws(() => value.items.pop(), TypeError);
   }
 });

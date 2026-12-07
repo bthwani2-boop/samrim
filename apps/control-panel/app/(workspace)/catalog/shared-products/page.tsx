@@ -1,10 +1,14 @@
-import { type CatalogVerticalPage, DshPublicError, isPublicId, listOperatorCatalogVerticals, listOperatorSharedCatalogProducts, type SharedCatalogProductPage } from "@bthwani/dsh";
+"use client";
+
+import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
+import { captureJsonRecord } from "@bthwani/http-json";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import Link from "next/link";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
-import { currentOperatorAccess, currentOperatorCredential } from "../../../../src/server/current-operator-access";
-import { isolatedOperatorOrigin } from "../../../../src/server/operator-passkey-config";
+import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
-export const dynamic = "force-dynamic";
 
 const route = "/catalog/shared-products";
 function pageLink(vertical?: string, after?: string): string {
@@ -14,28 +18,29 @@ function pageLink(vertical?: string, after?: string): string {
   return query.size ? `${route}?${query}` : route;
 }
 
-export default async function Page({ searchParams }: Readonly<{
+async function load({ searchParams }: Readonly<{
   searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const access = await currentOperatorAccess();
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("catalog")) {
-    return <WorkspaceUnavailable title="المنتجات المشتركة" description="يلزم تصريح الكتالوج الحالي من Identity." owner="Identity" />;
+    return <WorkspaceUnavailable title="المنتجات المشتركة" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
-  const { vertical, after, ...unexpected } = await searchParams;
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
-  const bearer = await currentOperatorCredential();
+  const query = captureJsonRecord(await searchParams, [], ["vertical", "after"]);
+  const vertical = query?.vertical;
+  const after = query?.after;
+  const origin = dshDevelopmentBrowserOrigin;
+  const catalog = createBrowserOperatorCatalog(identityDevelopmentBrowserOrigin, origin, browserAccess.session);
   let products: SharedCatalogProductPage | undefined;
   let verticals: CatalogVerticalPage | undefined;
   let error = "";
-  if (Object.keys(unexpected).length || (vertical !== undefined && !isPublicId(vertical)) || (after !== undefined && !isPublicId(after))) {
+  if (!query || (vertical !== undefined && !isPublicId(vertical)) || (after !== undefined && !isPublicId(after))) {
     error = "معلمات المجال أو الصفحة غير صالحة.";
-  } else if (!origin || !bearer) {
+  } else if (!origin) {
     error = "اتصال DSH أو جلسة المشغّل غير متاحة.";
   } else {
     try {
-      const signal = AbortSignal.timeout(5000);
-      if (vertical) products = await listOperatorSharedCatalogProducts(origin, access.actorId, vertical, bearer, after, signal);
-      else verticals = await listOperatorCatalogVerticals(origin, access.actorId, bearer, after, signal);
+      if (vertical) products = (await catalog.listSharedProducts(signal, vertical, after)).value;
+      else verticals = (await catalog.listVerticals(signal, after)).value;
     } catch (cause) {
       error = cause instanceof DshPublicError && cause.code === "CATALOG_VERTICAL_NOT_FOUND"
         ? "المجال التجاري غير موجود لدى DSH."
@@ -46,15 +51,15 @@ export default async function Page({ searchParams }: Readonly<{
   return <main className={styles.workspace} aria-labelledby="shared-products-title">
     <h1 id="shared-products-title">المنتجات المشتركة</h1>
     {error && <p role="alert">{error}</p>}
-    {error && <a href={route}>العودة إلى سجل المجالات</a>}
+    {error && <Link prefetch={false} href={route}>العودة إلى سجل المجالات</Link>}
     {verticals && <section aria-label="المجالات التجارية">
       <h2>اختر المجال التجاري</h2>
       {verticals.items.length ? <ul>{verticals.items.map(item => <li key={item.id}>
-        <a href={pageLink(item.id)}><bdi>{item.id}</bdi></a>{!item.active && " · غير مفعّل"}
+        <Link prefetch={false} href={pageLink(item.id)}><bdi>{item.id}</bdi></Link>{!item.active && " · غير مفعّل"}
       </li>)}</ul> : <p>لا توجد مجالات في هذه الصفحة.</p>}
     </section>}
     {products && <section aria-label="سجل المنتجات المشتركة">
-      <p>المجال التجاري <bdi>{products.verticalId}</bdi> · <a href={route}>اختيار مجال آخر</a></p>
+      <p>المجال التجاري <bdi>{products.verticalId}</bdi> · <Link prefetch={false} href={route}>اختيار مجال آخر</Link></p>
       {products.items.length ? <table>
         <thead><tr><th scope="col">المنتج</th><th scope="col">المعرّف</th><th scope="col">حالة الهوية</th></tr></thead>
         <tbody>{products.items.map(item => <tr key={item.id}>
@@ -62,9 +67,11 @@ export default async function Page({ searchParams }: Readonly<{
         </tr>)}</tbody>
       </table> : <p>لا توجد منتجات مشتركة في هذه الصفحة.</p>}
     </section>}
-    {(products || verticals) && (next || after) && <nav aria-label="صفحات السجل">
-      {after && <a href={pageLink(products?.verticalId)}>الصفحة الأولى</a>}
-      {next && <a href={pageLink(products?.verticalId, next)}>الصفحة التالية</a>}
+    {(products || verticals) && (next || isPublicId(after)) && <nav aria-label="صفحات السجل">
+      {isPublicId(after) && <Link prefetch={false} href={pageLink(products?.verticalId)}>الصفحة الأولى</Link>}
+      {next && <Link prefetch={false} href={pageLink(products?.verticalId, next)}>الصفحة التالية</Link>}
     </nav>}
   </main>;
 }
+
+export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

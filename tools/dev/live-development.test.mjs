@@ -1,9 +1,12 @@
 import assert from "node:assert/strict";
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
 import { realpathSync } from "node:fs";
+import { createServer } from "node:http";
+import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { promisify } from "node:util";
 
 const script = fileURLToPath(new URL("./live-development.ps1", import.meta.url));
 
@@ -12,6 +15,11 @@ function runPowerShell(body) {
   const result = spawnSync("pwsh", ["-NoProfile", "-NonInteractive", "-Command", "$ErrorActionPreference='Stop'; . '" + quoted + "'; " + body], {
     encoding: "utf8",
     timeout: 30000,
+    env: {
+      ...process.env,
+      ProgramFiles: resolve(tmpdir(), "bthwani-test-program-files"),
+      LOCALAPPDATA: resolve(tmpdir(), "bthwani-test-local-app-data"),
+    },
   });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stdout + result.stderr);
@@ -41,9 +49,21 @@ test("Android selection never silently switches to a second device", () => {
   assert.deepEqual(result, [null, "second", null, "first"]);
 });
 
-test("Chrome profile resolution selects exactly the configured account and rejects ambiguous or unsafe directories", () => {
-  const result = runPowerShell(String.raw`$cache=[pscustomobject]@{'Default'=[pscustomobject]@{user_name='other@example.test'};'Profile 1'=[pscustomobject]@{user_name='operator@example.test'}}; $selected=Get-ChromeProfileDirectory $cache 'operator@example.test'; $rejected=@(); foreach($account in '','missing@example.test'){try{Get-ChromeProfileDirectory $cache $account | Out-Null; $rejected += $false}catch{$rejected += $true}}; $cache | Add-Member -NotePropertyName 'Profile 2' -NotePropertyValue ([pscustomobject]@{user_name='operator@example.test'}); try{Get-ChromeProfileDirectory $cache 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; $unsafe=[pscustomobject]@{'..Other'=[pscustomobject]@{user_name='operator@example.test'}}; try{Get-ChromeProfileDirectory $unsafe 'operator@example.test' | Out-Null;$rejected += $false}catch{$rejected += $true}; [pscustomobject]@{profile=$selected;rejected=$rejected}|ConvertTo-Json -Compress`);
-  assert.deepEqual(result, { profile: "Profile 1", rejected: [true, true, true, true] });
+test("Chrome uses the persistent development directory and one native task; rejects foreign or ambiguous listeners", () => {
+  const result = runPowerShell(String.raw`
+    $c=Get-DevelopmentChromeConfiguration (@(Get-AppDefinitions)[3])
+    $task=[pscustomobject]@{Actions=@([pscustomobject]@{Execute=$c.Executable;Arguments=$c.Arguments});Settings=[pscustomobject]@{MultipleInstances='IgnoreNew'};Principal=[pscustomobject]@{LogonType='Interactive'};State='Ready'}
+    $owner=[pscustomobject]@{Name='chrome.exe';ExecutablePath=$c.Executable;CommandLine=('"'+$c.Executable+'" '+$c.Arguments);ProcessId=10;SessionId=1}
+    $listener=[pscustomobject]@{LocalPort=9222;LocalAddress='127.0.0.1';OwningProcess=10}
+    $states=@((Get-DevelopmentChromeState $c $null @() @() 1),(Get-DevelopmentChromeState $c $task @() @() 1),(Get-DevelopmentChromeState $c $task @() @($listener) 1),(Get-DevelopmentChromeState $c $task @($owner) @() 1),(Get-DevelopmentChromeState $c $task @($owner) @($listener) 1),(Get-DevelopmentChromeState $c $task @($owner,$owner) @($listener) 1),(Get-DevelopmentChromeState $c $task @($owner) @($listener) 2))
+    $listener.LocalAddress='0.0.0.0'; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
+    $listener.LocalAddress='127.0.0.1'; $listener.OwningProcess=11; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
+    $listener.OwningProcess=10; $task.Actions[0].Arguments+=' --remote-debugging-port=9999'; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
+    $task.Actions[0].Arguments=$c.Arguments; $task.State='Running'; $states+=Get-DevelopmentChromeState $c $task @() @() 1
+    $task.State='Ready'; $task.Settings.MultipleInstances='Parallel'; $states+=Get-DevelopmentChromeState $c $task @($owner) @($listener) 1
+    [pscustomobject]@{states=$states;profile=$c.Profile -ceq (Join-Path $env:LOCALAPPDATA 'BThwani/Chrome-Development');port=$c.Port;url=$c.Url}|ConvertTo-Json -Compress
+`);
+  assert.deepEqual(result, {states:["task missing; explicit setup required","missing","conflict","starting","ready","conflict","conflict","conflict","conflict","conflict","starting","conflict"],profile:true,port:9222,url:"http://localhost:13000/"});
 });
 
 test("native app admission requires the exact manifest invocation, executable and listener", () => {
@@ -69,4 +89,88 @@ test("SSH reuse rejects contradictory, duplicate and additional arguments", () =
 test("SSH refuses ambiguous forwarding before a selected listener binds", () => {
   const result = runPowerShell(`$ssh='ssh.exe'; $owner=[pscustomobject]@{Name='ssh.exe';ExecutablePath=$ssh;CommandLine='';ProcessId=20}; $commands=@('ssh.exe -NT -L 127.0.0.1:3211:127.0.0.1:9999 bthwani-docker','ssh.exe -NT -L 0.0.0.0:3212:127.0.0.1:3212 bthwani-docker','ssh.exe -NT -L 127.0.0.1:4321:127.0.0.1:4321 bthwani-docker'); $states=@(foreach($command in $commands){$owner.CommandLine=$command; Get-ForwardState @($owner) @() $ssh}); ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["conflict", "conflict", "missing"]);
+});
+
+test("Compose Watch admits only the exact native selected executable and pair", () => {
+  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "unverified", "conflict", "conflict", "conflict", "conflict"]);
+});
+
+test("native Docker selection rejects ambiguous, absent, relative and erroneous plugin records", () => {
+  const result = runPowerShell(String.raw`$p=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'docker-compose.exe')); $valid=[pscustomobject]@{Name='compose';Path=$p}; $native=Read-ComposePluginPath (ConvertTo-Json -InputObject @($valid) -Compress); $rejected=@(foreach($value in @('not-json','[]','{}',(ConvertTo-Json -InputObject @($valid,$valid) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path='docker-compose.exe'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$p;Err='invalid'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='other';Path=$p}) -Compress))){try{Read-ComposePluginPath $value|Out-Null;$false}catch{$true}}); [pscustomobject]@{selected=($native -ceq $p);rejected=$rejected}|ConvertTo-Json -Compress`);
+  assert.deepEqual(result, {selected:true,rejected:[true,true,true,true,true,true,true]});
+});
+
+test("Compose lifecycle requires fresh native selection before container observation or Watch mutation", () => {
+  const result = runPowerShell(String.raw`$root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid()); $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra'); $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live'); try { $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture){$kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif('watch' -in $Arguments){'watch'}else{throw 'unexpected native mutation'}; $script:events+=$kind; $p=[pscustomobject]@{HasExited=($kind -ne 'watch');ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}; $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}else{''}; [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=[Threading.Tasks.Task]::FromResult('')}}; $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name='bthwani-live-'+$owner+'-1';Labels=('com.docker.compose.oneoff=False,com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}}); $script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10; $denied=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $denied @() $docker}; $first=@($script:events); $script:events=@(); $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress; $ready=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $ready @($client,$plugin) $docker}; $second=@($script:events); $script:events=@(); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $foreign @($client,$plugin) $docker}; $third=@($script:events); $script:events=@(); $missing=New-ComposeSession;  $script:warningCount=0; 1..3|ForEach-Object{Update-ComposeSession $missing @() $docker 3>&1|ForEach-Object{if($_ -isnot [Management.Automation.WarningRecord] -or $_.Message -notlike 'Watch --no-up*'){throw 'Unexpected startup output'};$script:warningCount++}}; if($script:warningCount -ne 1){throw 'Missing native Watch warning'}; [pscustomobject]@{first=$first;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=@($script:events);missing=$missing.State}|ConvertTo-Json -Compress } finally { Remove-Item -LiteralPath $root -Recurse -Force }`);
+  assert.deepEqual(result,{first:["plugin"],blocked:true,second:["plugin","containers"],ready:"containers ready; Watch ready",third:["plugin","containers"],foreign:"conflicting or unverified Watch; no duplicate started",fourth:["plugin","containers","watch"],missing:"starting native Watch"});
+});
+test("Compose start plan preserves running services and does not create missing or failed containers", () => {
+  const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $ready=Get-ComposeStartPlan $rows $dir; $rows[2].State='exited';$rows[2].Health='';$start=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=1;$failed=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=0;$missing=Get-ComposeStartPlan @($rows|Where-Object Service -ne 'identity') $dir; $duplicate=Get-ComposeStartPlan ($rows+@($rows[0])) $dir; $foreign=Get-ComposeStartPlan $rows 'C:\foreign'; ConvertTo-Json -InputObject @($ready,$start,$failed,$missing,$duplicate,$foreign) -Depth 4 -Compress`);
+  assert.deepEqual(result, [
+    { State: "ready", Start: [] },
+    { State: "start", Start: ["dsh"] },
+    { State: "needs native diagnosis", Start: [] },
+    { State: "missing provisioned container; explicit owner procedure required", Start: [] },
+    { State: "conflict", Start: [] },
+    { State: "conflict", Start: [] },
+  ]);
+});
+
+test("shared connection loop does not start app servers, browser pages or Android activities", () => {
+  const result = runPowerShell(String.raw`
+    $script:adbCalls=@(); $script:unexpected=@()
+    $env:ANDROID_SERIAL='test-device'
+    function Get-Command { param($Name,$ErrorAction); [pscustomobject]@{Source=$Name} }
+    function Get-CimInstance { param($ClassName,$ErrorAction); @() }
+    function Get-NetTCPConnection { param($State,$ErrorAction); @() }
+    function Get-ForwardState { 'ready' }
+    function Get-ScheduledTask { param($TaskName,$TaskPath,$ErrorAction); $null }
+    function Start-ScheduledTask { $script:unexpected+='task'; throw 'implicit task startup' }
+    function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
+    function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
+    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready' }
+    function Get-OwnerHealthReady { $true }
+    function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
+    function adb.exe {
+      $global:LASTEXITCODE=0
+      $script:adbCalls+=($args -join ' ')
+      if($args[0] -eq 'devices'){return 'test-device device'}
+      if($args[2] -eq 'reverse' -and $args[3] -eq '--list'){return @(8081,8082,8083,3211,3212,3213 | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+      $script:unexpected+='adb'; throw 'unexpected Android command'
+    }
+    Invoke-LiveConnections -Once 6>$null
+    [pscustomobject]@{calls=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, {calls:["devices", "-s test-device reverse --list", "-s test-device reverse --list"],unexpected:[]});
+});
+
+test("owner health observation uses the original loopback endpoint and never follows redirects", async () => {
+  const requests = [];
+  const statuses = [200, 200, 503, 302];
+  let healthCount = 0;
+  const server = createServer((request, response) => {
+    requests.push(request.url);
+    if (request.url !== "/health") {
+      response.writeHead(200).end("unrelated listener");
+      return;
+    }
+    const status = statuses[healthCount++];
+    if (status === 302) response.writeHead(status, { Location: "/unrelated" }).end();
+    else response.writeHead(status).end();
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  try {
+    const port = server.address().port;
+    const quoted = script.replaceAll("'", "''");
+    const command = "$ErrorActionPreference='Stop'; . '" + quoted + "'; @(1..4 | ForEach-Object { Get-OwnerHealthReady " + port + " }) | ConvertTo-Json -Compress";
+    const { stdout } = await promisify(execFile)("pwsh", ["-NoProfile", "-NonInteractive", "-Command", command], { timeout: 30000 });
+    assert.deepEqual(JSON.parse(stdout), [true, true, false, false]);
+    assert.deepEqual(requests, ["/health", "/health", "/health", "/health"]);
+  } finally {
+    await new Promise(resolve => server.close(resolve));
+  }
 });

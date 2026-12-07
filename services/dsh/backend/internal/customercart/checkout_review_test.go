@@ -11,7 +11,8 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
@@ -20,7 +21,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	h, err := NewHandler(db, "dsh_test_checkout", &testSession{})
+	h, err := mountCustomerRoutes(http.NewServeMux(), db, "dsh_test_checkout", &testfixture.CustomerSession{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -57,7 +58,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 			req := httptest.NewRequest("POST", "/v1/carts/store-a/checkout-review", bytes.NewBufferString(tc.body))
 			req.Header.Set("Content-Type", "application/json")
 			if tc.actor != "" {
-				req.Header.Set("Authorization", "Bearer "+cartTestBearer(tc.actor))
+				req.Header.Set("Authorization", "Bearer "+testfixture.Bearer(tc.actor))
 			}
 			rec := httptest.NewRecorder()
 			h.ServeHTTP(rec, req)
@@ -72,7 +73,7 @@ func TestCheckoutReviewRejectsInvalidAndUnverifiedRequests(t *testing.T) {
 	t.Run("SQL syntax rejected in Store selector", func(t *testing.T) {
 		req := httptest.NewRequest("POST", "/v1/carts/store-a%27%20OR%201%3D1--/checkout-review", bytes.NewBufferString(self))
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("Authorization", "Bearer "+cartTestBearer("customer-a"))
+		req.Header.Set("Authorization", "Bearer "+testfixture.Bearer("customer-a"))
 		rec := httptest.NewRecorder()
 		h.ServeHTTP(rec, req)
 		if rec.Code != 400 || rec.Header().Get("Cache-Control") != "no-store" {
@@ -88,7 +89,7 @@ func checkoutReviewRequest(t *testing.T, h http.Handler, actor string, payload m
 		t.Fatal(err)
 	}
 	rec := httptest.NewRecorder()
-	h.ServeHTTP(rec, addressRequest("POST", "/v1/carts/store-a/checkout-review", actor, body))
+	h.ServeHTTP(rec, testfixture.CustomerRequest("POST", "/v1/carts/store-a/checkout-review", actor, body))
 	return rec.Code, rec.Body.Bytes()
 }
 
@@ -113,10 +114,10 @@ func verifyCheckoutReviewOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 	if review.ActorID != "customer-a" || review.StoreID != "store-a" || review.CartVersion != 1 || review.Merchandise.MerchandiseSubtotalYER != "1100" || review.CheckoutReady || review.Delivery != nil || len(review.Blockers) != 3 {
 		t.Fatalf("wrong pickup review: %s", body)
 	}
-	if review.CityFulfillment != (storeavailability.CityFulfillmentEvidence{StoreRelation: "MARKETPLACE", Status: "DENIED_BY_CITY_POLICY", Version: 1}) {
+	if review.CityFulfillment != (policies.CityFulfillmentEvidence{StoreRelation: "MARKETPLACE", Status: "DENIED_BY_CITY_POLICY", Version: 1}) {
 		t.Fatalf("Direct channel must respect the actual Marketplace policy: %s", body)
 	}
-	owner, err := storeavailability.NewPostgresPolicySource(db, schema)
+	owner, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -147,7 +148,7 @@ func verifyCheckoutReviewOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 				want = "ALLOWED_BY_CITY_POLICY"
 			}
 			if err := json.Unmarshal(body, &accepted); err != nil || accepted.SalesChannel != channel || accepted.CheckoutReady ||
-				accepted.CityFulfillment != (storeavailability.CityFulfillmentEvidence{StoreRelation: relation, Status: want, Version: 2}) ||
+				accepted.CityFulfillment != (policies.CityFulfillmentEvidence{StoreRelation: relation, Status: want, Version: 2}) ||
 				strings.Contains(string(body), "Synthetic checkout mode") {
 				t.Fatalf("invalid channel evidence: %s (%v)", body, err)
 			}
@@ -202,7 +203,7 @@ func verifyCheckoutReviewOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 	}
 	// The existing fixture has an address one latitude degree from the Store.
 	// Configure only this synthetic DSH owner row; never seed commercial prices.
-	bands, valid := storeavailability.DecodeDistanceBands([]byte(`[{"upToMeters":100000,"ratePerKmMinor":100},{"upToMeters":null,"ratePerKmMinor":200}]`))
+	bands, valid := policies.DecodeDistanceBands([]byte(`[{"upToMeters":100000,"ratePerKmMinor":100},{"upToMeters":null,"ratePerKmMinor":200}]`))
 	if !valid {
 		t.Fatal("invalid fixture")
 	}
@@ -227,7 +228,7 @@ func verifyCheckoutReviewOnPostgres(t *testing.T, ctx context.Context, db *sql.D
 	if err := json.Unmarshal(body, &review); err != nil || review.DistanceFee != nil || review.CheckoutReady {
 		t.Fatalf("invalid tariff must not produce an estimate: %s %v", body, err)
 	}
-	bands, valid = storeavailability.DecodeDistanceBands([]byte(`[{"upToMeters":null,"ratePerKmMinor":100}]`))
+	bands, valid = policies.DecodeDistanceBands([]byte(`[{"upToMeters":null,"ratePerKmMinor":100}]`))
 	if !valid {
 		t.Fatal("invalid fixture")
 	}

@@ -1,4 +1,4 @@
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Redirect, useFocusEffect } from "expo-router";
@@ -11,7 +11,8 @@ import { createCaptainProtectedAccess } from "./protected-route-access";
 
 const CaptainWorkspace = createContext<Readonly<{
   session: CaptainSessionView;
-  standing: CaptainStanding;
+  familyId: string | undefined;
+  standing: Readonly<CaptainStanding>;
   signOut: () => void;
 }> | null>(null);
 
@@ -26,18 +27,18 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
     read: readCaptainAdmission, leave: leaveCaptainAdmission,
   }));
   const access = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
-  useFocusEffect(useCallback(() => bindNativeDeviceFocus(Platform.OS, AppState, owner), [owner]));
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
-  if (Platform.OS === "web" || access.kind === "denied") return <Redirect href="/" />;
+  if (access.kind === "denied") return <Redirect href="/" />;
 
   if (access.kind === "allowed") {
     // Only a still-current actor and DSH revision preserve the navigator
     // during ordinary polling. Focus loss and owner failure unmount it.
-    return <CaptainWorkspace.Provider value={{
-      session: access.session, standing: access.standing,
+    return <CaptainWorkspace.Provider value={Object.freeze({
+      session: access.session, familyId: access.familyId, standing: access.standing,
       signOut: () => owner.signOut(access),
-    }}>
-      <View key={JSON.stringify([access.session.actorId, access.standing.version])}
+    })}>
+      <View key={JSON.stringify([access.session.actorId, access.familyId, access.standing.version])}
         style={{ flex: 1, backgroundColor: theme.background }}>
         {children}
       </View>

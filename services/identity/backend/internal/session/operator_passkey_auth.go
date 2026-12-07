@@ -66,6 +66,29 @@ func operatorPasskeyRandom32() ([]byte, error) {
 }
 
 func (s *OperatorPasskeyAuth) Begin(ctx context.Context) (OperatorPasskeyAssertionOptions, error) {
+	return s.begin(ctx, nil)
+}
+
+func (s *OperatorPasskeyAuth) browserScopeAllowed(scope browserSessionScope) bool {
+	return s != nil && s.rpID == "localhost" && s.initialRootOrigin == localOperatorOrigin &&
+		scope.role == "operator" && scope.origin == s.initialRootOrigin &&
+		isolatedBrowserOrigin(scope.owner, "identity.bthwani.localhost")
+}
+
+func operatorCeremonyKey(id []byte, scope *browserSessionScope) []byte {
+	if scope == nil {
+		return id
+	}
+	var nonce [32]byte
+	copy(nonce[:], id)
+	digest := scope.digest(nonce, "passkey-ceremony")
+	return digest[:]
+}
+
+func (s *OperatorPasskeyAuth) begin(ctx context.Context, scope *browserSessionScope) (OperatorPasskeyAssertionOptions, error) {
+	if scope != nil && !s.browserScopeAllowed(*scope) {
+		return OperatorPasskeyAssertionOptions{}, ErrForbidden
+	}
 	if s == nil || s.owner == nil || s.rp == nil {
 		return OperatorPasskeyAssertionOptions{}, errors.New("WebAuthn Identity owner not configured")
 	}
@@ -77,7 +100,7 @@ func (s *OperatorPasskeyAuth) Begin(ctx context.Context) (OperatorPasskeyAsserti
 		data.UserVerification != protocol.VerificationRequired || data.AuthorizeUVInitialization {
 		return OperatorPasskeyAssertionOptions{}, ErrUnauthorized
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(data.Challenge)
+	challenge, err := decodeCanonicalBase64URL(data.Challenge)
 	if err != nil || len(challenge) < 32 {
 		return OperatorPasskeyAssertionOptions{}, ErrUnauthorized
 	}
@@ -97,7 +120,7 @@ func (s *OperatorPasskeyAuth) Begin(ctx context.Context) (OperatorPasskeyAsserti
 	_, err = tx.ExecContext(ctx, `INSERT INTO operator_passkey_ceremonies
       (ceremony_id,challenge,kind,rp_id,session_data,expires_at)
       VALUES ($1,$2,'AUTHENTICATE',$3,$4,clock_timestamp()+interval '4 minutes')`,
-		id, challenge, s.rpID, string(encoded))
+		operatorCeremonyKey(id, scope), challenge, s.rpID, string(encoded))
 	if err != nil {
 		return OperatorPasskeyAssertionOptions{}, err
 	}
@@ -120,20 +143,38 @@ func (u *operatorPasskeyUser) WebAuthnCredentials() []webauthn.Credential {
 	return []webauthn.Credential{u.credential}
 }
 
-func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, assertionJSON []byte) (MerchantAdmission, error) {
+func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, assertionJSON []byte) (IssuedRoleSession, error) {
+	return finishOperatorPasskey(s, ctx, ceremonyID, assertionJSON, nil, func(ctx context.Context, tx *sql.Tx, actor string, av, rv int64) (IssuedRoleSession, error) {
+		return issueRoleSessionTx(ctx, tx, actor, "operator", av, rv)
+	})
+}
+
+func (s *OperatorPasskeyAuth) finishBrowser(ctx context.Context, scope browserSessionScope, ceremonyID string, assertionJSON []byte) (PersistentRotation, error) {
+	if !s.browserScopeAllowed(scope) {
+		return PersistentRotation{}, ErrForbidden
+	}
+	return finishOperatorPasskey(s, ctx, ceremonyID, assertionJSON, &scope, func(ctx context.Context, tx *sql.Tx, actor string, av, rv int64) (PersistentRotation, error) {
+		return s.owner.issueBrowserSessionTx(ctx, tx, scope, actor, av, rv)
+	})
+}
+
+func finishOperatorPasskey[T any](s *OperatorPasskeyAuth, ctx context.Context, ceremonyID string, assertionJSON []byte, scope *browserSessionScope,
+	issue func(context.Context, *sql.Tx, string, int64, int64) (T, error)) (T, error) {
+	var zero T
 	if s == nil || s.owner == nil || s.rp == nil {
-		return MerchantAdmission{}, errors.New("WebAuthn Identity owner not configured")
+		return zero, errors.New("WebAuthn Identity owner not configured")
 	}
 	if len(assertionJSON) == 0 || len(assertionJSON) > 65536 {
-		return MerchantAdmission{}, ErrUnauthorized
+		return zero, ErrUnauthorized
 	}
-	id, err := base64.RawURLEncoding.Strict().DecodeString(ceremonyID)
-	if err != nil || len(id) != 32 || base64.RawURLEncoding.EncodeToString(id) != ceremonyID {
-		return MerchantAdmission{}, ErrUnauthorized
+	nonce, ok := decodeOpaque256(ceremonyID)
+	if !ok {
+		return zero, ErrUnauthorized
 	}
+	id := operatorCeremonyKey(nonce[:], scope)
 	tx, err := s.owner.begin(ctx, false)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	defer tx.Rollback()
 	var storedSession, storedChallenge []byte
@@ -143,21 +184,21 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
           AND consumed_at IS NULL AND expires_at>clock_timestamp()
         FOR UPDATE`, id, s.rpID).Scan(&storedSession, &storedChallenge)
 	if errors.Is(err, sql.ErrNoRows) {
-		return MerchantAdmission{}, ErrUnauthorized
+		return zero, ErrUnauthorized
 	}
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	var sessionData webauthn.SessionData
 	if err = json.Unmarshal(storedSession, &sessionData); err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
-	challenge, err := base64.RawURLEncoding.Strict().DecodeString(sessionData.Challenge)
+	challenge, err := decodeCanonicalBase64URL(sessionData.Challenge)
 	if err != nil || !bytes.Equal(challenge, storedChallenge) ||
 		sessionData.UserVerification != protocol.VerificationRequired ||
 		sessionData.AuthorizeUVInitialization ||
 		sessionData.GetRelyingPartyID(s.rpID) != s.rpID {
-		return MerchantAdmission{}, ErrUnauthorized
+		return zero, ErrUnauthorized
 	}
 	parsed, parseErr := parseOperatorPasskeyAssertion(assertionJSON)
 
@@ -205,7 +246,7 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
 	if parseErr != nil || validationErr != nil || user == nil ||
 		verifiedUser != user || verifiedCredential == nil ||
 		!bytes.Equal(verifiedCredential.ID, user.credential.ID) {
-		return MerchantAdmission{}, s.operatorPasskeyReject(ctx, tx, id)
+		return zero, s.operatorPasskeyReject(ctx, tx, id)
 	}
 	// Clone detection is a critical failure, not an acceptable risk score.
 	if verifiedCredential.Authenticator.CloneWarning {
@@ -214,29 +255,29 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
             WHERE rp_id=$1 AND credential_id=$2 AND revoked_at IS NULL`,
 			s.rpID, verifiedCredential.ID)
 		if err != nil {
-			return MerchantAdmission{}, err
+			return zero, err
 		}
 		if err = invalidateOperatorSessionsTx(ctx, tx, user.actorID); err != nil {
-			return MerchantAdmission{}, err
+			return zero, err
 		}
 		_, err = tx.ExecContext(ctx, `UPDATE operator_passkey_ceremonies
             SET consumed_at=clock_timestamp() WHERE ceremony_id=$1`, id)
 		if err != nil {
-			return MerchantAdmission{}, err
+			return zero, err
 		}
 		digest := sha256.Sum256(verifiedCredential.ID)
 		if err = operatorPasskeyAudit(ctx, tx, user.actorID, digest[:], "CREDENTIAL_REVOKED"); err != nil {
-			return MerchantAdmission{}, err
+			return zero, err
 		}
 		if err = tx.Commit(); err != nil {
-			return MerchantAdmission{}, err
+			return zero, err
 		}
-		return MerchantAdmission{}, ErrUnauthorized
+		return zero, ErrUnauthorized
 	}
 
 	updatedCredential, err := json.Marshal(verifiedCredential)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	change, err := tx.ExecContext(ctx, `UPDATE operator_passkey_credentials
         SET credential_json=$3,sign_count=$4,backup_state=$5,last_used_at=clock_timestamp()
@@ -245,27 +286,27 @@ func (s *OperatorPasskeyAuth) Finish(ctx context.Context, ceremonyID string, ass
 		s.rpID, verifiedCredential.ID, string(updatedCredential),
 		verifiedCredential.Authenticator.SignCount, verifiedCredential.Flags.BackupState)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	count, err := change.RowsAffected()
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	if count != 1 {
-		return MerchantAdmission{}, ErrUnauthorized
+		return zero, ErrUnauthorized
 	}
 	_, err = tx.ExecContext(ctx, `UPDATE operator_passkey_ceremonies
         SET consumed_at=clock_timestamp() WHERE ceremony_id=$1 AND consumed_at IS NULL`, id)
 	if err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	digest := sha256.Sum256(verifiedCredential.ID)
 	if err = operatorPasskeyAudit(ctx, tx, user.actorID, digest[:], "AUTHENTICATED"); err != nil {
-		return MerchantAdmission{}, err
+		return zero, err
 	}
 	// Canonical role issuer commits the same transaction as nonce consumption,
 	// credential counter persistence and audit; no partial role issuance.
-	return issueRoleSessionTx(ctx, tx, user.actorID, "operator", actorVersion, roleVersion)
+	return issue(ctx, tx, user.actorID, actorVersion, roleVersion)
 }
 
 func (s *OperatorPasskeyAuth) operatorPasskeyReject(ctx context.Context, tx *sql.Tx, id []byte) error {

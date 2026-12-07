@@ -1,10 +1,13 @@
 #!/usr/bin/env node
 // Source ownership and placement; native package resolution and runtime proof remain separate.
 import { lstatSync, readdirSync, realpathSync } from "node:fs";
+import { isBuiltin } from "node:module";
 import { dirname, extname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
+import tsCompiler from "typescript";
+import { isTestCandidate } from "../dev/source-test-discovery.mjs";
 import { openRepositoryReader, readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
@@ -12,7 +15,8 @@ const services = ["identity", "dsh", "wlt"];
 const rendererPackages = ["design-system", "tamagui-config"];
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const appSourceRoots = new Set(["app", "src", "tests"]);
-const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx", "dist", "coverage"]);
+const generated = new Set(["node_modules", ".git", ".expo", ".next", ".next-dev", ".nx", "dist", "coverage"]);
+const generatedDeclarations = new Set(apps.map(app => "apps/" + app + "/" + (app === "control-panel" ? "next-env.d.ts" : "expo-env.d.ts")));
 const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
 const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
 const serverTiers = new Set(["auth", "clients", "transport"]);
@@ -21,65 +25,120 @@ const tiers = new Set(["screens", "components", "hooks", "queries", "mappers", "
 const kebab = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*$/;
 const decoder = new TextDecoder("utf-8", { fatal: true });
 
+// Executable test discovery owns native test names. Explicit fixture and
+// test-support roles also belong to the test boundary, whether or not a
+// particular file is itself runnable. Classify the same role for source,
+// relative (including extensionless/platform) imports and public exports.
+const testDirectories = new Set(["test", "tests", "__tests__", "fixtures", "__fixtures__", "test-fixtures", "test-support"]);
+function testOnlyPath(path) {
+  const parts = path.toLowerCase().split("/");
+  const candidate = sourceExtensions.has(extname(path).toLowerCase()) ? path : path + ".ts";
+  if (isTestCandidate(candidate) || parts.some(part => testDirectories.has(part))) return true;
+  const name = parts.at(-1);
+  return /(?:^|[.-])(?:fixture|test-support)(?:[.-]|$)/.test(name);
+}
+
 function literal(node) {
   if (node?.type === "StringLiteral") return node.value;
   if (node?.type === "TemplateLiteral" && node.expressions.length === 0) return node.quasis[0].value.cooked;
   return null;
 }
 
-const traverse = babelTraverse.default;
-const processModules = new Set(["node:process", "process"]);
-const moduleHosts = new Set(["require", "module", "process"]);
-const globalHosts = new Set(["global", "globalThis"]);
-const memberTypes = new Set(["MemberExpression", "OptionalMemberExpression"]);
-const callTypes = new Set(["CallExpression", "OptionalCallExpression"]);
-const processAuthority = new Set(["default", "getBuiltinModule", "mainModule"]);
+// One module identity rule for literal references and manifest targets.
+// Native URL loading can decode escapes, discard control characters and
+// select query/fragment instances. Authored paths and package exports do
+// not use those representations. Only recognized node: builtins use a scheme.
+function canonicalModuleSpecifier(value) {
+  return !/[\\%?#\s\p{Cc}\p{Cf}]/u.test(value) &&
+    (!value.includes(":") || (value.startsWith("node:") && isBuiltin(value)));
+}
 
+const traverse = babelTraverse.default;
+// Native modules that can acquire opaque executable code or another process
+// authority are not application dependencies. The actual test boundary may
+// invoke native child processes for isolated contract proof, but cannot load
+// code through a separate evaluator. Native Node identifies builtin names.
+const nativeExecutionHosts = new Set(["vm", "worker_threads", "child_process", "cluster", "repl", "inspector"]);
+function nativeHostIssue(specifier, testOnly) {
+  if (!isBuiltin(specifier)) return null;
+  const host = specifier.replace(/^node:/, "").split("/")[0];
+  if (host === "module") return "indirect module loader is not admitted";
+  if (nativeExecutionHosts.has(host) && !(testOnly && host === "child_process")) return "native execution host is not admitted: " + specifier;
+  return null;
+}
+const processModules = new Set(["node:process", "process"]);
+const globals = new Set(["global", "globalThis"]);
+const loaderHosts = new Set(["require", "module", "process"]);
+const processData = new Set(["argv", "env", "execPath"]);
+const metaData = new Set(["url", "dirname", "filename", "main"]);
+const fixtureGlobals = new Set(["document", "fetch", "location", "navigator", "window"]);
+const members = new Set(["MemberExpression", "OptionalMemberExpression"]);
+const calls = new Set(["CallExpression", "OptionalCallExpression"]);
 function memberName(node) {
   return node.computed ? literal(node.property) : node.property.name;
 }
-
 function identifierName(node) {
   return node.name ?? node.value;
 }
-
-function globalName(path, names) {
-  return path.isIdentifier() && names.has(path.node.name) && !path.scope.getBinding(path.node.name);
+function unbound(path, name) {
+  return path.isIdentifier({ name }) && !path.scope.getBinding(name);
 }
 
-function processBinding(path) {
-  const binding = path.scope.getBinding(path.node.name)?.path;
-  if (!binding?.parent?.source || !processModules.has(binding.parent.source.value)) return false;
-  return binding.isImportDefaultSpecifier() || binding.isImportNamespaceSpecifier() ||
-    (binding.isImportSpecifier() && identifierName(binding.node.imported) === "default");
-}
-
-function host(path) {
+// Native loader authority retains lexical provenance, including nested global
+// member access. A local variable with the same name is not a loader host.
+function authority(path) {
   const node = path.node;
-  if (globalName(path, moduleHosts)) return node.name;
-  if (path.isIdentifier() && processBinding(path)) return "process";
+  if (path.isIdentifier()) {
+    const binding = path.scope.getBinding(node.name)?.path;
+    if (!binding) {
+      if (globals.has(node.name)) return "global";
+      if (loaderHosts.has(node.name)) return node.name;
+    }
+    if (processModules.has(binding?.parent?.source?.value) &&
+        (binding.isImportDefaultSpecifier() || binding.isImportNamespaceSpecifier() ||
+          (binding.isImportSpecifier() && identifierName(binding.node.imported) === "default"))) return "process";
+  }
   if (path.isMetaProperty() && node.meta.name === "import" && node.property.name === "meta") return "import.meta";
-  if (memberTypes.has(node.type) && globalName(path.get("object"), globalHosts)) {
+  if (members.has(node.type) && authority(path.get("object")) === "global") {
     const name = memberName(node);
-    if (moduleHosts.has(name)) return name;
+    if (globals.has(name)) return "global";
+    if (loaderHosts.has(name)) return name;
   }
   return null;
 }
 
-// A process namespace carries native module-loading authority. Track it via
-// lexical imports rather than permit opaque CommonJS/dynamic acquisition or
-// forwarding it to another module. Ordinary named process data stays legal.
 function processReferenceAllowed(at) {
   if (at.type === "TSImportType") return true;
   if (at.type === "ImportDeclaration") return at.specifiers.every(s =>
-    s.type !== "ImportSpecifier" || identifierName(s.imported) === "default" ||
-      !processAuthority.has(identifierName(s.imported)));
+    s.type !== "ImportSpecifier" || identifierName(s.imported) === "default" || processData.has(identifierName(s.imported)));
   if (at.type === "ExportNamedDeclaration") return at.specifiers.every(s =>
-    s.type === "ExportSpecifier" && !processAuthority.has(identifierName(s.local)));
+    s.type === "ExportSpecifier" && processData.has(identifierName(s.local)));
   return false;
 }
+function processDestructure(path) {
+  const parent = path.parent;
+  const pattern = parent.type === "VariableDeclarator" && parent.init === path.node ? parent.id :
+    parent.type === "AssignmentExpression" && parent.operator === "=" && parent.right === path.node ? parent.left : null;
+  return pattern?.type === "ObjectPattern" && pattern.properties.every(p =>
+    p.type === "ObjectProperty" && processData.has(p.computed ? literal(p.key) : identifierName(p.key)));
+}
 
-export function moduleReferences(source, filename) {
+// Existing native browser test fixtures may read, replace and restore specific
+// properties, never acquire or transfer an opaque global namespace.
+function fixtureGlobalUse(path) {
+  const parent = path.parent;
+  if (!calls.has(parent.type) || parent.arguments[0] !== path.node || !fixtureGlobals.has(literal(parent.arguments[1]))) return false;
+  const callee = path.parentPath.get("callee");
+  if (!members.has(callee.node.type)) return false;
+  const receiver = callee.get("object");
+  const name = memberName(callee.node);
+  if (unbound(receiver, "Object")) return name === "defineProperty" || name === "getOwnPropertyDescriptor";
+  if (unbound(receiver, "Reflect")) return name === "deleteProperty";
+  return name === "method" && members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
+    receiver.get("object").isIdentifier() && !!receiver.get("object").scope.getBinding(receiver.node.object.name);
+}
+
+export function moduleReferences(source, filename, testOnly = false) {
   const references = [];
   const issues = [];
   const extension = extname(filename).toLowerCase();
@@ -92,23 +151,58 @@ export function moduleReferences(source, filename) {
   } catch (error) {
     return { references, issues: ["invalid syntax: " + error.message] };
   }
+  // The compiler also admits dependencies before AST import analysis. Keep
+  // authored dependency admission on explicit imports and owner configuration;
+  // built-in compiler lib directives are not a cross-owner source reference.
+  const directives = tsCompiler.preProcessFile(source, false);
+  for (const [kind, entries] of [["path", directives.referencedFiles], ["types", directives.typeReferenceDirectives]]) {
+    for (const entry of entries) {
+      const line = source.slice(0, entry.pos).split(/\r\n|[\r\n\u2028\u2029]/).length;
+      issues.push("line " + line + ": compiler reference " + kind + " is not admitted; use explicit imports or owner compiler configuration [" + JSON.stringify(entry.fileName) + "]");
+    }
+  }
   function reject(node) {
     issues.push("line " + node.loc.start.line + ": indirect module loader");
   }
   function record(node, at) {
     const specifier = literal(node);
     const line = at.loc.start.line;
-    if (typeof specifier !== "string" || !specifier.length) issues.push("line " + line + ": computed or empty module reference");
-    else {
-      references.push({ specifier, line });
-      if (["node:module", "module"].includes(specifier)) issues.push("indirect module loader is not admitted");
-      if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
+    if (typeof specifier !== "string" || !specifier.length) {
+      issues.push("line " + line + ": computed or empty module reference");
+      return;
     }
+    if (!canonicalModuleSpecifier(specifier)) {
+      issues.push("line " + line + ": noncanonical module reference [" + JSON.stringify(specifier) + "]");
+      return;
+    }
+    references.push({ specifier, line });
+    const hostIssue = nativeHostIssue(specifier, testOnly);
+    if (hostIssue) issues.push(hostIssue);
+    if (processModules.has(specifier) && !processReferenceAllowed(at)) reject(at);
   }
   function direct(path) {
     const parent = path.parent;
-    if (callTypes.has(parent.type) && parent.callee === path.node) record(parent.arguments[0], parent);
+    if (calls.has(parent.type) && parent.callee === path.node) record(parent.arguments[0], parent);
     else reject(path.node);
+  }
+  function inspect(path, kind) {
+    const node = path.node;
+    const parent = path.parent;
+    if (members.has(parent.type) && parent.object === node) {
+      const key = memberName(parent);
+      if (kind === "global") {
+        if (!key || ["constructor", "prototype", "__proto__"].includes(key)) reject(parent);
+      } else if (((kind === "require" || kind === "import.meta") && key === "resolve") ||
+                 (kind === "module" && key === "require")) {
+        direct(path.parentPath);
+      } else if (!((kind === "module" && key === "exports") ||
+                   (kind === "process" && processData.has(key)) ||
+                   (kind === "import.meta" && metaData.has(key)))) reject(parent);
+      return;
+    }
+    if (kind === "require") direct(path);
+    else if (!(kind === "process" && processDestructure(path)) &&
+             !(kind === "global" && testOnly && fixtureGlobalUse(path))) reject(node);
   }
   traverse(tree, {
     enter(path) {
@@ -117,23 +211,9 @@ export function moduleReferences(source, filename) {
       else if (node.type === "ImportExpression") record(node.source, node);
       else if (node.type === "TSImportType") record(node.argument ?? node.source, node);
       else if (node.type === "TSExternalModuleReference") record(node.expression, node);
-
       if (path.isIdentifier() && !path.isReferencedIdentifier()) return;
-      const name = host(path);
-      if (!name) return;
-      const parent = path.parent;
-      if (memberTypes.has(parent.type) && parent.object === node) {
-        const key = memberName(parent);
-        if (((name === "require" || name === "import.meta") && key === "resolve") ||
-            (name === "module" && key === "require")) {
-          direct(path.parentPath);
-        } else if (!key || name === "require" ||
-            (name === "module" && key !== "exports") ||
-            (name === "process" && processAuthority.has(key))) {
-          reject(parent);
-        }
-      } else if (name === "require") direct(path);
-      else reject(node);
+      const kind = authority(path);
+      if (kind) inspect(path, kind);
     },
   });
   return { references, issues };
@@ -155,16 +235,30 @@ export function verifyApplicationBoundaries(checkout) {
   const label = path => relative(root, path).replaceAll("\\", "/");
   const report = (path, reason) => issues.push(label(path) + ": " + reason);
 
-  // Git owns authored app membership, including modules in noncanonical
-  // directories. Preserve physical canonical-root inspection for placement
-  // and links even when a directory contains no tracked or unignored files.
+  // Native Git owns authored membership across every source owner. A name
+  // reserved for generated output never exempts tracked or unignored source.
+  // Check these paths before pruning generated directories; do not traverse
+  // ignored dependency/build trees or classify their contents as authored.
   const git = openRepositoryReader(root);
-  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps")).split("\0");
-  if (names.pop() !== "") throw new Error("Unterminated app source inventory");
-  const appFiles = new Set(names);
+  const names = decoder.decode(git("ls-files", "-z", "--cached", "--others", "--exclude-standard", "--", "apps", "services", "packages")).split("\0");
+  if (names.pop() !== "") throw new Error("Unterminated owner source inventory");
+  const authoredFiles = new Set(names);
   const appFolders = new Set();
-  for (const name of appFiles) {
+  const nestedManifests = new Set();
+  function admitManifestPath(name) {
     const parts = name.split("/");
+    if (parts.length > 3 && parts.at(-1).toLowerCase() === "package.json") nestedManifests.add(name);
+  }
+  for (const name of authoredFiles) {
+    admitManifestPath(name);
+    const parts = name.split("/");
+    if (sourceExtensions.has(extname(name).toLowerCase())) {
+      if (parts.slice(2, -1).some(part => generated.has(part)))
+        report(join(root, name), "authored source in generated output directory");
+      if (generatedDeclarations.has(name))
+        report(join(root, name), "authored framework-generated declaration");
+    }
+    if (parts[0] !== "apps") continue;
     for (let length = 3; length < parts.length; length++) {
       appFolders.add(parts.slice(0, length).join("/"));
     }
@@ -191,23 +285,33 @@ export function verifyApplicationBoundaries(checkout) {
     const raw = text(path);
     if (raw === null) return null;
     try {
-      return JSON.parse(raw);
+      const pkg = JSON.parse(raw);
+      if (!pkg || typeof pkg !== "object" || Array.isArray(pkg)) throw new Error("expected manifest object");
+      // Native resolver main fields and private maps can redirect even a valid
+      // public import. Authored owners use explicit exports and native platform
+      // variants instead; Expo application main is owned by app identity.
+      for (const field of ["browser", "react-native", "module", "jsnext:main", "source", "imports", "typesVersions", "typings"]) {
+        if (Object.hasOwn(pkg, field)) report(path, "alternate module routing field is not admitted: " + field);
+      }
+      return pkg;
     } catch (error) {
       report(path, "invalid manifest: " + error.message);
       return null;
     }
   }
-  function exportsOf(owner, value) {
+  function exportsOf(owner, pkg) {
+    const value = pkg.exports;
     const keys = new Set();
     const file = join(owner.path, "package.json");
     function target(value, key) {
       if (typeof value === "string") {
         const full = resolve(owner.path, value);
-        const local = value.startsWith("./") && !value.includes("*") && !value.includes("\\") && !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
+        const local = canonicalModuleSpecifier(value) && value.startsWith("./") && !value.includes("*") &&
+          !value.slice(2).split("/").some(part => !part || part === "." || part === ".." || generated.has(part)) && inside(owner.path, full);
         const allowed = owner.kind === "services"
           ? key === "." && value === "./clients/index.ts"
           : value.startsWith("./src/") || (owner.name === "design-system" && value === "./theme.css");
-        if (!local || !allowed || text(full) === null) {
+        if (!local || !allowed || testOnlyPath(value.slice(2)) || text(full) === null) {
           report(file, "invalid public export " + key + " -> " + value);
           return false;
         }
@@ -224,6 +328,21 @@ export function verifyApplicationBoundaries(checkout) {
       }
     }
     if (!keys.has(".")) report(file, "missing root public export");
+    // Native legacy entry fields may only project an already validated root
+    // export. TypeScript's fallback follows the explicit types condition (if
+    // present), while native directory loading follows the default condition.
+    function rootTarget(condition) {
+      let entry = value?.["."];
+      while (entry && typeof entry === "object" && !Array.isArray(entry)) {
+        entry = Object.hasOwn(entry, condition) ? entry[condition] : entry.default;
+      }
+      return typeof entry === "string" ? entry : undefined;
+    }
+    for (const [field, condition] of [["main", "default"], ["types", "types"]]) {
+      if (Object.hasOwn(pkg, field) && (!keys.has(".") || typeof pkg[field] !== "string" || pkg[field] !== rootTarget(condition))) {
+        report(file, field + " must match the " + condition + " root public export");
+      }
+    }
     return keys;
   }
   for (const [kind, required] of [["apps", apps], ["services", services], ["packages", rendererPackages]]) {
@@ -248,7 +367,7 @@ export function verifyApplicationBoundaries(checkout) {
       // Developer tools remain independent consumers, never runtime dependencies.
       const sourceRoot = kind === "apps" ? path : join(path, kind === "services" ? "clients" : "src");
       const owner = { kind, name, path, sourceRoot, exports: new Set() };
-      if (kind !== "apps") owner.exports = exportsOf(owner, pkg.exports);
+      if (kind !== "apps") owner.exports = exportsOf(owner, pkg);
       owners.set(pkg.name, owner);
       if (kind === "packages" && !rendererPackages.includes(name)) consumers.set(pkg.name, new Set());
     }
@@ -260,10 +379,11 @@ export function verifyApplicationBoundaries(checkout) {
       const config = owner.kind === "apps" && owner.name !== "control-panel" &&
         samePath(path, join(owner.path, "app.config.ts")) &&
         samePath(dest, join(root, "tools/mobile/define-bthwani-expo-app.cjs"));
-      if ((!inside(owner.sourceRoot, dest) && !config) || specifier.includes("\\") || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      if ((!inside(owner.sourceRoot, dest) && !config) || relative(owner.path, dest).split(/[\\/]/).some(part => generated.has(part))) fail("relative owner escape");
+      else if (!testOnly && testOnlyPath(relative(owner.path, dest).replaceAll("\\", "/"))) fail("runtime dependency on test source");
       return;
     }
-    if (/^(?:[/\\]|[a-zA-Z]:|file:|#|(?:apps|services|packages)\/|@apps\/)/.test(specifier) || specifier.includes("\\")) {
+    if (/^(?:\/|(?:apps|services|packages)\/|@apps\/)/.test(specifier)) {
       fail("private or absolute module path");
       return;
     }
@@ -307,9 +427,10 @@ export function verifyApplicationBoundaries(checkout) {
         if (owner.kind !== "apps" || appSourceRoots.has(parts[0]) || appFolders.has(label(path))) scan(owner, path);
         continue;
       }
-      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || ["next-env.d.ts", "expo-env.d.ts"].includes(entry.name)) continue;
+      admitManifestPath(label(path));
+      if (!sourceExtensions.has(extname(entry.name).toLowerCase()) || generatedDeclarations.has(label(path))) continue;
       const rel = label(path).split("/").slice(2);
-      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !appFiles.has(label(path))) continue;
+      if (owner.kind === "apps" && rel.length > 1 && !appSourceRoots.has(rel[0]) && !authoredFiles.has(label(path))) continue;
       if (owner.kind === "apps" && rel[0] === "src") {
         const [, area, feature, ...rest] = rel;
         if (!["features", "components", "providers", ...(owner.name === "control-panel" ? ["server"] : [])].includes(area)) report(path, "misplaced app source");
@@ -323,9 +444,10 @@ export function verifyApplicationBoundaries(checkout) {
       const raw = text(path);
       if (raw === null) continue;
       scanned++;
-      const { references, issues: syntaxIssues } = moduleReferences(raw, path);
+      const testOnly = testOnlyPath(rel.join("/"));
+      const { references, issues: syntaxIssues } = moduleReferences(raw, path, testOnly);
       for (const issue of syntaxIssues) report(path, issue);
-      const testOnly = rel.includes("tests") || rel.includes("__tests__") || /\.(?:test|spec)\.[^.]+$/.test(entry.name);
+      if (owner.kind === "apps" && rel[0] === "app" && testOnly) report(path, "test source in route root");
       for (const { specifier, line } of references) checkReference(owner, path, specifier, line, testOnly);
     }
   }
@@ -335,6 +457,7 @@ export function verifyApplicationBoundaries(checkout) {
     }
     scan(owner, owner.sourceRoot);
   }
+  for (const name of nestedManifests) report(join(root, name), "nested package manifest creates an unapproved module boundary");
   for (const [name, set] of consumers) if (set.size < 2) report(owners.get(name).path, "shared package requires two actual source-owner consumers");
   return { scanned, issues };
 }

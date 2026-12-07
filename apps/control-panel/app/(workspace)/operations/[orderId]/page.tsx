@@ -1,5 +1,12 @@
-import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import { notFound, redirect } from "next/navigation";
+import { orderPreparationHref } from "../../../../src/features/operations/order-selection";
 
-export default function Page() {
-  return <WorkspaceUnavailable title="تفاصيل الطلب" description="عرض تفاصيل الطلب واستثناءاته بعد تحقق صلاحيات المشغّل ونطاق البيانات." owner="DSH" />;
+export default async function Page({ params, searchParams }: Readonly<{
+  params: Promise<{ orderId: string }>;
+  searchParams: Promise<Record<string, string | string[] | undefined>>;
+}>) {
+  const [{ orderId }, query] = await Promise.all([params, searchParams]);
+  const href = orderPreparationHref(orderId, query);
+  if (href === null) notFound();
+  redirect(href);
 }

@@ -66,7 +66,7 @@ export default function CustomerTabsLayout() {
   const { desktop, screenOptions } = usePrimaryNavigation();
   return (
     <Tabs
-      screenOptions={desktop ? { ...screenOptions, tabBarPosition: "left", tabBarVariant: "material" } : screenOptions}
+      screenOptions={screenOptions}
       {...(desktop ? { tabBar: renderStorefrontNavigation } : {})}
       backBehavior="history"
     >

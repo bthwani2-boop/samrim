@@ -3,13 +3,13 @@ import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
+import { openProfileRecovery } from "./store-command-recovery.ts";
 import { createStoreProfileController } from "./store-profile-controller.ts";
-import { openProfileRecovery } from "./store-profile-recovery.ts";
 
 test("Store profile uses the current parent admission rather than an independent effect lifetime", () => {
   const screen = readFileSync(new URL("./store-profile.tsx", import.meta.url), "utf8");
-  const directory = readFileSync(new URL("../navigation/merchant-store-directory.tsx", import.meta.url), "utf8");
+  const directory = readFileSync(new URL("./merchant-store-directory.tsx", import.meta.url), "utf8");
   assert.match(directory, /<StoreProfile\s+[^>]*access=\{access\}/);
   assert.match(screen, /controller\.bindWorkspace\(access\)/);
   assert.match(screen, /useSyncExternalStore\(controller\.subscribe, controller\.getSnapshot, controller\.getServerSnapshot\)/);
@@ -25,7 +25,7 @@ function fixture(t, overrides = {}) {
   const port = {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => { storage.set(key, value); },
-    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"),
     randomUUID,
   };
@@ -44,7 +44,7 @@ function fixture(t, overrides = {}) {
   const stop = owner.bindWorkspace(source);
   t.after(stop);
   return { port, storage, reads, writes, listeners, admitted, publish, source, owner, stop,
-    view: owner.getSnapshot, async answer(value = profile) { reads.at(-1).resolve(value); await turn(); },
+    view: owner.getSnapshot, async answer(value = profile) { await turn(); assert.ok(reads.at(-1)); reads.at(-1).resolve(value); await turn(); },
     async open(value = profile) { publish(admitted); await this.answer(value); },
     edit(name = "New Store") { owner.edit(owner.getSnapshot(), "name", name); },
     async recovery() { return openProfileRecovery(port, { actorId, storeId }); },
@@ -60,7 +60,7 @@ test("only verified current actor and Store admit reads; old replies and inputs 
   f.publish({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [{ id: "other-store" }] } } });
   f.publish({ ...f.admitted, session: { ...f.admitted.session, actorId: "foreign" } });
   assert.equal(f.reads.length, 0);
-  f.publish(f.admitted);
+  f.publish(f.admitted); await turn();
   const old = f.reads[0];
   assert.equal(old.actor, actorId);
   assert.equal(old.id, storeId);
@@ -178,7 +178,7 @@ test("retirement during publication prevents dispatch and keeps stale input out 
 
 test("current explicit refresh and version conflict read the owner; failure conceals and preserves pending identity", async t => {
   const f = fixture(t);
-  f.publish(f.admitted);
+  f.publish(f.admitted); await turn();
   f.reads[0].reject(new Error("unavailable"));
   await turn();
   assert.equal(f.view().profile, null);
@@ -211,7 +211,7 @@ test("current explicit refresh and version conflict read the owner; failure conc
 
 test("subscription teardown and setup failure cannot resurrect a retired profile", async t => {
   const f = fixture(t);
-  assert.throws(() => f.owner.bindWorkspace(f.source), /already mounted/);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /STORE_VIEW_ALREADY_BOUND/);
   const retained = [...f.listeners][0];
   f.stop();
   assert.throws(() => f.owner.bindWorkspace({
@@ -237,7 +237,7 @@ test("invalid, unchanged, stale and busy forms never claim another command", asy
   assert.equal(f.owner.canSave(initial), false);
   f.publish(f.admitted);
   const loading = f.view();
-  await f.owner.refresh(loading);
+  await f.owner.refresh(loading); await turn();
   assert.equal(f.reads.length, 1);
   await f.answer();
   assert.equal(f.owner.canSave(f.view()), false);
@@ -266,7 +266,7 @@ test("invalid, unchanged, stale and busy forms never claim another command", asy
 
 test("interruption during metadata claim preserves recovery without dispatch; old read errors are silent", async t => {
   const f = fixture(t);
-  f.publish(f.admitted);
+  f.publish(f.admitted); await turn();
   const prior = f.reads[0];
   f.publish({ ...f.admitted, foreground: false });
   await f.open();
@@ -302,4 +302,60 @@ test("retired receipt readback cannot replace a new admitted visit or invoke old
   await saving;
   assert.equal(updated, 0);
   assert.equal(f.view().name, "Current Store");
+});
+
+test("a replacement admitted workspace visit retires the old Store profile read and edit", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  await f.answer();
+  const retained = f.view();
+  const replacement = { ...first, visit: {} };
+  f.publish(replacement);
+  assert.equal(f.reads[0].signal.aborted, true);
+  await turn();
+  assert.equal(f.reads.length, 2);
+  assert.equal(f.view().profile, null);
+  await f.answer({ ...profile, version: 4, name: "Fresh Store" });
+  f.owner.edit(retained, "name", "Old edit");
+  await f.owner.commit(retained);
+  assert.equal(f.view().name, "Fresh Store");
+  assert.equal(f.writes.length, 0);
+});
+
+test("replacement Store session receipt retires profile just as the canonical Store lease does", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first); await f.answer();
+  const retained = f.view();
+  const session = { ...first.session };
+  f.publish({ ...first, session, standing: { ...first.standing, session } });
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.view().profile, null);
+  await f.answer();
+  f.owner.edit(retained, "name", "retired");
+  assert.equal(f.view().name, profile.name);
+});
+
+test("a replacement profile visit cannot reopen a command while its earlier dispatch is unresolved", async t => {
+  const f = fixture(t);
+  await f.open(); f.edit();
+  const pending = f.owner.commit(f.view());
+  await turn();
+  const sent = f.writes[0];
+  try {
+    f.publish({ ...f.admitted, foreground: false });
+    f.publish(f.admitted);
+    await turn();
+    assert.equal(f.reads.length, 1);
+    assert.equal(f.view().loading, true);
+    assert.equal(f.view().recovery, null);
+    assert.equal(f.writes.length, 1);
+  } finally {
+    sent.reject(new DshPublicError(503, "OPERATION_RESULT_UNKNOWN"));
+    await pending; await turn();
+  }
+  assert.equal(f.reads.length, 2);
+  await f.answer({ ...profile, version: 4 });
+  assert.equal(f.view().recovery.record.attempt.operationId, sent.command.operationId);
 });

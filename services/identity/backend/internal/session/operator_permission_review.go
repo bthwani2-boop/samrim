@@ -2,6 +2,7 @@ package session
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"net/http"
 	"time"
@@ -23,10 +24,14 @@ type OperatorPermissionReview struct {
 func (r *PostgresReader) ReviewOperatorPermissions(
 	ctx context.Context, authorization, target string, allowOtherOperators bool,
 ) (OperatorPermissionReview, error) {
+	return r.reviewOperatorPermissions(ctx, operatorPermissionAuthority{nativeAuthorization: authorization}, target, allowOtherOperators)
+}
+
+func (r *PostgresReader) reviewOperatorPermissions(ctx context.Context, authority operatorPermissionAuthority, target string, allowOtherOperators bool) (OperatorPermissionReview, error) {
 	if !operatorAdminID.MatchString(target) {
 		return OperatorPermissionReview{}, ErrOperatorAdminInvalid
 	}
-	digest, err := bearerDigest(authorization)
+	digest, err := authority.accessDigest()
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}
@@ -36,17 +41,14 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 	}
 	defer tx.Rollback()
 
-	principal, err := lookupPrincipal(ctx, tx, digest)
+	principal, err := authority.lookup(ctx, tx, digest)
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}
 	if principal.Role != "operator" {
 		return OperatorPermissionReview{}, ErrOperatorAdminForbidden
 	}
-	var original bool
-	err = tx.QueryRowContext(ctx, `SELECT EXISTS (
-        SELECT 1 FROM operator_bootstrap WHERE singleton AND actor_id=$1)`,
-		principal.ActorID).Scan(&original)
+	original, err := readOriginalOperatorMarker(ctx, tx, principal.ActorID)
 	if err != nil {
 		return OperatorPermissionReview{}, err
 	}
@@ -66,36 +68,102 @@ func (r *PostgresReader) ReviewOperatorPermissions(
 		return OperatorPermissionReview{}, ErrOperatorAdminTargetNotFound
 	}
 
-	rows, err := tx.QueryContext(ctx, `SELECT permission,state,version
-        FROM operator_permissions WHERE actor_id=$1 ORDER BY permission`, target)
+	permissions, err := readOperatorPermissionRevisions(ctx, tx, target)
 	if err != nil {
-		return OperatorPermissionReview{}, err
-	}
-	defer rows.Close()
-	result := OperatorPermissionReview{TargetActorID: target, Permissions: []OperatorPermissionRevision{}}
-	for rows.Next() {
-		var entry OperatorPermissionRevision
-		if err := rows.Scan(&entry.Permission, &entry.State, &entry.Version); err != nil {
-			return OperatorPermissionReview{}, err
-		}
-		if !isOperatorPermission(entry.Permission) ||
-			!validOperatorPermissionRevision(entry.State, entry.Version) {
-			return OperatorPermissionReview{}, errors.New("unexpected Operator permission revision")
-		}
-		result.Permissions = append(result.Permissions, entry)
-	}
-	if err := rows.Err(); err != nil {
 		return OperatorPermissionReview{}, err
 	}
 	if err := tx.Commit(); err != nil {
 		return OperatorPermissionReview{}, err
+	}
+	return OperatorPermissionReview{TargetActorID: target, Permissions: permissions}, nil
+}
+
+func readOriginalOperatorMarker(ctx context.Context, tx *sql.Tx, actorID string) (bool, error) {
+	var original bool
+	err := tx.QueryRowContext(ctx, "SELECT EXISTS(SELECT 1 FROM operator_bootstrap WHERE singleton AND actor_id=$1)", actorID).Scan(&original)
+	return original, err
+}
+
+func readOperatorPermissionRevisions(ctx context.Context, tx *sql.Tx, target string) ([]OperatorPermissionRevision, error) {
+	rows, err := tx.QueryContext(ctx, `SELECT permission,state,version
+        FROM operator_permissions WHERE actor_id=$1 ORDER BY permission`, target)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	result := []OperatorPermissionRevision{}
+	for rows.Next() {
+		var entry OperatorPermissionRevision
+		if err := rows.Scan(&entry.Permission, &entry.State, &entry.Version); err != nil {
+			return nil, err
+		}
+		if !isOperatorPermission(entry.Permission) ||
+			!validOperatorPermissionRevision(entry.State, entry.Version) {
+			return nil, errors.New("unexpected Operator permission revision")
+		}
+		result = append(result, entry)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	return result, nil
+}
+
+type browserOperatorAccess struct {
+	Session          Principal `json:"session"`
+	FamilyID         string    `json:"familyId"`
+	Grants           []string  `json:"grants"`
+	OriginalOperator bool      `json:"originalOperator"`
+}
+
+// Presentation only. Receiving owners still authorize each operation.
+func (r *PostgresReader) readBrowserOperatorAccess(ctx context.Context, scope browserSessionScope, credentials browserSessionCredentials, expected *SessionContext) (browserOperatorAccess, error) {
+	if scope.role != "operator" || !expected.exact() || expected.Role != scope.role {
+		return browserOperatorAccess{}, ErrForbidden
+	}
+	if credentials.access == nil {
+		return browserOperatorAccess{}, ErrUnauthorized
+	}
+	tx, err := r.beginRead(ctx)
+	if err != nil {
+		return browserOperatorAccess{}, err
+	}
+	defer tx.Rollback()
+	p, family, err := lookupBrowserSession(ctx, tx, scope, credentials)
+	if err != nil {
+		return browserOperatorAccess{}, err
+	}
+	if !expected.matches(p.ActorID, p.Role, family) {
+		return browserOperatorAccess{}, ErrPersistentContextChanged
+	}
+	result := browserOperatorAccess{Session: p, FamilyID: family, Grants: []string{}}
+	result.OriginalOperator, err = readOriginalOperatorMarker(ctx, tx, p.ActorID)
+	if err != nil {
+		return browserOperatorAccess{}, err
+	}
+	revisions, err := readOperatorPermissionRevisions(ctx, tx, p.ActorID)
+	if err != nil {
+		return browserOperatorAccess{}, err
+	}
+	for _, revision := range revisions {
+		if revision.State == "ACTIVE" {
+			result.Grants = append(result.Grants, revision.Permission)
+		}
+	}
+	if err := tx.Commit(); err != nil {
+		return browserOperatorAccess{}, err
+	}
+	if !validPrincipal(p) {
+		return browserOperatorAccess{}, ErrUnauthorized
 	}
 	return result, nil
 }
 
 func NewOperatorPermissionReviewHandler(owner *PostgresReader, allowOtherOperators bool) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		noStore(w)
+		if !admitNativeTransport(w, r) {
+			return
+		}
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", "GET")
 			respond(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})

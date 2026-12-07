@@ -2,7 +2,7 @@
 
 [wlt.openapi.yaml](wlt.openapi.yaml) is the single owner entrypoint.
 It defines read and write operations under WLT financial authority.
-Common schemas and opaque-session security remain in the entrypoint.
+Common schemas and both security schemes remain in the entrypoint: native opaque sessions and Identity-issued browser owner grants bound to one exact destination, role and operation. Browser grants cover the admitted reads and agreement commands, not arbitrary writes or a broader session. WLT independently verifies current authority, resource scope and command invariants.
 
 The canonical isolated development listener mounts GET operations and all
 three agreement POST operations with one scoped read/write runtime principal.
@@ -14,6 +14,7 @@ A retained deployment requires the separately authorized runtime transition.
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me`: current Customer posted and available balance |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/captains/me/personal-funding`: current Captain posted personal funding only, not spendable coverage or earnings |
 | [wallets.yaml](paths/wallets.yaml) | `GET /v1/wallets/me/transactions`: current Customer bounded funding history |
+| [wallets.yaml](paths/wallets.yaml) | `GET /v1/captains/me/personal-funding/transactions`: current Captain bounded personal funding history, not earnings or COD coverage |
 | [payment-intents.yaml](paths/payment-intents.yaml) | `GET /v1/wallets/me/order-payment-allocations/{checkoutID}`: current Customer exact allocation/release or explicit absence |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | `GET /v1/merchants/stores/{storeID}/commercial-agreement`: current Merchant and DSH-owned Store relation |
 | [commercial-agreements.yaml](paths/commercial-agreements.yaml) | `GET /v1/operators/stores/{storeID}/commercial-agreement`: current Finance permission and DSH Store relation |

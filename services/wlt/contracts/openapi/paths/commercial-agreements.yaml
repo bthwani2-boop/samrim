@@ -4,8 +4,10 @@ paths:
       operationId: getOperatorCommercialAgreementReview
       summary: Read the latest Store agreement proposal and its review state
       description: Requires a current Operator session, explicit Identity finance grant and canonical DSH Store standing (owner and relation) before and after the WLT read. Missing proposal is null only for a currently admitted Store. No actor/reason history, effective agreement, checkout authority or money mutation is returned or inferred.
+      # An exact Operator owner grant requires current Finance permission and separately delegated DSH standing.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -45,9 +47,10 @@ paths:
     get:
       operationId: getOwnedMerchantCommercialAgreementReview
       summary: Read the latest proposal for a Store owned by the current Merchant
-      description: Read-only isolated development. Requires a current Merchant session and canonical DSH Store ownership and relation before and after the WLT read. Missing proposal is null only for an owned Store. No acceptance, activation, delegated permission or financial mutation is implied.
+      description: Read-only isolated development. Requires a current Merchant session or exact Merchant review grant and canonical DSH Store ownership and relation before and after the WLT read. Missing proposal is null only for an owned Store. No acceptance, activation, delegated permission or financial mutation is implied.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -87,10 +90,11 @@ paths:
     post:
       operationId: recordIsolatedMerchantAgreementDecision
       summary: Record isolated Merchant consent or refusal
-      description: Isolated development serving command. Requires current Merchant session and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
+      description: Isolated development serving command. Requires current Merchant session or exact Merchant decision grant and owned DSH Store relation for the exact proposal. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -149,8 +153,10 @@ paths:
         Reconcile an uncertain result using the same operation ID and payload. This operation creates
         neither consent nor agreement activation, and does not change wallet balances.
       x-bthwani-isolated-only: true
+      # An exact Operator owner grant requires current Finance permission and separately delegated DSH standing.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -200,8 +206,10 @@ paths:
       summary: Record an isolated Finance review decision
       description: Isolated development serving command. Requires current explicit Finance permission and DSH standing, exact consented proposal and distinct authority. Retry an uncertain result only with the identical operation ID and payload. Does not activate terms, allocate money or create an Order.
       x-bthwani-isolated-only: true
+      # An exact Operator owner grant requires current Finance permission and separately delegated DSH standing.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path

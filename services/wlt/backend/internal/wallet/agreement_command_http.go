@@ -2,9 +2,7 @@ package wallet
 
 import (
 	"context"
-	"encoding/json/v2"
 	"errors"
-	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -28,33 +26,17 @@ type agreementDecisionReceipt struct {
 	State               string `json:"state"`
 }
 
-type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, error)
+type agreementDecisionExecutor func(context.Context, string, AgreementDecision) (string, time.Time, error)
 
-func mountAgreementCommandRoutes(mux *http.ServeMux, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(merchantStage, merchant))
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/decisions", agreementDecisionHandler(financeStage, finance))
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement/proposals", agreementProposalHandler(propose))
+func mountAgreementCommandRoutes(mux *walletRoutes, merchant, finance agreementDecisionExecutor, propose agreementProposalExecutor) {
+	mux.mountBrowser("POST /v1/merchants/stores/{storeID}/commercial-agreement/decisions", browserMerchant, walletTargetStore, agreementDecisionHandler(merchantStage, merchant))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/decisions", browserOperator, walletTargetStore, agreementDecisionHandler(financeStage, finance))
+	mux.mountBrowser("POST /v1/operators/stores/{storeID}/commercial-agreement/proposals", browserOperator, walletTargetStore, agreementProposalHandler(propose))
 }
 
-// Admit one complete bounded JSON document before invoking either command
-// owner. Chunked/HTTP2 framing is supported, but not contradictory metadata
-// or an uncontracted trailer (including one discovered only at EOF).
-func decodeAgreementCommandBody(w http.ResponseWriter, r *http.Request, input any) bool {
-	if !admitsWalletEnvelope(r, false) || !admitsJSONMedia(r.Header.Values("Content-Type")) ||
-		r.Body == nil || r.ContentLength < -1 || r.ContentLength == 0 || r.ContentLength > agreementCommandMaxBody ||
-		(len(r.TransferEncoding) != 0 && (len(r.TransferEncoding) != 1 || r.TransferEncoding[0] != "chunked" || r.ContentLength != -1)) {
-		return false
-	}
-	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, agreementCommandMaxBody))
-	if err != nil || len(body) == 0 || (r.ContentLength >= 0 && int64(len(body)) != r.ContentLength) || !admitsWalletEnvelope(r, false) {
-		return false
-	}
-	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil
-}
-
-func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decisionStage) (AgreementDecision, bool) {
+func decodeAgreementDecision(ctx context.Context, w http.ResponseWriter, r *http.Request, stage decisionStage) (AgreementDecision, bool) {
 	var wire agreementDecisionWire
-	if !decodeAgreementCommandBody(w, r, &wire) {
+	if !decodeWalletJSONCommand(ctx, w, r, agreementCommandMaxBody, &wire) {
 		return AgreementDecision{}, false
 	}
 	d := AgreementDecision{StoreID: r.PathValue("storeID"), Version: wire.Version,
@@ -63,35 +45,31 @@ func decodeAgreementDecision(w http.ResponseWriter, r *http.Request, stage decis
 	return d, validAgreementDecision(d, stage)
 }
 
-func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) http.HandlerFunc {
+func agreementDecisionHandler(stage decisionStage, execute agreementDecisionExecutor) walletOperationHandler {
 	return agreementCommandHandler("DECISION_CONFLICT", "DECISION_UNCONFIRMED",
-		func(w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
-			return decodeAgreementDecision(w, r, stage)
+		func(ctx context.Context, w http.ResponseWriter, r *http.Request) (AgreementDecision, bool) {
+			return decodeAgreementDecision(ctx, w, r, stage)
 		},
-		func(ctx context.Context, token string, d AgreementDecision) (agreementDecisionReceipt, error) {
+		func(ctx context.Context, token string, d AgreementDecision) (agreementDecisionReceipt, time.Time, error) {
 			if execute == nil {
-				return agreementDecisionReceipt{}, ErrAgreementUnconfirmed
+				return agreementDecisionReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
-			state, err := execute(ctx, token, d)
+			state, expires, err := execute(ctx, token, d)
 			if err != nil {
-				return agreementDecisionReceipt{}, err
+				return agreementDecisionReceipt{}, expires, err
 			}
 			if state != "RECORDED" && state != "REPLAYED" {
-				return agreementDecisionReceipt{}, ErrAgreementUnconfirmed
+				return agreementDecisionReceipt{}, time.Time{}, ErrAgreementUnconfirmed
 			}
 			return agreementDecisionReceipt{StoreID: d.StoreID, Version: d.Version,
-				ProposalOperationID: d.ProposalOperationID, OperationID: d.OperationID, State: state}, nil
+				ProposalOperationID: d.ProposalOperationID, OperationID: d.OperationID, State: state}, expires, nil
 		})
 }
 
 func agreementCommandHandler[I, R any](conflict, unconfirmed string,
-	decode func(http.ResponseWriter, *http.Request) (I, bool),
-	execute func(context.Context, string, I) (R, error)) http.HandlerFunc {
-	return func(w http.ResponseWriter, r *http.Request) {
-		if !storeIDRule.MatchString(r.PathValue("storeID")) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
+	decode func(context.Context, http.ResponseWriter, *http.Request) (I, bool),
+	execute func(context.Context, string, I) (R, time.Time, error)) walletOperationHandler {
+	return func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
 			failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
@@ -104,17 +82,23 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 		defer cancel()
-		input, valid := decode(w, r)
-		if !valid {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
 		if ctx.Err() != nil {
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 			return
 		}
-		result, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
+		input, valid := decode(ctx, w, r)
+		if ctx.Err() != nil {
+			failure(w, http.StatusServiceUnavailable, unconfirmed)
+			return
+		}
+		if !valid {
+			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		result, expires, err := execute(ctx, strings.TrimPrefix(auth, "Bearer "), input)
 		switch {
+		case ctx.Err() != nil:
+			failure(w, http.StatusServiceUnavailable, unconfirmed)
 		case errors.Is(err, ErrAgreementInvalid):
 			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		case errors.Is(err, ErrAgreementUnauthorized):
@@ -122,13 +106,13 @@ func agreementCommandHandler[I, R any](conflict, unconfirmed string,
 		case errors.Is(err, ErrAgreementForbidden):
 			failure(w, http.StatusForbidden, "FORBIDDEN")
 		case errors.Is(err, ErrAgreementConflict):
-			failure(w, http.StatusConflict, conflict)
-		case err != nil || ctx.Err() != nil:
+			reply(w, http.StatusConflict, map[string]string{"error": conflict}, unconfirmed, ctx, expires)
+		case err != nil:
 			// The owner may have committed before transport confirmation was lost.
 			// Never claim rejection, activate terms or retry with a new operation ID.
 			failure(w, http.StatusServiceUnavailable, unconfirmed)
 		default:
-			reply(w, http.StatusOK, result)
+			reply(w, http.StatusOK, result, unconfirmed, ctx, expires)
 		}
 	}
 }

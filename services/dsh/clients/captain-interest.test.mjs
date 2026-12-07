@@ -1,7 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import YAML from "yaml";
 import {
   captainInterestFilterQuery,
+  captainInterestRequiresPlate,
+  captainPhoneTypes,
+  captainVehicleTypes,
+  isOperatorCaptainInterest,
   listOperatorCaptainInterest,
   markOperatorCaptainInterestContacted,
   submitCaptainInterest,
@@ -262,7 +268,16 @@ test("public intake admits the simultaneous maximum scalar domain", async t => {
 
 test("public intake serializes the same field snapshot it validates", async t => {
   let reads = 0;
-  const input = { ...candidate, get name() { return ++reads === 1 ? candidate.name : "x".repeat(9000); } };
+  const input = new Proxy({ ...candidate }, {
+    getOwnPropertyDescriptor(target, key) {
+      const descriptor = Reflect.getOwnPropertyDescriptor(target, key);
+      return key === "name" && ++reads > 1 ? { ...descriptor, value: "x".repeat(9000) } : descriptor;
+    },
+    get(target, key, receiver) {
+      if (key === "name") assert.fail("admission re-read original input instead of its data descriptor");
+      return Reflect.get(target, key, receiver);
+    },
+  });
   const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
     assert.deepEqual(JSON.parse(init.body), candidate);
     return reply({ received: true }, 202);
@@ -286,4 +301,172 @@ test("interest identity and cursor preserve the last exact JSON integer", async 
   await assert.rejects(listOperatorCaptainInterest(origin, bearer, { before: max + 1 }), { code: "INVALID_REQUEST" });
   await assert.rejects(markOperatorCaptainInterestContacted(origin, bearer, max + 1), { code: "INVALID_REQUEST" });
   assert.equal(network.mock.callCount(), 2);
+});
+
+test("browser interest review binds both private operations to the admitted operator family", async t => {
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212";
+  const actorId = "operator-a", familyId = "12345678-1234-4234-8234-123456789abc";
+  const session = {actorId, role:"operator",sessionExpiresAt:new Date(Date.now()+600000).toISOString()};
+  const old = Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
+  const {createBrowserCaptainInterest}=await import("./captain-interest.ts");
+  const sdk=createBrowserCaptainInterest(identity,dsh,{...session,familyId});
+  const grant=Buffer.alloc(68,7).toString("base64url"), signal=()=>AbortSignal.timeout(5000);
+  let family=familyId,mode="ok",calls=0,op="listOperatorCaptainInterest";
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return reply({enabled:true,renewalRequired:false,session,familyId:family});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Session-Context"],"operator:"+actorId+":"+familyId);
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],op);
+      if(mode==="deny")return reply({error:"FORBIDDEN"},403);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);calls++;
+    if(op==="listOperatorCaptainInterest"){
+      assert.equal(url,dsh+"/v1/operators/captain-interest?limit=20&city=Sanaa");assert.equal(init.method,"GET");
+      assert.equal(init.body,undefined);
+      return reply({items:[record]});
+    }
+    assert.equal(url,dsh+"/v1/operators/captain-interest/13/contact");assert.equal(init.method,"PATCH");
+    assert.deepEqual(JSON.parse(init.body),{contacted:true});
+    if(mode==="replace")family="12345678-1234-4234-8234-123456789abd";
+    if(mode==="lost")throw Error("lost reply");
+    return reply({...record,contacted:true});
+  });
+  assert.deepEqual((await sdk.list(signal(),{city:"Sanaa"})).value,{items:[record]});
+  op="markOperatorCaptainInterestContacted";
+  assert.deepEqual((await sdk.contact(signal(),13)).value,{...record,contacted:true});
+  mode="deny";await assert.rejects(sdk.contact(signal(),13),{status:403});assert.equal(calls,2);
+  mode="lost";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";await assert.rejects(sdk.contact(signal(),13),{code:"OPERATION_RESULT_UNKNOWN"});
+  await assert.rejects(sdk.contact(signal(),13),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,4);
+});
+
+test("captain intake and filter refuse executable and non-own data before dispatch", async t => {
+  const { isOperatorCaptainInterest } = await import("./captain-interest.ts");
+  let evaluated=0;
+  const network=t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid request reached owner"));
+  for(const bad of [Object.defineProperty({...candidate},"name",{enumerable:true,get(){evaluated++;return candidate.name;}}), Object.assign(Object.create({}),candidate), Object.defineProperty({...candidate},"hidden",{value:1}), {...candidate,[Symbol("private")]:true}]) {
+    assert.equal(validCaptainInterest(bad),false);
+    await assert.rejects(submitCaptainInterest(origin,bad),{code:"INVALID_REQUEST"});
+  }
+  assert.equal(isOperatorCaptainInterest(Object.defineProperty({...record},"contacted",{enumerable:true,get(){evaluated++;return false;}})),false);
+  const filter=Object.defineProperty({},"city",{enumerable:true,get(){evaluated++;return "Sanaa";}});
+  assert.equal(captainInterestFilterQuery(filter),null);
+  await assert.rejects(listOperatorCaptainInterest(origin,bearer,filter),{code:"INVALID_REQUEST"});
+  assert.equal(evaluated,0);
+  assert.equal(network.mock.callCount(),0);
+});
+
+test("owner enum authority and exact filter limits cannot be widened by callers", async t => {
+  for (const values of [captainVehicleTypes, captainPhoneTypes]) {
+    assert.ok(Object.isFrozen(values));
+    assert.throws(() => values.push("SYNTHETIC"), TypeError);
+    assert.throws(() => { values[0] = "SYNTHETIC"; }, TypeError);
+  }
+  const network = t.mock.method(globalThis, "fetch", async () => assert.fail("unadmitted input dispatched"));
+  for (const invalid of [{...candidate, vehicleType:"SYNTHETIC"}, {...candidate, phoneType:"SYNTHETIC"}]) {
+    assert.equal(validCaptainInterest(invalid), false);
+    assert.equal(isOperatorCaptainInterest({...record,...invalid}), false);
+    await assert.rejects(submitCaptainInterest(origin,invalid), {code:"INVALID_REQUEST"});
+  }
+  for (const invalid of [{limit:null}, {limit:false}, {vehicle:"SYNTHETIC"}, {contacted:null}, {before:null}]) {
+    assert.equal(captainInterestFilterQuery(invalid), null);
+    await assert.rejects(listOperatorCaptainInterest(origin,bearer,invalid), {code:"INVALID_REQUEST"});
+  }
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(captainInterestFilterQuery({limit:undefined}).toString(),"limit=20");
+});
+
+test("plate requirement matches the owner contract for every vehicle and answer", async t => {
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const rule = schemas.CaptainInterestFieldRules.allOf[0];
+  for (const name of ["CaptainInterestInput", "CaptainInterestRecord"]) {
+    const schema = schemas[name];
+    assert.deepEqual(schema.allOf, [{ $ref: "#/components/schemas/CaptainInterestFieldRules" }]);
+    assert.deepEqual(schema.properties.vehicleType, { $ref: "#/components/schemas/CaptainInterestVehicleType" });
+    assert.deepEqual(schemas.CaptainInterestVehicleType.enum, [...captainVehicleTypes]);
+    assert.equal(schema.properties.plateRegistered.type, "boolean");
+    assert.ok(schema.required.includes("vehicleType"));
+  }
+  assert.deepEqual(rule.if.required, ["vehicleType"]);
+  assert.deepEqual(rule.then, { required: ["plateRegistered"] });
+  assert.deepEqual(rule.else, { not: { required: ["plateRegistered"] } });
+  const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+    assert.equal(validCaptainInterest(JSON.parse(init.body)), true);
+    return reply({ received: true }, 202);
+  });
+  let accepted = 0;
+  for (const vehicleType of captainVehicleTypes) {
+    const required = rule.if.properties.vehicleType.enum.includes(vehicleType);
+    assert.equal(captainInterestRequiresPlate(vehicleType), required);
+    for (const answer of [undefined, false, true, null, "true"]) {
+      const input = { ...candidate, vehicleType };
+      delete input.plateRegistered;
+      if (answer !== undefined) input.plateRegistered = answer;
+      const valid = required ? typeof answer === "boolean" : answer === undefined;
+      assert.equal(validCaptainInterest(input), valid);
+      assert.equal(isOperatorCaptainInterest({ ...input, id: record.id, contacted: record.contacted, createdAt: record.createdAt }), valid);
+      if (valid) { await submitCaptainInterest(origin, input); accepted++; }
+      else await assert.rejects(submitCaptainInterest(origin, input), { code: "INVALID_REQUEST" });
+    }
+  }
+  assert.equal(accepted, 6);
+  assert.equal(network.mock.callCount(), accepted);
+});
+
+test("interest contact text, experience and filter contracts match owner admission", () => {
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const input = schemas.CaptainInterestInput.properties;
+  const output = schemas.CaptainInterestRecord.properties;
+  const text = schemas.CaptainInterestContactText;
+  const ref = { $ref: "#/components/schemas/CaptainInterestContactText" };
+  assert.equal(text.minLength, 1);
+  assert.equal(text.type, "string");
+  const experience = schemas.CaptainInterestFieldRules.allOf[1];
+  assert.deepEqual(Object.keys(experience).sort(), ["if", "then"]);
+  assert.deepEqual(experience.if, { properties: { experienced: { const: false } }, required: ["experienced"] });
+  assert.deepEqual(experience.then, { properties: { experienceDetails: { const: "" } } });
+  assert.deepEqual(input.experienceDetails.anyOf, [{ const: "" }, { ...ref, maxLength: 200 }]);
+  assert.deepEqual(output.experienceDetails, { ...ref, maxLength: 200 });
+  assert.deepEqual(input.phoneType, output.phoneType);
+  assert.deepEqual(input.phoneType, { $ref: "#/components/schemas/CaptainInterestPhoneType" });
+  assert.deepEqual(schemas.CaptainInterestPhoneType.enum, [...captainPhoneTypes]);
+  const paths = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/captain-interest.yaml", import.meta.url), "utf8")).paths;
+  const filters = paths["/v1/operators/captain-interest"].get.parameters;
+  assert.deepEqual(filters.find(p => p.name === "city").schema, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestContactText", minLength: 2, maxLength: 80 });
+  assert.deepEqual(filters.find(p => p.name === "vehicle").schema, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestVehicleType" });
+  const pattern = new RegExp(text.pattern, "u");
+  for (const [field, min, max] of [["name", 4, 100], ["city", 2, 80], ["district", 2, 100]]) {
+    assert.deepEqual(input[field], { ...ref, minLength: min, maxLength: max });
+    assert.deepEqual(output[field], input[field]);
+    for (const [value, valid] of [
+      ["", false], ["a".repeat(min - 1), false], ["😀".repeat(min), true], ["😀".repeat(max), true], ["😀".repeat(max + 1), false],
+      ["Test Captain", true], ["Test\u2028Captain", true], [" Test Captain", false], ["Test Captain\u00a0", false],
+      ["Test\u0000Captain", false], ["Test\u0085Captain", false], ["Test\u200bCaptain", false], ["Test\ufeffCaptain", false],
+    ]) {
+      const count = Array.from(value).length;
+      assert.equal(pattern.exec(value)?.[0] === value && count >= min && count <= max, valid, field + ": schema");
+      assert.equal(validCaptainInterest({ ...candidate, [field]: value }), valid, field + ": input");
+      assert.equal(isOperatorCaptainInterest({ ...record, [field]: value }), valid, field + ": record");
+      if (field === "city") assert.equal(captainInterestFilterQuery({ city: value }) !== null, valid, "filter city");
+    }
+  }
+  for (const experienced of [true, false]) {
+    for (const [details, inputValid, recordValid] of [
+      [undefined, true, true], ["", true, false], ["Detail", experienced, experienced],
+      ["😀".repeat(200), experienced, experienced], ["😀".repeat(201), false, false],
+      [" Detail", false, false], ["Detail\u200b", false, false], [null, false, false],
+    ]) {
+      const submission = { ...candidate, experienced };
+      const row = { ...record, experienced };
+      if (details !== undefined) {
+        submission.experienceDetails = details;
+        row.experienceDetails = details;
+      }
+      assert.equal(validCaptainInterest(submission), inputValid);
+      assert.equal(isOperatorCaptainInterest(row), recordValid);
+    }
+  }
 });

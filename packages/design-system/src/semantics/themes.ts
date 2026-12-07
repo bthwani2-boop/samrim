@@ -1,6 +1,6 @@
 import { alpha, brandRoots, brandScale, colorRoles, neutralScale, statusScale } from "../brand/colors";
 
-export const lightThemeColors = {
+export const lightThemeColors = Object.freeze({
   brandAction: colorRoles.brandAction,
   brandStructure: brandRoots.brandStructure,
   brandTurquoise: colorRoles.brandTurquoise,
@@ -47,9 +47,9 @@ export const lightThemeColors = {
   onAction: brandRoots.surfaceBase,
   shadowColor: colorRoles.shadowBase,
   shadowCard: `0 22px 60px ${alpha(brandRoots.brandStructure, 0.1)}`
-} as const;
+} as const);
 
-export const darkThemeColors = {
+export const darkThemeColors = Object.freeze({
   brandAction: colorRoles.brandAction,
   brandStructure: brandRoots.brandStructure,
   brandTurquoise: colorRoles.brandTurquoise,
@@ -96,21 +96,20 @@ export const darkThemeColors = {
   onAction: neutralScale[950],
   shadowColor: colorRoles.shadowBase,
   shadowCard: "0 22px 60px rgba(0, 0, 0, 0.5)"
-} as const;
+} as const);
 
 export type ThemeColors = {
-  [K in keyof typeof lightThemeColors]: string;
+  readonly [K in keyof typeof lightThemeColors]: string;
 };
 
-export const themes = {
+export const themes = Object.freeze({
   light: lightThemeColors,
   dark: darkThemeColors
-} as const;
+} as const);
 
 export type ThemeName = keyof typeof themes;
-export type UiTheme = ThemeColors;
 
-export const themePreferences = ["system", "light", "dark"] as const;
+export const themePreferences = Object.freeze(["system", "light", "dark"] as const);
 export type ThemePreference = (typeof themePreferences)[number];
 
 export function isThemePreference(value: unknown): value is ThemePreference {

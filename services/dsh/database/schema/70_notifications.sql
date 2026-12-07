@@ -1,12 +1,17 @@
 -- Isolated fresh DSH baseline: recipient notification intent and read state.
--- Captain review audit is the committed source, never a provider receipt.
+-- Domain transitions are committed sources, never provider receipts.
 CREATE TABLE __SCHEMA__.actor_notifications (
     recipient_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(recipient_actor_id)),
-    event_id text NOT NULL CHECK (event_id ~ '^captain-standing-[1-9][0-9]{0,18}$'),
-    kind text NOT NULL CHECK (kind IN ('CAPTAIN_STANDING_APPROVED','CAPTAIN_STANDING_SUSPENDED','CAPTAIN_STANDING_REVOKED')),
+    event_id text NOT NULL,
+    kind text NOT NULL,
     occurred_at timestamptz NOT NULL CHECK (occurred_at >= TIMESTAMPTZ '0001-01-01 00:00:00+00' AND occurred_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),
     read_at timestamptz CHECK (read_at >= occurred_at),
-    PRIMARY KEY (recipient_actor_id, event_id)
+    PRIMARY KEY (recipient_actor_id, event_id),
+    CHECK (
+        (kind = 'ORDER_READY' AND event_id ~ '^order-ready-[a-f0-9]{32}$') OR
+        (kind IN ('CAPTAIN_STANDING_APPROVED','CAPTAIN_STANDING_SUSPENDED','CAPTAIN_STANDING_REVOKED')
+            AND event_id ~ '^captain-standing-[1-9][0-9]{0,18}$')
+    )
 );
 CREATE INDEX actor_notification_page ON __SCHEMA__.actor_notifications
     (recipient_actor_id, occurred_at DESC, event_id COLLATE "C" DESC);

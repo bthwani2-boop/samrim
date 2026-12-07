@@ -7,6 +7,13 @@ paths:
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Verified Identity principal only, never a Store grant
           headers:
@@ -51,6 +58,13 @@ paths:
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '204':
           description: The current bearer and its matching persistent device family, when present, were durably revoked; no response body
           headers:
@@ -89,12 +103,20 @@ paths:
     post:
       operationId: establishPersistentIdentitySession
       summary: Exchange a current verified access session for a rotating device refresh credential
-      description: Identity creates a bounded device session for a current active role. Operator sessions use a 12-hour absolute cap; other roles use a 90-day absolute and 30-day idle cap. Re-enrollment of the same access session is rejected.
+      description: >
+        Identity creates a bounded device session for a current active role. Only the original bootstrapped Operator in the admitted isolated development owner receives a 24-hour idle and absolute limit for a newly issued family; ordinary Operators retain an 8-hour idle and 12-hour absolute limit. Customer, Merchant and Captain sessions retain a 30-day idle and 90-day absolute limit. The exception does not apply to production and does not extend existing families beyond their original absolute deadline. Identity measures the deadlines from issuance and rejects re-enrollment of the same access session.
       security:
         - OpaqueSession: []
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '201':
-          description: Initial refresh credential, returned only once and never placed in a URL
+          description: Initial refresh credential and the earlier of its idle and absolute deadlines, returned only once and never placed in a URL
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
@@ -141,16 +163,24 @@ paths:
     post:
       operationId: rotatePersistentIdentitySession
       summary: Atomically consume one refresh credential and rotate both access and refresh credentials
-      description: A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation. Later replay revokes the entire device session family. Actor and role versions and server-side timestamps are verified at rotation. An optional actor/role expectation narrows the locked family before consumption, issuance or replay revocation; it never grants authority.
+      description: >
+        Identity verifies the current actor, role, authorization versions and server-side timestamps before renewing an unconsumed active family. Renewal preserves the original absolute deadline and applies the current owner idle limit. The new access credential expires within 5 minutes for Operators and 15 minutes for other roles, never beyond the family's absolute deadline. The returned refresh expiry is the earlier of the renewed idle and original absolute deadlines. A concurrently reused refresh token is denied with 409 during a bounded one-minute race window without revoking the successful rotation; later confirmed replay revokes the entire affected family and its current access credential. An optional actor/role expectation, optionally including the exact family UUID, narrows the locked family before consumption, issuance or replay revocation; it never grants authority.
       security:
         - OpaqueSession: []
       parameters:
         - name: X-Session-Context
           in: header
           required: false
-          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
-          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
+          description: Role, colon, URI-component-encoded Identity actor ID (UTF-8, 1-128 bytes), and optional colon plus lowercase family UUID. Every supplied component must match the locked family. Actor/role-only is retained for existing native clients; the header grants no credential or authority.
+          schema: {type: string, maxLength: 437, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+(?::[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '200':
           description: Newly issued access and rotating refresh pair
           headers:
@@ -198,16 +228,24 @@ paths:
     delete:
       operationId: revokePersistentIdentitySession
       summary: End the presented current refresh session family
-      description: The refresh credential is accepted only as an Authorization bearer, and its family and active access session are atomically revoked even if access has expired. An optional actor/role expectation narrows revocation; it never grants authority.
+      description: >
+        The refresh credential is accepted only as an Authorization bearer. The current refresh credential, or a just-consumed refresh credential within the one-minute race window after rotation, can atomically revoke its family and current access credential even when access has expired. Revocation retires the family without renewing or reviving expired access, refresh credentials or roles. A stale consumed credential outside the window is refused. An optional actor/role expectation, optionally including the exact family UUID, narrows revocation; it never grants authority.
       security:
         - OpaqueSession: []
       parameters:
         - name: X-Session-Context
           in: header
           required: false
-          description: Role followed by a colon and the URI-component-encoded expected Identity actor ID (UTF-8, 1–128 bytes). Both must match the locked family; no credential or authority is supplied by this header.
-          schema: {type: string, maxLength: 400, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+$"}
+          description: Role, colon, URI-component-encoded Identity actor ID (UTF-8, 1-128 bytes), and optional colon plus lowercase family UUID. Every supplied component must match the locked family. Actor/role-only is retained for existing native clients; the header grants no credential or authority.
+          schema: {type: string, maxLength: 437, pattern: "^(customer|merchant|captain|operator):(?:[A-Za-z0-9_.!~*'()-]|%[0-9A-F]{2})+(?::[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12})?$"}
       responses:
+        '403':
+          description: Browser transport is not admitted for this native operation; no owner access.
+          content:
+            application/json:
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '204':
           description: Session family revoked
           headers:
@@ -220,7 +258,7 @@ paths:
           headers:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
         '401':
-          description: Invalid or revoked refresh token
+          description: Invalid or revoked refresh credential, including a consumed credential outside the race window
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}
@@ -228,7 +266,7 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
             WWW-Authenticate: {$ref: ../identity.openapi.yaml#/components/headers/BearerChallenge}
         '409':
-          description: SESSION_CONTEXT_CHANGED; the presented family does not match the expected actor and role. No revocation.
+          description: SESSION_CONTEXT_CHANGED; the presented family does not match the expected actor, role or supplied family UUID. No revocation.
           content:
             application/json:
               schema: {$ref: '../identity.openapi.yaml#/components/schemas/Error'}

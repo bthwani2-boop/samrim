@@ -72,7 +72,7 @@ func phoneChallengeBrowserOrigins(raw string) (map[string]struct{}, error) {
 		_, duplicate := origins[origin]
 		if !ok || err != nil || portErr != nil || number == 0 || number == 80 ||
 			strconv.FormatUint(number, 10) != port ||
-			(host != "localhost" && host != "127.0.0.1") || duplicate ||
+			(host != "localhost" && host != "127.0.0.1" && !phoneBrowserAppHost(host)) || duplicate ||
 			origin != "http://"+net.JoinHostPort(host, port) {
 			return nil, errors.New("invalid isolated phone challenge browser origin")
 		}
@@ -97,19 +97,13 @@ func (h *customerPhoneHandler) admitBrowser(w http.ResponseWriter, r *http.Reque
 	target := r.URL.EscapedPath()
 	if len(r.Header.Values("Authorization")) != 0 || len(r.Header.Values("Cookie")) != 0 ||
 		len(r.Header.Values("Access-Control-Request-Private-Network")) != 0 ||
-		r.URL.RawPath != "" {
+		!canonicalRequestPath(r) {
 		return deny()
 	}
 	if len(origin) == 0 {
-		if len(method) != 0 || len(fields) != 0 ||
-			len(r.Header.Values("Sec-Fetch-Site")) != 0 ||
-			len(r.Header.Values("Sec-Fetch-Dest")) != 0 ||
-			len(r.Header.Values("Sec-Fetch-User")) != 0 {
+		if !nativeRequestMetadata(r) {
 			return deny()
 		}
-		// Node/Undici sends Sec-Fetch-Mode even for server-side fetch.
-		// Header absence does not authenticate a native client. The owner
-		// still enforces allowlist, proof, expiry and single-use semantics.
 		return true
 	}
 	if len(origin) != 1 || target != PhoneChallengePath {
@@ -209,7 +203,7 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	// Never release a challenge ticket without authenticated delivery and a
 	// live request. Compensation retains the send count and has its own bound.
 	if err := h.smtp.deliver(ctx, input.Phone, code); err != nil || ctx.Err() != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = h.owner.cancelUndeliveredPhoneChallenge(cleanupCtx, ticket)
 		phoneError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
@@ -218,13 +212,21 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	respond(w, http.StatusCreated, map[string]string{"ticket": ticket})
 }
 
+type phoneProof struct {
+	Ticket string `json:"ticket"`
+	Code   string `json:"code"`
+}
+
+func parsePhoneProof(body []byte) (phoneProof, bool) {
+	var input phoneProof
+	ok := jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) == nil &&
+		phoneTicket.MatchString(input.Ticket) && phoneCode.MatchString(input.Code)
+	return input, ok
+}
+
 func (h *customerPhoneHandler) verify(ctx context.Context, w http.ResponseWriter, body []byte) {
-	var input struct {
-		Ticket string `json:"ticket"`
-		Code   string `json:"code"`
-	}
-	if jsonv2.Unmarshal(body, &input, jsonv2.RejectUnknownMembers(true)) != nil ||
-		!phoneTicket.MatchString(input.Ticket) || !phoneCode.MatchString(input.Code) {
+	input, valid := parsePhoneProof(body)
+	if !valid {
 		phoneError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}

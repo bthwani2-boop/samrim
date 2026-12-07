@@ -1,5 +1,6 @@
 import { DshPublicError, type MerchantDSHStanding, MerchantStandingError, standingFrom } from "@bthwani/dsh";
-import { IdentityClientError, identitySessionExpiryMilliseconds, normalizeYemeniMobile, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
+import { type BrowserIdentitySession, constrainIdentitySessionLifetime, createIdentityExpiryClock, IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPhoneCode, normalizeYemeniMobile, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { readAdmission, readMerchantStanding, requestAdmissionCode, signOutOfAdmission, submitAdmissionCode } from "./admission-transport";
 
 type Port = Readonly<{
@@ -9,12 +10,21 @@ type Port = Readonly<{
   verify: typeof submitAdmissionCode;
   leave: typeof signOutOfAdmission;
 }>;
-type Standing = Readonly<{ session: VerifiedIdentitySession; value: MerchantDSHStanding }>;
+export type MerchantSession = Readonly<VerifiedIdentitySession & { familyId?: string }>;
+// Bind the caller to its currently admitted Merchant session before constructing an owner client.
+export function requireMerchantBrowserSession(actorId: string, session?: MerchantSession, failure: () => Error = () => new DshPublicError(401, "UNAUTHENTICATED")): BrowserIdentitySession {
+  let admitted: BrowserIdentitySession;
+  try { admitted = parseBrowserIdentitySession(session); }
+  catch { throw failure(); }
+  if (admitted.actorId !== actorId || admitted.role !== "merchant") throw failure();
+  return admitted;
+}
+type Standing = Readonly<{ session: MerchantSession; value: MerchantDSHStanding }>;
 type EntryOperation = "read" | "request" | "verify" | "leave";
 type EntryFailure = Readonly<{ kind: "input"; field: "phone" | "code" }> |
   Readonly<{ kind: "operation"; operation: EntryOperation; cause: unknown }>;
 export type Entry = Readonly<{
-  foreground: boolean; visit: object; enabled: boolean | null; session: VerifiedIdentitySession | null;
+  foreground: boolean; visit: object; enabled: boolean | null; session: MerchantSession | null;
   standing: Standing | null; busy: boolean; entryState: "confirmed" | "unknown" | "recoverable" | "unbound";
   error: EntryFailure | null; standingError: boolean; phone: string; ticket: string; code: string;
 }>;
@@ -24,33 +34,84 @@ const initial: Entry = Object.freeze({
   entryState: "confirmed", error: null, standingError: false, ...emptyProof,
 });
 const deadlineMs = 20_000;
-type Request = { controller: AbortController; deadline: number; timer: ReturnType<typeof setTimeout>; silent: boolean };
+type Request = { controller: AbortController; deadline: HttpDeadline; timer: ReturnType<typeof setTimeout>; silent: boolean };
 function expiry(session: VerifiedIdentitySession) {
   return identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
+}
+export function merchantSessionRemaining(session: VerifiedIdentitySession): number {
+  const now = identitySessionClock(session)();
+  return Number.isFinite(now) && now >= 0 ? expiry(session) - now : -Infinity;
 }
 export function merchantWorkspaceAdmitted(view: Entry) {
   const session = view.session, standing = view.standing;
   return Boolean(view.foreground && view.enabled && !view.busy && session && standing &&
-    session.role === "merchant" && expiry(session) > Date.now() &&
+    session.role === "merchant" && merchantSessionRemaining(session) > 0 &&
     standing.session === session && standing.value.actorId === session.actorId);
 }
 export type MerchantWorkspaceAccess = Pick<ReturnType<typeof createMerchantEntryAccess>, "getSnapshot" | "subscribe">;
 
 function requireCurrent(session: VerifiedIdentitySession) {
   if (session.role !== "merchant") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  if (expiry(session) <= Date.now()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+  if (merchantSessionRemaining(session) <= 0) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 }
-function verified(value: unknown) {
-  const session = parseVerifiedIdentitySession(value);
+function sameMerchantFamily(left: MerchantSession, right: MerchantSession) {
+  return left.actorId === right.actorId && left.familyId === right.familyId;
+}
+
+// A Store presentation belongs to the original admitted workspace visit.
+// Same-actor renewal can retain the visit, but cannot extend its evidence.
+// This is a presentation scope, not DSH authorization or another session owner.
+export type MerchantActorVisit = Readonly<{ visit: object; session: MerchantSession }>;
+export function merchantActorVisit(view: Entry, actorId: string): MerchantActorVisit | null {
+  return merchantWorkspaceAdmitted(view) && view.session?.actorId === actorId
+    ? { visit: view.visit, session: view.session } : null;
+}
+export function sameMerchantActorVisit(original: MerchantActorVisit | null, current: MerchantActorVisit | null): boolean {
+  return original !== null && current !== null && original.visit === current.visit &&
+    sameMerchantFamily(original.session, current.session) && merchantSessionRemaining(original.session) > 0;
+}
+export type MerchantStoreVisit = MerchantActorVisit & Readonly<{ store: MerchantDSHStanding["stores"][number] }>;
+export function merchantStoreVisit(view: Entry, actorId: string, storeId: string): MerchantStoreVisit | null {
+  const admitted = merchantActorVisit(view, actorId);
+  if (!admitted) return null;
+  const store = view.standing?.value.stores.find(item => item.id === storeId);
+  return store ? { ...admitted, store } : null;
+}
+export function sameMerchantStoreVisit(original: MerchantStoreVisit | null, current: MerchantStoreVisit | null): boolean {
+  return original !== null && current !== null && original.store.id === current.store.id &&
+    sameMerchantActorVisit(original, current);
+}
+
+// Merchant owns only the presentation projection and its family binding.
+// Identity owns all deadline intersection and observation-clock semantics.
+function settlePresentation(session: MerchantSession, bound: Pick<VerifiedIdentitySession, "sessionExpiresAt">): MerchantSession {
+  try {
+    const { actorId, role, sessionExpiresAt, familyId } = session;
+    const principal = familyId === undefined ? session : parseVerifiedIdentitySession({ actorId, role, sessionExpiresAt }, identitySessionClock(session));
+    const settled = constrainIdentitySessionLifetime(principal, bound);
+    return familyId === undefined ? settled : parseBrowserIdentitySession({ ...settled, familyId }, identitySessionClock(settled));
+  } catch {
+    throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+  }
+}
+function observedBound(sessionExpiresAt: string, now: () => number) {
+  const bound = Object.freeze({ sessionExpiresAt });
+  identitySessionClock(bound, now);
+  return bound;
+}
+function verified(value: unknown, now = createIdentityExpiryClock()): MerchantSession {
+  const session = value && typeof value === "object" && "familyId" in value
+    ? parseBrowserIdentitySession(value, now)
+    : parseVerifiedIdentitySession(value, now);
   requireCurrent(session);
-  return Object.freeze(session);
+  return settlePresentation(session, observedBound(session.sessionExpiresAt, now));
 }
 function denied(error: unknown) {
   return error instanceof IdentityClientError && (error.status === 401 || error.status === 403);
 }
 function uncertain(error: unknown) {
   return error instanceof IdentityClientError &&
-    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED", "SESSION_BINDING_UNVERIFIED"].includes(error.code);
+    ["OPERATION_RESULT_UNKNOWN", "PHONE_CHALLENGE_CONSUMED", "SIGN_OUT_REQUIRED", "MERCHANT_CONTEXT_CHANGED", "SESSION_CONTEXT_CHANGED", "SESSION_BINDING_UNVERIFIED"].includes(error.code);
 }
 export function merchantInstalledRecoveryAvailable(view: Entry) {
   return !view.session && view.enabled !== false &&
@@ -145,12 +206,13 @@ export function createMerchantEntryAccess(port: Port) {
     if (!active() || current) return;
     const visit = view.visit;
     const controller = new AbortController();
-    const request: Request = { controller, deadline: performance.now() + deadlineMs, silent,
-      timer: setTimeout(() => timeout(request, kind), deadlineMs) };
+    const deadline = createHttpDeadline(deadlineMs);
+    const request: Request = { controller, deadline, silent,
+      timer: setTimeout(() => timeout(request, kind), Math.ceil(deadline.remaining())) };
     current = request;
     function check() {
       if (current !== request || !active()) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
-      if (performance.now() >= request.deadline) timeout(request, kind);
+      if (request.deadline.remaining() <= 0) timeout(request, kind);
       controller.signal.throwIfAborted();
     }
     publish({ busy: !silent, error: null });
@@ -168,7 +230,7 @@ export function createMerchantEntryAccess(port: Port) {
       if (reconcile && currentVisit(visit) && !current) void read(false, reconcile());
     } catch (error) {
       if (current !== request) return;
-      if (performance.now() >= request.deadline) { timeout(request, kind); return; }
+      if (request.deadline.remaining() <= 0) { timeout(request, kind); return; }
       if (!retire(request)) return;
       if (kind === "read" || kind === "leave" || uncertain(error)) {
         const invalidRead = kind === "read" && error instanceof IdentityClientError &&
@@ -180,20 +242,27 @@ export function createMerchantEntryAccess(port: Port) {
   }
   function arm(session: VerifiedIdentitySession) {
     clearExpiry();
-    expiryTimer = setTimeout(() => {
+    function elapsed() {
       if (!active() || view.session !== session) return;
+      const remaining = merchantSessionRemaining(session);
+      if (remaining > 0) {
+        expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.ceil(remaining)));
+        return;
+      }
       if (current) retire(current, true);
       const visit = view.visit;
       conceal();
       if (currentVisit(visit)) void read();
-    }, Math.min(2_147_483_647, Math.max(0, expiry(session) - Date.now())));
+    }
+    expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.max(0, Math.ceil(merchantSessionRemaining(session)))));
   }
   async function read(silent = false, expectedActor?: string) {
     if (!active() || current) return;
     await run("read", async (signal, check) => {
+      const now = createIdentityExpiryClock();
       const result = await port.read(signal);
       check();
-      const session = result.session ? verified(result.session) : null;
+      const session = result.session ? verified(result.session, now) : null;
       if (session && !result.enabled) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
       if (expectedActor !== undefined && session?.actorId !== expectedActor) {
         throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
@@ -204,16 +273,22 @@ export function createMerchantEntryAccess(port: Port) {
       }
       // Withdraw old evidence as soon as Identity proves a changed actor,
       // even if the subsequent DSH projection stalls.
-      if ((view.session && view.session.actorId !== session.actorId) ||
-          (view.standing && view.standing.session.actorId !== session.actorId)) {
+      if ((view.session && !sameMerchantFamily(view.session, session)) ||
+          (view.standing && !sameMerchantFamily(view.standing.session, session))) {
         conceal(true);
         check();
       }
       try {
-        const standing = standingFrom(await port.standing(signal, session.actorId));
+        const receipt = await port.standing(signal, session.actorId, session);
         check();
+        const standing = standingFrom(receipt.value);
         if (standing.actorId !== session.actorId) throw new MerchantStandingError(502, "OWNER_RESPONSE_INVALID");
-        return { enabled: true, session, standing: { session, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
+        if (!Number.isSafeInteger(receipt.expiresAt) || receipt.expiresAt <= 0) throw new IdentityClientError(0, "OWNER_RESPONSE_STALE");
+        const deadline = Math.min(expiry(session), receipt.expiresAt);
+        const bound = observedBound(deadline === expiry(session) ? session.sessionExpiresAt : new Date(deadline).toISOString(), now);
+        const confirmed = settlePresentation(session, bound);
+        requireCurrent(confirmed);
+        return { enabled: true, session: confirmed, standing: { session: confirmed, value: standing }, entryState: "confirmed", standingError: false, ...emptyProof };
       } catch (error) {
         check();
         // The joined read may fail at Identity, DSH, or its final context
@@ -234,10 +309,10 @@ export function createMerchantEntryAccess(port: Port) {
         const observed = await port.read(signal);
         check();
         if (!observed.enabled || !observed.session) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
-        const latest = verified(observed.session);
-        if (latest.actorId !== session.actorId) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
+        const latest = verified(observed.session, now);
+        if (!sameMerchantFamily(latest, session)) throw new IdentityClientError(409, "MERCHANT_CONTEXT_CHANGED");
         // A later proof cannot extend the lifetime of the original read.
-        const confirmed = expiry(latest) < expiry(session) ? latest : session;
+        const confirmed = settlePresentation(session, latest);
         return { enabled: true, session: confirmed, entryState: "confirmed", standingError: true, ...emptyProof };
       }
     }, silent);
@@ -293,7 +368,7 @@ export function createMerchantEntryAccess(port: Port) {
     },
     verify(expected: Entry) {
       if (!canAct(expected) || !guest(view) || !view.ticket) return;
-      if (!/^\d{6}$/.test(view.code)) { publish({ error: { kind: "input", field: "code" } }); return; }
+      if (!isIdentityPhoneCode(view.code)) { publish({ error: { kind: "input", field: "code" } }); return; }
       let actor: string | undefined;
       void run("verify", async (signal, check) => {
         const received = await port.verify(expected.ticket, expected.code, signal);
@@ -306,14 +381,15 @@ export function createMerchantEntryAccess(port: Port) {
     signOut(expected: Entry) {
       if (!active() || expected !== view) return;
       const actor = view.session?.actorId ?? null;
+      const familyId = view.session?.familyId;
       if (actor === null ? !merchantInstalledRecoveryAvailable(view) : view.enabled !== true) return;
-      if (view.session && expiry(view.session) <= Date.now()) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
+      if (view.session && merchantSessionRemaining(view.session) <= 0) { if (current) retire(current, true); conceal(); if (currentVisit(expected.visit)) void read(); return; }
       if (current && !current.silent) return;
       if (current) retire(current, true);
       conceal(true);
       if (!currentVisit(expected.visit)) return;
       void run("leave", async signal => {
-        await port.leave(signal, actor);
+        await port.leave(signal, actor, familyId);
         return { session: null, standing: null, entryState: "unknown", ...emptyProof };
       }, false, () => undefined);
     },

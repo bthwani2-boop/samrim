@@ -1,27 +1,13 @@
-import type { EmployeeRegistrationRecoveryPort } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import { CryptoDigestAlgorithm, digestStringAsync, randomUUID } from "expo-crypto";
-import * as SecureStore from "expo-secure-store";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock";
+import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
 import { createEmployeeDirectoryController } from "./employee-directory-controller";
 import { correctEmployeeProfile, readEmployeeDetail, readEmployeeHistory, readEmployees, saveEmployee } from "./employee-transport";
 
-const secureOptions = { keychainAccessible: SecureStore.WHEN_UNLOCKED_THIS_DEVICE_ONLY };
-const recoveryPort: EmployeeRegistrationRecoveryPort = {
-  read: async key => Platform.OS === "web" ? window.localStorage.getItem(key) : SecureStore.getItemAsync(key, secureOptions),
-  write: async (key, value) => {
-    if (Platform.OS === "web") window.localStorage.setItem(key, value);
-    else await SecureStore.setItemAsync(key, value, secureOptions);
-  },
-  lock: (key, action) => withMutationRecoveryLock(Platform.OS, key, action),
-  digest: value => digestStringAsync(CryptoDigestAlgorithm.SHA256, value),
-  randomUUID,
-};
+
 const filters = [[undefined, "كل السجلات"], ["NO_END_DATE", "دون تاريخ انتهاء"], ["HAS_END_DATE", "بتاريخ انتهاء"]] as const;
 const profileLabels = [["displayName", "اسم الموظف"], ["department", "القسم"], ["jobTitle", "المسمى الوظيفي"]] as const;
 const labels = [...profileLabels, ["startDate", "بداية العمل (YYYY-MM-DD)"]] as const;
@@ -137,7 +123,6 @@ function MerchantEmployees({ access, actorId, storeId }: Readonly<{ access: Merc
   </View>;
 }
 
-export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string }> = {}) {
-  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الموظفون" message="افتح سجل الموظفين من تفاصيل متجر تملكه في مساحة التاجر الموثقة." />;
+export default function EmployeesScreen({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
   return <MerchantEmployees access={access} key={JSON.stringify([actorId, storeId])} actorId={actorId} storeId={storeId} />;
 }

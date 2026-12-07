@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { test } from "node:test";
-import { resolveAgreementRecovery } from "@bthwani/wlt";
+import { claimAgreementRecovery } from "@bthwani/wlt";
 import { agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input.ts";
 
 const scope = { actorId: "operator-finance-a", storeId: "store-a", kind: "proposals", version: 0 };
@@ -54,7 +54,7 @@ test("subscription uses exact whole YER text and integer calendar periods", () =
   assert.throws(() => prepareAgreementCommand(scope, form, operation), { outcome: "NOT_SENT" });
 });
 
-test("finance recovery fingerprint preserves the published v1 decision field order", () => {
+test("finance recovery fingerprint preserves the published v1 decision field order", async () => {
   const form = new FormData();
   form.set("decision", "FINANCE_APPROVED");
   form.set("reason", "reviewed exact terms");
@@ -69,18 +69,22 @@ test("finance recovery fingerprint preserves the published v1 decision field ord
   const create = () => assert.fail("existing recovery must never allocate a new operation ID");
   for (const text of [persistedV1, interimV1]) {
     const saved = `${digest(text)}:${original}`;
-    assert.deepEqual(resolveAgreementRecovery(saved, fingerprints, create), { operationId: original, record: null });
+    assert.deepEqual(await claimAgreementRecovery(fingerprints, create,
+      async () => saved, async () => assert.fail("rewrote historical generation"), () => true), { outcome: "CONFIRMED", operationId: original });
     form.set("reason", "different terms");
     const changed = agreementFingerprintInputs(prepareAgreementCommand(review, form, "proposal-input")).map(digest);
-    assert.equal(resolveAgreementRecovery(saved, changed, create), null);
+    assert.deepEqual(await claimAgreementRecovery(changed, create,
+      async () => saved, async () => assert.fail("replaced generation"), () => true), { outcome: "UNCONFIRMED" });
     form.set("reason", "reviewed exact terms");
   }
   for (const malformed of ["", "invalid", `${fingerprints[0]}:------------------------------------`]) {
-    assert.equal(resolveAgreementRecovery(malformed, fingerprints, create), null);
+    assert.deepEqual(await claimAgreementRecovery(fingerprints, create,
+      async () => malformed, async () => assert.fail("wrote malformed generation"), () => true), { outcome: "UNCONFIRMED" });
   }
-  assert.deepEqual(resolveAgreementRecovery(null, fingerprints, () => original), {
-    operationId: original, record: `${digest(persistedV1)}:${original}`,
-  });
+  let stored = null;
+  assert.deepEqual(await claimAgreementRecovery(fingerprints, () => original,
+    async () => stored, async value => { stored = value; }, () => true), { outcome: "CONFIRMED", operationId: original });
+  assert.equal(stored, `${digest(persistedV1)}:${original}`);
 });
 
 test("proposal recovery preserves both published fee-model byte formats", () => {

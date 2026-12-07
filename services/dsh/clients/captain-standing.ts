@@ -1,9 +1,9 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-/** DSH current standing is separate from the Identity Captain role. */
-import { DshPublicError } from "./client-core.ts";
+import { captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { type BrowserIdentitySession, IdentityClientError, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+/** DSH current standing is separate from the Identity Captain role. */
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 
 export interface CaptainStanding {
   actorId: string;
@@ -44,8 +44,8 @@ export function captainStandingVersionValid(status: string, version: unknown): v
 
 function standingFrom(value: unknown, actorId: string, invalidCode: string): CurrentStanding {
   const invalid = () => new CaptainStandingError(502, invalidCode);
-  const record = ownerRecord(value);
-  if (!isIdentityActorId(actorId) || !record || !exactOwnerKeys(record, ["actorId", "status", "version"])) throw invalid();
+  const record = captureJsonRecord(value);
+  if (!isIdentityActorId(actorId) || !record || !exactJsonKeys(record, ["actorId", "status", "version"])) throw invalid();
   const { actorId: actualActor, status, version } = record;
   if (actualActor !== actorId || (status !== "PENDING" && status !== "APPROVED") ||
     !captainStandingVersionValid(status, version)) throw invalid();
@@ -95,4 +95,25 @@ export async function requestCaptainApplication(
 ): Promise<CaptainApplicationStatus> {
   const body = await currentStanding(origin, bearer, dshOperations.applyCurrentCustomerForCaptainStanding, actorId, signal);
   return standingFrom(body, actorId, "OPERATION_RESULT_UNKNOWN").status;
+}
+
+/** DSH standing uses the same owner grant and settlement as all browser
+ * DSH operations; only the Captain projection and error contract differ. */
+export async function readBrowserCaptainStanding(identityOrigin: string, dshOrigin: string,
+  session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: CaptainStanding; expiresAt: number }> {
+  try {
+    const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain"]);
+    const actorId = admitted.actorId;
+    const operation = "getCurrentCaptainStanding";
+    return await execute(signal, operation, dshOperations[operation].path, undefined,
+      value => captainStandingFrom(value, actorId), 4096);
+  } catch (error) {
+    if (error instanceof DshPublicError) {
+      throw new CaptainStandingError(error.status, error.code === "UNAUTHENTICATED" ? "UNAUTHORIZED" : error.code);
+    }
+    if (error instanceof IdentityClientError && error.status === 401 && error.code === "UNAUTHORIZED") {
+      throw new CaptainStandingError(error.status, error.code);
+    }
+    throw error;
+  }
 }

@@ -7,6 +7,7 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"net/http"
 	"os"
@@ -96,15 +97,15 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		page.Items[0].Phone != candidate.Phone || page.Items[0].Contacted {
 		t.Fatalf("durable readback with dedupe: %+v %v", page, err)
 	}
-	_, err = NewInterestService(interestIdentity{allow: false}, repo).List(ctx, testfixture.Bearer("operator-test-token"), InterestFilter{Limit: 20})
+	_, err = NewInterestService(interestIdentity{allow: false}, repo).list(ctx, testfixture.Bearer("operator-test-token"), InterestFilter{Limit: 20}, "")
 	if !errors.Is(err, ErrForbidden) {
 		t.Fatalf("unpermitted operator could read personal data: %v", err)
 	}
-	entry, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
+	entry, err := svc.markContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID, "")
 	if err != nil || !entry.Contacted {
 		t.Fatalf("mark contacted: %+v %v", entry, err)
 	}
-	again, err := svc.MarkContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID)
+	again, err := svc.markContacted(ctx, testfixture.Bearer("operator-test-token"), page.Items[0].ID, "")
 	if err != nil || !again.Contacted {
 		t.Fatalf("repeat marking: %+v %v", again, err)
 	}
@@ -212,7 +213,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 			t.Fatalf("authority transition fixture: %+v %v", page, e)
 		}
 		id := page.Items[0].ID
-		operator := Actor{ID: "operator-1", Role: "operator"}
+		operator := identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}
 		expectError := func(method, path, body string, status int, code string) {
 			t.Helper()
 			authority := &transitionAuthority{initial: operator, next: operator, revokePermission: true}
@@ -228,7 +229,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		var contactedAt, recoveredAt time.Time
 		var contactedBy, recoveredBy string
 		query := "SELECT contacted_at, contacted_by_actor FROM " + escaped + ".captain_interest WHERE id=$1"
-		if e := reader.QueryRowContext(ctx, query, id).Scan(&contactedAt, &contactedBy); e != nil || contactedAt.IsZero() || contactedBy != operator.ID {
+		if e := reader.QueryRowContext(ctx, query, id).Scan(&contactedAt, &contactedBy); e != nil || contactedAt.IsZero() || contactedBy != operator.Subject {
 			t.Fatalf("unknown contact result lost durable state: %v %q %v", contactedAt, contactedBy, e)
 		}
 		res := interestCall(handler, http.MethodPatch, path, `{"contacted":true}`, "operator-test-token")

@@ -19,6 +19,9 @@ $name = "bthwani-fresh-pg-$nonce"
 $label = "com.bthwani.fresh-proof=$nonce"
 $container = $null
 $creationAttempted = $false
+# Bound the fixture to the hosted proof's 30-minute execution envelope.
+# Docker removes it on exit even if the initiating process is killed.
+$fixtureCommand = @('timeout','-s','TERM','-k','10','1800','docker-entrypoint.sh','postgres')
 # One ephemeral credential for the existing disposable development role fixture's
 # principals. No retained credential or application connection is used.
 $fixturePassword = [Convert]::ToHexString([Security.Cryptography.RandomNumberGenerator]::GetBytes(32)).ToLowerInvariant()
@@ -33,6 +36,52 @@ function Invoke-Docker([string[]]$Arguments) {
     $result = & docker --context $DockerContext @Arguments
     if ($LASTEXITCODE -ne 0) { throw "Native Docker failed: $($Arguments[0])" }
     return ($result -join [Environment]::NewLine).Trim()
+}
+function Find-DisposableFixture {
+    $id = Invoke-Docker @('ps','-aq','--no-trunc','--filter',"label=$label")
+    if (!$id) { return }
+    if ($id -cnotmatch '^[a-f0-9]{64}$' -or ($container -and $id -cne $container)) {
+        throw 'Disposable identity is ambiguous'
+    }
+    return $id
+}
+function Read-DisposableFixture([string]$Id) {
+    $details = (Invoke-Docker @('inspect',$Id)) | ConvertFrom-Json
+    if ($details.Id -cne $Id -or $details.Name -cne "/$name" -or
+        $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
+        !$details.HostConfig.AutoRemove -or $details.Path -cne '/bin/busybox' -or
+        ($details.Args -join [char]0) -cne ($fixtureCommand -join [char]0) -or
+        $details.HostConfig.NetworkMode -ne 'none' -or
+        @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
+        $details.HostConfig.Binds -or !$details.HostConfig.Tmpfs.'/var/lib/postgresql' -or
+        @($details.Mounts | Where-Object Type -ne 'tmpfs').Count -ne 0) {
+        throw 'Disposable ownership, isolation or bounded lifetime not proven'
+    }
+    return $details
+}
+function Remove-DisposableFixture {
+    # Recover a lost run response by the unique nonce, not by a name prefix.
+    $id = Find-DisposableFixture
+    if (!$id) {
+        if ($container -and (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container"))) {
+            throw 'Disposable label missing from the original container'
+        }
+        return
+    }
+    try {
+        $null = Read-DisposableFixture $id
+    } catch {
+        # Auto-removal may win the race with inspection. Only accept
+        # independently verified absence; never remove an unverified resource.
+        if ((Find-DisposableFixture) -or (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$id"))) { throw }
+        return
+    }
+    $null = & docker --context $DockerContext rm -f $id
+    $removeExit = $LASTEXITCODE
+    if ((Find-DisposableFixture) -or (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$id"))) {
+        throw "Disposable cleanup incomplete: $id"
+    }
+    if ($removeExit -ne 0) { Write-Warning 'Removal returned an error; exact disposable absence independently verified' }
 }
 function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) {
     if (!$Package -or $Package -match '\s') { throw 'Missing native Go package identity' }
@@ -56,7 +105,7 @@ function Assert-WltRuntimeAdmission([string]$Expected) {
         $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
     Add-NativePassEvidence $wltPackage 'TestFreshWalletRuntimeAdmission' $proof
 }
-function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
+function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false,[bool]$DshEmployees=$false) {
     if ($Owner -eq 'wlt') {
         Assert-WltRuntimeAdmission $Expected
         return
@@ -67,7 +116,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e','DSH_ENABLE_ISOLATED_CUSTOMER_CART=true','-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_EMPLOYEES=$($DshEmployees.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -77,11 +126,11 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     $output = ($result -join [Environment]::NewLine).Trim()
     if ($Expected -eq 'admit') {
         $expectedOutput = $Owner.ToUpperInvariant()+'_DEVELOPMENT_DATABASE_PASS'
-        if ($Owner -eq 'dsh') { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
+        if ($Owner -eq 'dsh' -and $DshCart) { $expectedOutput += [Environment]::NewLine + 'DSH_CUSTOMER_CART_DATABASE_PASS' }
         if ($exitCode -ne 0 -or $output -cne $expectedOutput) {
             $reason = switch -Regex ($output) {
                 '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH Customer Cart cannot start: (Customer Cart requires its owner schema, PostGIS and serving privileges(?:: [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE)(?:, [a-z_]+:(?:missing|SELECT|INSERT|UPDATE|DELETE|USAGE|EXECUTE))*| \(SQLSTATE [A-Z0-9]{5}\))?)$' { $Matches[1] }
-                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH development runtime requires its dedicated database and limited role)$' { $Matches[1] }
+                '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} (DSH public discovery readiness: DSH development runtime requires its dedicated database and limited role|DSH public discovery readiness \(SQLSTATE [A-Z0-9]{5}\))$' { $Matches[1] }
                 default { 'unexpected verifier response' }
             }
             throw "Owner runtime did not admit ($Owner, exit $exitCode): $reason"
@@ -89,6 +138,14 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected) {
     } elseif ($Expected -eq 'deny') {
         if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {
             throw "Owner runtime did not reject invalid privileges: $Owner"
+        }
+    } elseif ($Expected -eq 'deny-discovery') {
+        if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH public discovery readiness \(SQLSTATE 42P01\)$') {
+            throw "DSH did not reject missing configured public projection: exit=$exitCode"
+        }
+    } elseif ($Expected -eq 'deny-employees') {
+        if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH employee directory cannot start: isolated employee directory migration unavailable$') {
+            throw 'DSH preflight did not reject the incomplete employee storage grants'
         }
     } else { throw "Unknown admission expectation: $Expected" }
 }
@@ -284,9 +341,9 @@ try {
         try {
             & $goExecutable build -mod=readonly -o $dshServingBinary ./cmd/dsh
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $dshServingBinary -PathType Leaf)) { throw 'DSH serving proof compilation failed' }
-            $dshPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./internal/storeavailability
+            $dshPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./internal/ownerschema
             if ($LASTEXITCODE -ne 0 -or @($dshPackage).Count -ne 1 -or !$dshPackage -or $dshPackage -match '\s') { throw 'Missing DSH package identity' }
-            & $goExecutable test -mod=readonly -c -o $binary ./internal/storeavailability
+            & $goExecutable test -mod=readonly -c -o $binary ./internal/ownerschema
             if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $binary -PathType Leaf)) { throw 'DSH proof compilation failed' }
             # Hosted CI executes the same Cart test once in its measured owner
             # integration stage. Local development retains this native proof.
@@ -313,21 +370,17 @@ try {
         $env:POSTGRES_PASSWORD = $fixturePassword
         $env:PGPASSWORD = $fixturePassword
         $creationAttempted = $true
-        $container = Invoke-Docker @('create','--name',$name,'--network','none',
+        $container = Invoke-Docker (@('run','--detach','--rm','--name',$name,'--network','none',
             '--tmpfs','/var/lib/postgresql:rw,size=536870912','--label',$label,'--pull',$pullPolicy,
             '--env','POSTGRES_INITDB_ARGS=--auth-local=scram-sha-256 --auth-host=scram-sha-256','--env','POSTGRES_HOST_AUTH_METHOD=scram-sha-256',
-            '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',$image)
+            '--env','POSTGRES_PASSWORD','--env','PGPASSWORD','--env',"POSTGRES_USER=$admin",'--env','POSTGRES_DB=postgres',
+            '--entrypoint','/bin/busybox',$image) + $fixtureCommand)
     } finally {
         $env:POSTGRES_PASSWORD = $previousPostgresPassword
         $env:PGPASSWORD = $previousPgPassword
     }
     if ($container -cnotmatch '^[a-f0-9]{64}$') { throw 'Unknown disposable container identity' }
-    $null = Invoke-Docker @('start',$container)
-    $details = (Invoke-Docker @('inspect',$container)) | ConvertFrom-Json
-    if ($details.Id -cne $container -or $details.Config.Labels.'com.bthwani.fresh-proof' -cne $nonce -or
-        $details.HostConfig.NetworkMode -ne 'none' -or @($details.HostConfig.PortBindings.PSObject.Properties).Count -gt 0 -or
-        $details.HostConfig.Binds -or !$details.HostConfig.Tmpfs.'/var/lib/postgresql' -or
-        @($details.Mounts | Where-Object Type -ne 'tmpfs').Count -ne 0) { throw 'Disposable isolation not proven' }
+    $details = Read-DisposableFixture $container
     if ($details.Image -cne (Invoke-Docker @('image','inspect',$image,'--format','{{.Id}}'))) { throw 'Image identity mismatch' }
     $ready = $false
     for ($attempt=0;$attempt -lt 45;$attempt++) {
@@ -519,12 +572,45 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Assert-OwnerAccess $wltDb 'bthwani_wlt_runtime' 'wlt' 'SELECT count(*) FROM wlt.customer_wallet_balances;' '0'
     Assert-Denied $wltDb 'bthwani_wlt_runtime' 'SELECT * FROM wlt.wallet_funding_journal;'
     Assert-Pg $wltDb $admin "SELECT (has_function_privilege('bthwani_wlt_runtime','wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)','EXECUTE') AND has_function_privilege('bthwani_wlt_runtime','wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)','EXECUTE') AND NOT has_function_privilege('bthwani_wlt_runtime','wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE'))::text;" 'true'
-    Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.post_sandbox_wallet_funding('fixture-denied','fixture-actor',1,0,'customer');"
+    Assert-Denied $wltDb 'bthwani_wlt_runtime' "SELECT wlt.apply_sandbox_wallet_funding('fixture-denied','fixture-actor',1,0,'customer','POST_SYNTHETIC',NULL);"
     Assert-Pg $wltDb $admin "SELECT (count(*)=1 AND bool_and(NOT rolcanlogin))::text FROM pg_roles WHERE rolname='bthwani_wlt_sandbox';" 'true'
     Assert-ScramAuthentication $wltDb 'bthwani_wlt_runtime'
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
     $null = Invoke-Docker @('cp',$dshServingBinary,"${container}:/tmp/dsh-serving-proof")
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof','/tmp/dsh-serving-proof')
+
+    # Public discovery must refuse the same missing projection in preflight
+    # that HTTP readiness refuses, independently of the optional Cart feature.
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER VIEW $dshSchema.customer_offer_states RENAME TO missing_public_offers;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER VIEW $dshSchema.missing_public_offers RENAME TO customer_offer_states;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.store_operational_weekly_hours RENAME TO missing_public_schedule;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-discovery' $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.missing_public_schedule RENAME TO store_operational_weekly_hours;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $true
+    Write-Output 'PG_DSH_PUBLIC_PREFLIGHT_PASS missing_offer_denied=yes configured_schedule_denied=yes recovered=yes'
+
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; REVOKE UPDATE (job_title) ON $dshSchema.employees FROM bthwani_dsh_runtime;"
+    try {
+        Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $false
+        Assert-OwnerRuntimeAdmission 'dsh' 'deny-employees' $false $false $true
+    } finally {
+        $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; GRANT UPDATE (job_title) ON $dshSchema.employees TO bthwani_dsh_runtime;"
+    }
+    Assert-OwnerRuntimeAdmission 'dsh' 'admit' $false $false $true
+    Write-Output 'PG_DSH_EMPLOYEE_PREFLIGHT_PASS column_grant_denied=yes disabled_independent=yes recovered=yes'
 
     # Real connection matrix and native readiness rejection for every directed
     # cross-owner grant. This is the isolated fixture, never retained ACLs.
@@ -570,21 +656,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     Write-Output 'PG_FRESH_WLT_BASELINE=PASS dedicated_database=yes scoped_runtime=yes sandbox_dormant=yes'
 } finally {
     try {
-        if ($container -cmatch '^[a-f0-9]{64}$') {
-            $present = Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")
-            if ($present) {
-                if ($present -cne $container -or
-                    (Invoke-Docker @('inspect',$container,'--format','{{.Id}} {{index .Config.Labels "com.bthwani.fresh-proof"}}')) -cne "$container $nonce") {
-                    throw 'Disposable ownership not proven; no cleanup attempted'
-                }
-                # Explicit removal is synchronous; no automatic-removal race.
-                $null = Invoke-Docker @('rm','-f',$container)
-                if (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"id=$container")) { throw "Disposable cleanup incomplete: $container" }
-            }
-        }
-        if ($creationAttempted -and (Invoke-Docker @('ps','-aq','--no-trunc','--filter',"label=$label"))) {
-            throw "Disposable cleanup incomplete: $name"
-        }
+        if ($creationAttempted) { Remove-DisposableFixture }
     } finally {
         if ([IO.File]::Exists($binary)) { [IO.File]::Delete($binary) }
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }

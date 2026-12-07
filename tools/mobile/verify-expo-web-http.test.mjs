@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { tmpdir } from "node:os";
@@ -10,8 +10,8 @@ import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
-import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
-import { assertAssetResponse, assertPublicRedirect, documentAssets, withLoopback } from "./verify-expo-web-http.mjs";
+import { assertHtmlDocument, assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr } from "../dev/ssr-document.mjs";
+import { assertAssetResponse, assertSpaDocument, documentAssets, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>
@@ -190,13 +190,90 @@ test("SSR rejects active React client-render instructions, not inert lookalikes"
   ]) assert.doesNotThrow(() => assertHtmlDocument(document(markup), page));
 });
 
-test("protected routes redirect only to the exact same-origin public root", () => {
-  for (const target of ["/", origin + "/"]) {
-    assert.doesNotThrow(() => assertPublicRedirect(target, origin, "/orders"));
-  }
-  for (const target of [null, "//example.invalid/", "http://127.0.0.1:32124/", "/?next=/orders", "/orders", "/#private"]) {
-    assert.throws(() => assertPublicRedirect(target, origin, "/orders"));
-  }
+test("SPA shell admits only the native empty mount, static fallback and external entry scripts", () => {
+  const root = '<div id="root"></div>';
+  const entry = '<script src="' + script + '" defer></script>';
+  const fallback = '<noscript> يجب تفعيل JavaScript لتشغيل التطبيق. </noscript>';
+  const shell = content => document(content + entry);
+  assert.doesNotThrow(() => assertSpaDocument(shell(root)));
+  assert.doesNotThrow(() => assertSpaDocument(shell(fallback + root)));
+  for (const markup of [
+    root + '<input type="hidden" value="synthetic-private">',
+    root + '<div hidden>synthetic-private</div>',
+    root + '<img src="/synthetic-private.png">',
+    root + '<template><div id="root">synthetic-private</div></template>',
+    root + '<noscript>synthetic-private</noscript>',
+    root + fallback + fallback,
+    '<div id="root" hidden></div>',
+    '<div id="root" data-private="synthetic-private"></div>',
+    root + '<script>globalThis.syntheticPrivate = "fixture"</script>',
+    root + '<script type="application/json">{"syntheticPrivate":true}</script>',
+  ]) assert.throws(() => assertSpaDocument(shell(markup)), /SPA/, markup);
+});
+
+test("native SPA export serves only the empty public shell and exact assets; no application mutation routes", async t => {
+  const base = mkdtempSync(join(tmpdir(), "bthwani-spa-export-"));
+  t.after(() => rmSync(base, { recursive: true, force: true }));
+  const index = document('<div id="root"></div><script src="' + script + '" defer></script>');
+  const asset = join(base, ...script.slice(1).split("/"));
+  mkdirSync(join(base, "_expo", "static", "js", "web"), { recursive: true });
+  writeFileSync(join(base, "index.html"), index);
+  writeFileSync(asset, "console.log('native export fixture');");
+  assert.doesNotThrow(() => assertSpaDocument(index));
+  for (const bad of [
+    index.replace('dir="rtl"', 'dir="ltr"'),
+    index.replace('<div id="root"></div>', '<div id="root">private</div>'),
+    index.replace('<div id="root"></div>', '<div id="root"></div><main>private</main>'),
+    index.replace('<div id="root"></div>', '<div id="root"></div><div id="root"></div>'),
+  ]) assert.throws(() => assertSpaDocument(bad), /SPA/);
+  await withLoopback(spaApplication(base, "merchant"), async address => {
+    for (const route of ["/", "/orders", "/activate", "/retired"]) {
+      const r = await requestSsr(address + route);
+      assert.equal(r.status, 200);
+      assert.equal(await r.text(), index);
+    }
+    const [entry] = documentAssets(index, address);
+    await assertAssetResponse(await requestSsr(address + script), Buffer.from("console.log('native export fixture');"), entry);
+    for (const route of ["/api/admission", "/api%2fadmission", "/_expo/server/render.js"]) {
+      for (const method of ["GET", "HEAD", "POST", "PUT", "PATCH", "DELETE"]) {
+        const r = await requestSsr(address + route, { method });
+        assert.equal(r.status, 404);
+        assert.equal(r.headers.get("location"), null);
+      }
+    }
+    for (const route of ["/orders", "/activate"]) {
+      const r = await requestSsr(address + route, { method: "POST" });
+      assert.equal(r.status, 405);
+      assert.equal(r.headers.get("allow"), "GET, HEAD");
+    }
+    assert.equal((await requestSsr(address + "/_expo/static/missing.js")).status, 404);
+    // Exercise every prohibited ASCII code point on the real HTTP boundary.
+    for (const code of [...Array.from({ length: 32 }, (_, index) => index), 0x7f, 0x5c]) {
+      const encoded = "%" + code.toString(16).padStart(2, "0");
+      assert.equal((await requestSsr(address + "/_expo/static/" + encoded + ".js")).status, 400, encoded);
+    }
+    for (const encoded of ["%20", "%21", "%7e", "%C3%A9"]) {
+      assert.equal((await requestSsr(address + "/_expo/static/" + encoded + ".js")).status, 404, encoded);
+    }
+  });
+  // Exercise the same complete host inventory and receipt logic as the CLI
+  // for both operational surfaces, rather than a separate Captain harness.
+  const merchant = await verifySpaExport("merchant", base);
+  const captain = await verifySpaExport("captain", base);
+  assert.deepEqual(merchant, { routes: 213, assets: 1 });
+  assert.deepEqual(captain, { routes: 93, assets: 1 });
+  await assert.rejects(() => verifySpaExport("customer", base), /pre-release indexing refusal/);
+  const customerIndex = index.replace("</head>", '<meta name="robots" content="noindex, nofollow" /></head>');
+  writeFileSync(join(base, "index.html"), customerIndex);
+  const customer = await verifySpaExport("customer", base);
+  assert.deepEqual(customer, { routes: 249, assets: 1 });
+  for (const bad of [customerIndex.replace("noindex, nofollow", "index, follow"), customerIndex.replace("</head>", '<meta name="robots" content="index" /></head>')]) assert.throws(() => assertSpaDocument(bad, "customer"), /pre-release indexing refusal/);
+  writeFileSync(join(base, "index.html"), index);
+  mkdirSync(join(base, "server"));
+  assert.throws(() => spaApplication(base, "merchant"), /no server artifacts/);
+  rmdirSync(join(base, "server"));
+  writeFileSync(join(base, "private.html"), "not a single-page artifact");
+  assert.throws(() => spaApplication(base, "merchant"), /exactly one HTML/);
 });
 
 test("SSR assets include actual Expo JS preloads and styles, deduplicated", () => {
@@ -296,7 +373,7 @@ test("shared modern script entry admission distinguishes type, source and legacy
     [{ url: script, file: script.slice(1), type: "script" }]);
 });
 
-test("asset and redirect admission resolve the actual document URL, not an unrelated root", () => {
+test("asset admission resolves the actual document URL, not an unrelated root", () => {
   const entry = '<script src="' + script + '"></script>';
   for (const html of [
     '<base href="https://example.invalid/">' + entry,
@@ -307,8 +384,6 @@ test("asset and redirect admission resolve the actual document URL, not an unrel
   ]) assert.throws(() => documentAssets(html, origin, "/nested/route"), undefined, html);
   assert.deepEqual(documentAssets(entry, origin, "/nested/route"),
     [{ url: script, file: script.slice(1), type: "script" }]);
-  assert.throws(() => assertPublicRedirect("./", origin, "/orders/example"));
-  assert.doesNotThrow(() => assertPublicRedirect("../", origin, "/orders/example"));
 });
 
 test("a response MIME prefix is not an executable MIME essence", async () => {
@@ -520,7 +595,7 @@ test("native SSR transport rejects singleton duplicates before field normalizati
     await assert.rejects(() => requestSsr(base + "/combined"), /Content-Type/);
     const redirect = await requestSsr(base + "/redirect");
     assert.equal(redirect.status, 302);
-    assertPublicRedirect(redirect.headers.get("location"), base, "/redirect");
+    assert.equal(redirect.headers.get("location"), "/");
     const empty = await requestSsr(base + "/empty");
     assert.equal(empty.status, 204);
     assert.equal((await empty.arrayBuffer()).byteLength, 0);
@@ -650,7 +725,7 @@ test("isolated SSR admits only an inspectable directory with no environment entr
 
 test("Expo smoke CLI rejects unsupported surfaces and malformed dispatch before starting a host", () => {
   const script = fileURLToPath(new URL("./verify-expo-web-http.mjs", import.meta.url));
-  for (const args of [["--app", "captain"], ["--app"], ["--app", "merchant", "customer"], ["--host", "captain"], ["--other", "customer"]]) {
+  for (const args of [["--app", "unknown"], ["--app"], ["--app", "merchant", "customer"], ["--host", "unknown"], ["--other", "customer"]]) {
     const result = spawnSync(process.execPath, [script, ...args], { encoding: "utf8", timeout: 10000 });
     assert.equal(result.error, undefined, result.error?.message);
     assert.notEqual(result.status, 0, args.join(" "));
@@ -773,4 +848,24 @@ test("shared SSR transport settles every response transition and closes rejected
   const deadline = Date.now() + 1000;
   while (sockets.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(sockets.size, 0, "all response and rejected transport sockets must close");
+});
+
+test("the shared JavaScript MIME vocabulary cannot be extended or weakened by a consumer", async () => {
+  const invalid = "application/x-synthetic-unadmitted";
+  const original = [...javascriptMimes];
+  assert.ok(Object.isFrozen(javascriptMimes));
+  assert.throws(() => javascriptMimes.push(invalid), TypeError);
+  assert.throws(() => { javascriptMimes[0] = invalid; }, TypeError);
+  assert.throws(() => { delete javascriptMimes[0]; }, TypeError);
+  assert.deepEqual(javascriptMimes, original);
+  const bytes = Buffer.from("fixture");
+  const asset = { url: script, type: "script" };
+  await assert.rejects(assertAssetResponse(new Response(bytes, { headers: { "content-type": invalid } }), bytes, asset), /asset MIME type/);
+  const tag = [...elements(parseDocument('<script type="' + invalid + '" src="' + script + '"></script>'))].find(node => htmlElement(node, "script"));
+  assert.equal(isExecutableScriptEntry(tag), false);
+  for (const type of original) {
+    const node = [...elements(parseDocument('<script type="' + type.toUpperCase() + '" src="' + script + '"></script>'))].find(item => htmlElement(item, "script"));
+    assert.equal(isExecutableScriptEntry(node), true);
+    await assertAssetResponse(new Response(bytes, { headers: { "content-type": type } }), bytes, asset);
+  }
 });

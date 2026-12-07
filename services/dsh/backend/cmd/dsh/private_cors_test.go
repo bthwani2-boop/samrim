@@ -2,15 +2,20 @@ package main
 
 import (
 	"database/sql"
+	"encoding/base64"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync/atomic"
 	"testing"
 )
 
 func TestPrivateOwnerCORSContract(t *testing.T) {
+	disableOwnerCapabilities(t)
 	t.Setenv("DSH_LISTEN_ADDR", "127.0.0.1:18080")
+	t.Setenv("DSH_ENABLE_ISOLATED_MERCHANT_STANDING", "false")
 	t.Setenv("DSH_ENABLE_ISOLATED_STORE_AVAILABILITY", "true")
 	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
 	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
@@ -28,11 +33,7 @@ func TestPrivateOwnerCORSContract(t *testing.T) {
 	const captain = "/v1/captains/me/standing"
 	origins := map[string]bool{origin: true}
 	public := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
-	handler, err := isolatedStoreAvailabilityHandler(db, "dsh_test_cors", public, origins)
-	if err != nil {
-		t.Fatal(err)
-	}
-	handler, err = isolatedCaptainStandingHandler(db, "dsh_test_cors", handler, origins)
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_cors", os.Getenv("DSH_LISTEN_ADDR"), public, origins)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -45,6 +46,8 @@ func TestPrivateOwnerCORSContract(t *testing.T) {
 		approved                  bool
 	}{
 		{"store read", store, "OPTIONS", []string{origin}, []string{"GET"}, []string{"authorization"}, 204, true},
+		{"financial standing read", "/v1/operators/stores/store-a/financial-standing", "OPTIONS", []string{origin}, []string{"GET"}, []string{"authorization"}, 204, true},
+		{"financial standing write denied", "/v1/operators/stores/store-a/financial-standing", "OPTIONS", []string{origin}, []string{"PUT"}, []string{"authorization"}, 403, false},
 		{"store patch", store, "OPTIONS", []string{origin}, []string{"PATCH"}, []string{"authorization, content-type"}, 204, true},
 		{"store post rejected", store, "OPTIONS", []string{origin}, []string{"POST"}, nil, 403, false},
 		{"city read", city, "OPTIONS", []string{origin}, []string{"GET"}, []string{"Authorization"}, 204, true},
@@ -147,7 +150,7 @@ func TestPrivateOwnerCORSRejectsInvalidBrowserEnvelope(t *testing.T) {
 	var calls atomic.Int32
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET "+route, func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(http.StatusUnauthorized) })
-	server := httptest.NewServer(privateOwnerCORS(mux, map[string]bool{origin: true}))
+	server := httptest.NewServer(browseraccess.Private(mux, map[string]bool{origin: true}))
 	defer server.Close()
 	for _, tc := range []struct {
 		name, method, path, body string
@@ -186,5 +189,98 @@ func TestPrivateOwnerCORSRejectsInvalidBrowserEnvelope(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Errorf("invalid browser request dispatched: %d", calls.Load())
+	}
+}
+
+func TestDirectCustomerOwnerBrowserRoutes(t *testing.T) {
+	disableOwnerCapabilities(t)
+	t.Setenv("DSH_ENABLE_ISOLATED_CUSTOMER_CART", "true")
+	t.Setenv("BTHWANI_ISOLATED_TEST_MODE", "true")
+	t.Setenv("DSH_IDENTITY_VERIFIER_URL", "http://127.0.0.1:3302")
+	db, err := sql.Open("postgres", "postgres://synthetic@127.0.0.1:1/unused?sslmode=disable")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer db.Close()
+	const origin = "http://customer.bthwani.localhost:8081"
+	fallback := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(http.StatusTeapot) })
+	handler, err := isolatedOwnerHandler(t.Context(), db, "dsh_test_cors", "127.0.0.1:8080", fallback, map[string]bool{origin: true})
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		method, path string
+	}{
+		{"GET", "/v1/carts"},
+		{"PUT", "/v1/carts/store-a"},
+		{"GET", "/v1/addresses"},
+		{"PUT", "/v1/addresses/addr-00000000000000000000000000000001"},
+		{"PUT", "/v1/customers/me/favorite-stores/store-a"},
+		{"POST", "/v1/carts/store-a/checkout-review"},
+		{"POST", "/v1/customers/me/multi-store-checkouts/operation-1"},
+		{"GET", "/v1/customers/me/orders"},
+		{"GET", "/v1/stores/store-a/orders"},
+		{"GET", "/v1/stores/store-a/orders/order-00000000000000000000000000000001/preparation"},
+	} {
+		t.Run(tc.method+" "+tc.path, func(t *testing.T) {
+			req := httptest.NewRequest(http.MethodOptions, tc.path, nil)
+			req.Header.Set("Origin", origin)
+			req.Header.Set("Access-Control-Request-Method", tc.method)
+			req.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+			rec := httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusNoContent || rec.Header().Get("Access-Control-Allow-Origin") != origin ||
+				rec.Header().Get("Access-Control-Allow-Methods") != tc.method ||
+				rec.Header().Get("Access-Control-Allow-Credentials") != "" {
+				t.Fatalf("direct owner preflight: %d %v", rec.Code, rec.Header())
+			}
+			// A native bearer must not reach any actual mounted private
+			// route from a browser, even with a configured origin.
+			actual := httptest.NewRequest(tc.method, tc.path, nil)
+			actual.Header.Set("Origin", origin)
+			actual.Header.Set("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+			denial := httptest.NewRecorder()
+			handler.ServeHTTP(denial, actual)
+			if denial.Code != http.StatusForbidden || denial.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("native browser bearer admitted: %d %v", denial.Code, denial.Header())
+			}
+			req.Header.Set("Origin", "http://foreign.invalid")
+			rec = httptest.NewRecorder()
+			handler.ServeHTTP(rec, req)
+			if rec.Code != http.StatusForbidden || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+				t.Fatalf("foreign preflight: %d %v", rec.Code, rec.Header())
+			}
+		})
+	}
+	for _, tc := range []struct{ method, path, cookie string }{
+		{"DELETE", "/v1/carts/store-a", ""},
+		{"PUT", "/v1/customers/me/orders", ""},
+		{"GET", "/v1/addresses/addr-00000000000000000000000000000001/unknown", ""},
+		{"GET", "/v1/carts", "synthetic=value"},
+	} {
+		req := httptest.NewRequest(http.MethodOptions, tc.path, nil)
+		req.Header.Set("Origin", origin)
+		req.Header.Set("Access-Control-Request-Method", tc.method)
+		req.Header.Set("Access-Control-Request-Headers", "authorization")
+		if tc.cookie != "" {
+			req.Header.Set("Cookie", tc.cookie)
+		}
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != 403 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
+			t.Fatalf("uncontracted or credentialed preflight: %d %v", rec.Code, rec.Header())
+		}
+	}
+	req := httptest.NewRequest(http.MethodGet, "/v1/customers/me/orders", nil)
+	req.Header.Set("Origin", origin)
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized || rec.Header().Get("Access-Control-Allow-Origin") != origin {
+		t.Fatalf("direct read must retain owner authorization: %d %v", rec.Code, rec.Header())
+	}
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, "/health", nil))
+	if rec.Code != http.StatusTeapot {
+		t.Fatal("public fallback changed")
 	}
 }

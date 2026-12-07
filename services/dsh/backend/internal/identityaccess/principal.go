@@ -1,6 +1,9 @@
 package identityaccess
 
-import "errors"
+import (
+	"context"
+	"errors"
+)
 
 // Shared, owner-verified session results for DSH consumers. The Identity
 // service remains the sole authority for principals and effective permissions.
@@ -23,4 +26,11 @@ const (
 type VerifiedActor struct {
 	Subject string
 	Role    ActorRole
+}
+
+type Sessions interface {
+	// ResolveCurrentSession must contact Identity's current authoritative session
+	// state, never decode an unverified client-supplied actor header.
+	ResolveCurrentSession(context.Context, string) (VerifiedActor, error)
+	RequireOperatorPermission(context.Context, string, string, string) error
 }

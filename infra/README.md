@@ -6,7 +6,7 @@ second architecture, policy, migration engine or acceptance registry.
 and the individual service owners govern changes and protected effects.
 [Compose](compose.yaml) is the sole executable environment definition;
 [.env.example](.env.example) is its non-secret configuration shape.
-Actual acceptance and remaining work belong to [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9).
+Actual acceptance and remaining work belong to the environment/runtime work owner in the [authorized tracker](../governance/engineering.md#autonomous-lean-work-management).
 
 ## Runtime model
 
@@ -101,12 +101,61 @@ create a custom lifecycle coordinator to compensate for missing admission.
 | WLT HTTP (container 8080) | Lenovo loopback 3213 |
 | Mailpit UI (optional) | Lenovo loopback 3236 |
 
-Each owner uses its distinct database and role on internal `postgres:5432`.
-DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT uses
-the existing isolated HTTP contracts `http://identity:3302` and
-`http://dsh:8080`. Do not publish the database or private verifier.
+### Direct browser owner topology
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to reuse verified native app listeners, launch missing workspaces through pnpm, open the three installed Android development clients and Operator Web, and restore lost SSH and ADB connectivity while the command is running. It does not own backend provisioning, Docker lifecycle, build/signing, authentication sessions or source watching. No remote runner or application tunnel is introduced.
+The native HTTP forwards above are shared by all local surfaces, but browser
+authority is origin-specific. Use the following exact development origins for
+the direct owner SDKs; do not substitute generic localhost or a native bearer.
+The same Metro process serves its Expo Web and Android consumers.
+
+| Surface / owner | Direct browser origin |
+| --- | --- |
+| Customer | `http://customer.bthwani.localhost:8081` |
+| Merchant | `http://merchant.bthwani.localhost:8082` |
+| Captain | `http://captain.bthwani.localhost:8083` |
+| Operator (original Passkey relying party) | `http://localhost:13000` |
+| Identity | `http://identity.bthwani.localhost:3211` |
+| DSH | `http://dsh.bthwani.localhost:3212` |
+| WLT | `http://wlt.bthwani.localhost:3213` |
+
+In an explicitly admitted isolated serving configuration, Identity uses
+`IDENTITY_BROWSER_SESSION_ORIGIN` for the Identity owner above and derives
+its Customer, Merchant and Captain browser session scopes from their exact
+origins in `IDENTITY_PHONE_CHALLENGE_BROWSER_ORIGINS`. Operator admission
+retains its separately configured original Passkey relying party and origin.
+DSH uses its existing `DSH_PUBLIC_CORS_ORIGINS` configuration for admitted
+public and private owner routes; WLT uses `WLT_BROWSER_ORIGINS` for its own
+exact role- and operation-specific admission. Admit only the necessary
+origins for the authorized scope; an origin is not a user, permission or
+financial authorization. Retain still-required transitional localhost
+consumers only until their owner cutover is proven; never treat those
+origins as equivalent to the direct owner origins. Do not add wildcards.
+
+Each owner uses its distinct database and role on internal `postgres:5432`.
+DSH verifies Identity at `https://identity:3343` with trusted TLS; WLT retains
+the existing isolated native HTTP contracts `http://identity:3302` and
+`http://dsh:8080`. WLT browser owner grants are verified only through the
+private Identity TLS listener at `https://identity:3343`. Configure the
+approved public Identity verifier CA (or explicit certificate trust anchor)
+in `WLT_IDENTITY_GRANT_CA_PEM` before admitting direct browser origins (including the original Operator relying-party origin)
+through `WLT_BROWSER_ORIGINS`. Never supply a private key or mount another
+owner's private trust volume into WLT. Empty trust disables container grant
+verification and rejects startup with direct browser origins. Generic Expo
+localhost and 127.0.0.1 browser origins are not admitted by WLT; the original
+Operator origin above remains the explicit exception. Native and server-side
+requests retain their owner contracts; no HTTP fallback is allowed. Do not
+publish the database or private verifier.
+
+For authorized configuration changes, verify the exact effective origin sets
+and public verifier trust without printing secrets. Read back the running
+configuration and test the actual browser preflight, guest/session admission,
+role- and operation-bound owner grant, authorized read and write, foreign
+origin/role/operation denial and durable owner outcome. A healthy container
+or a mounted POST route is not proof of browser admission. Follow the
+protected serving transition and writer coordination rules before changing
+shared runtime configuration; the blank example remains deny-by-default.
+
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It reuses admitted healthy containers, resumes stopped existing containers when no Watch owns a possible recreation, and reuses or launches one native Watch. Provisioning, incompatible changes and missed edits remain explicit owner operations. Stop the connection integration and Watch before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -136,7 +185,77 @@ adb reverse --no-rebind tcp:8082 tcp:8082
 adb reverse --list
 ```
 
-The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. It uses the installed Expo SDK's native [open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint) and the registered app identities to open the three development clients sequentially. Google Chrome opens Operator only in the unique existing profile selected by the local Windows user variable `BTHWANI_OPERATOR_CHROME_ACCOUNT`. Missing or ambiguous profile configuration is reported without opening another profile. The account stays outside Git; browser cookies and existing authentication state are not reset. It does not repeatedly foreground or reload the apps after transport recovery. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
+The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required pages from the executor’s own browser context using native Playwright or the approved browser; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, follow the [owned browser attachment and context procedure](#browser-attachment-exploration-and-evidence); CDP itself is not an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
+
+### Browser attachment, exploration and evidence
+
+Use the current admitted development Chrome endpoint and the actual installed
+Playwright/Chrome DevTools interfaces, not a presumed endpoint or another
+user profile. With Playwright CLI, inspect existing sessions using
+`playwright-cli list --all` (or the installed version's native equivalent).
+Reuse a valid authorized attachment in the correct profile and owned context;
+do not attach, launch or reconnect for each command or executor. An available
+browser is not evidence of a usable attachment. Verify the installed CLI
+version and its help before using version-specific options. Follow the official
+[attachment guide](https://playwright.dev/agent-cli/commands/attach),
+[configuration guide](https://playwright.dev/agent-cli/configuration) and
+[context isolation](https://playwright.dev/docs/browser-contexts).
+
+When a new attachment is needed, use the verified local CDP endpoint or the
+native channel/official extension supported by that version and permitted
+by the browser. For direct Playwright CDP attachment to the shared development
+browser, verify the installed version supports
+[`noDefaults`](https://playwright.dev/docs/api/class-browsertype#browser-type-connect-over-cdp-option-no-defaults)
+and use `chromium.connectOverCDP("http://127.0.0.1:9222", { noDefaults: true })`
+to avoid Playwright's default overrides of the existing browser context.
+Do not manipulate that default context. Create an independent
+`browser.newContext()` per work session and an owned `context.newPage()` only
+for each needed application. Honor any Chrome permission prompt; do not
+automate approval, repeat a denied request or expose CDP externally.
+If the current interface cannot preserve the shared context or is unavailable,
+use an independently authorized native alternative or report the scoped
+blocker, without recreating the shared browser or bypassing a denial. Launch
+a separate browser only for a distinct authorized isolated test requirement.
+Keep usable shared connections alive for their actual consumers; close only
+owned pages and contexts no longer needed, and detach an owned external
+attachment only after establishing that no other executor needs it. Never
+close the shared Chrome process or modify another executor's pages. Do not use
+keepalive, reconnect loops, shared-tab assumptions or a custom browser
+allocator to conceal lifecycle defects.
+
+Before a protected interaction, establish the exact application, origin,
+context/page, synthetic actor, role and effective authorization without
+reading or recording authentication secrets. Public capabilities do not require
+authentication. Reuse valid admitted sessions for live exploration, not user
+sessions in automated tests. For isolated tests use independent native
+contexts and synthetic accounts; native storage-state reuse is permitted only
+within the applicable test contract and protected storage outside the checkout.
+Identity owns session issuance, renewal, revocation and expiry. Recover through
+its native flows rather than a second authentication mechanism. Preserve the
+actual role and account/Store isolation and never insert or replay credentials
+to bypass authentication. Prove logout, rejection and expiry in owned isolated
+contexts when those behaviors are in scope.
+
+For parallel exploration select the owned page explicitly; a different tab
+in the same profile does not isolate cookies or backend effects. Foreground
+the actual window/tab only when required by the behavior under test. Where
+relevant compare the native window state, page visibility, focus, interaction
+and owner result. A selected tab or a snapshot is not proof of foreground
+interaction. When login, loading, a disabled control or an error blocks a
+flow, do not repeat snapshots or clicks without new evidence. Diagnose the
+actual context, session, console, network, owner request/response and service
+state, then remedy the complete affected foundation at its owner. Continue
+available public and independent work while protected capabilities are blocked.
+Do not falsify focus or visibility, force an always-on-top browser, weaken
+authorization or make applications compensate for browser/OS defects.
+
+Use the native version-supported output configuration to keep disposable
+snapshots, traces, screenshots and logs outside authored source where practical.
+Retain only necessary attributable evidence in its approved owner location;
+redact secrets and private data. Git ignore is not a substitute for authorized
+cleanup of proven unnecessary residue, and cleanup must never remove authored
+tests, protected evidence, credentials or peer work. See the existing
+[engineering acceptance lifecycle](../governance/engineering.md#testability-observability-and-release-proof).
 
 ## Configuration and image admission
 
@@ -197,7 +316,7 @@ not prove an empty database. Do not replay a baseline over retained data.
 | DSH | `bthwani_dsh_dev` | `bthwani_dsh_runtime` | [DSH baseline](../services/dsh/database/schema/) |
 | WLT | `bthwani_wlt_dev` | `bthwani_wlt_runtime` | [WLT baseline](../services/wlt/database/schema/) |
 
-All local development data is synthetic. The persistent development databases
+Only verified synthetic data is admitted for ordinary local development under the [owner data lifecycle](../governance/engineering.md#local-development-data-lifecycle); resource names do not prove the actual classification of stored records. The persistent development databases
 use the canonical owner names above. Automated tests exercise the same
 database identity contracts in separate disposable PostgreSQL instances;
 they must never target the persistent development cluster.
@@ -257,11 +376,14 @@ before its consumer starts:
    Operator enrollment belongs to the explicit Identity ceremony and
    human-supervised ticket authorization, not automatic startup or an
    administrator SQL shortcut. See the [Identity guide](../services/identity/README.md).
-5. Admit DSH's image and grants. The existing explicit `bootstrap` mode
-   installs its packaged SQL only into an admitted fresh isolated schema;
-   choose this native owner path or its canonical SQL application, never both
-   against the same namespace. `verify-development-db` checks the dedicated
-   role. To preflight Customer Cart storage, set
+5. Admit DSH's image and grants. Apply the canonical baseline from the DSH
+   owner source as in step 2. The explicit `bootstrap` mode also accepts that
+   source for a verified fresh isolated schema when run from the DSH owner
+   directory. Use one path per namespace. The daily image excludes the
+   baseline from its build context. `verify-development-db` checks the dedicated
+   runtime role and the same configured public discovery projections as startup
+   and `/health`, without serving or changing storage. A missing projection
+   refuses admission even when Customer Cart is disabled. To preflight Customer Cart storage, set
    `DSH_ENABLE_ISOLATED_CUSTOMER_CART=true` for the verification process and
    require `DSH_CUSTOMER_CART_DATABASE_PASS` alongside the general database
    marker. Verify current image provenance and owner behavior separately. Start DSH
@@ -305,7 +427,7 @@ docker @live start --wait
 docker @live logs --tail 100 dsh
 ```
 
-Start resumes existing containers. Optional profiles (`phone`, `payment-test`)
+The daily pnpm dev entrypoint integrates this native start and Watch operation. Start resumes existing containers. Optional profiles (`phone`, `payment-test`)
 remain opt-in for initial creation. Start the apps independently with their
 native pnpm dev commands. No AI process, graph, Git delivery or CI is a
 daily runtime prerequisite.
@@ -337,7 +459,7 @@ docker @live build dsh
 docker @live up -d --no-build --no-deps --pull never --wait dsh
 ```
 
-Once all watched owners are admitted, running and aligned, start one native
+Once all watched owners are admitted, running and aligned, pnpm dev reuses or starts one native
 foreground Watch session:
 
 ```powershell
@@ -433,8 +555,9 @@ effects remain with the canonical owners. Real provider formats remain
 subject to its approved contract.
 WLT owns all ledger entries and balances. The current provider probe verifies
 the HTTP contract, including delayed confirmation and recovery. Proving a
-financial operation needs an authorized synthetic Customer and an isolated
-WLT ledger. For end-to-end recovery, verify that looking up the same payment
+financial operation needs an authorized synthetic Customer or eligible Captain
+and an isolated WLT ledger. Captain evidence fixtures do not grant posting
+authority; the current external-evidence posting path is Customer-only. For end-to-end recovery, verify that looking up the same payment
 after a lost response and replaying its confirmation produce one funding
 operation and one balance increase. Keep concurrent payment scenarios
 isolated by reference. Use the provider's official sandbox before activation
@@ -456,10 +579,15 @@ node tests/infra/payment-mock/smoke.mjs
 ```
 
 The probe uses native curl and Docker exec in a disposable network-none
-container. It checks the exact image ID, admitted local fixture bytes and
-source stability, 20 synthetic cases (nine Cash-In, eight receipt outcomes and three statement batches), rejection, connected timeout
-and recovery without building images, publishing ports, installing a host
-runtime on Lenovo or touching the shared Compose service. The provider
+container with native automatic removal and a 600-second lifetime plus a
+10-second termination grace, independent of the host process. It checks the
+exact image ID and linux/amd64 manifest, ownership and isolation, all local
+fixture bytes in one native SHA-256 batch, source stability, 23 synthetic
+cases (twelve Cash-In, including separate Captain outcomes and a wrong-purpose
+case, eight receipt outcomes and three statement batches), four independent
+pending-to-terminal Customer/Captain scenarios, rejection, connected timeout and recovery without building images,
+publishing ports, installing a host runtime on Lenovo or touching the
+shared Compose service. The provider
 fixture checks and local image admission remain separate. Hosted owner
 integration reuses the same WireMock release and tracked mappings through
 the existing disposable PostgreSQL test stage. The local Dockerfile uses the
@@ -507,7 +635,11 @@ and restore scope, not acceptance of the persistent serving project.
 The fresh baseline, restricted ACL, restore and connection matrix use the
 same PowerShell proof in both local development and hosted CI. The local
 proof also runs the native Cart test; hosted CI executes it once in the
-measured owner integration runner.
+measured owner integration runner. The fresh PostgreSQL fixture has a native
+30-minute lifetime (the hosted proof job's execution envelope) and Docker
+auto-removal, even if the initiating process is forcibly terminated. Normal
+cleanup verifies the exact nonce, identity and isolation and confirms absence;
+it never deletes by a shared name prefix or touches retained storage.
 
 Follow the [repository CI operating guide](../README.md) for current
 automatic and manual check scopes. A development push validates source
@@ -552,7 +684,7 @@ scoped.
 
 Do not infer any claim from a document, scan, build, passing source CI,
 healthy container or isolated fixture alone. Record actual acceptance,
-remaining work, and evidence in [private issue #9](https://github.com/bthwani2-boop/bthwani-engineering-issues/issues/9), not this guide or a second
+remaining work, and evidence in the environment/runtime work owner in the [authorized tracker](../governance/engineering.md#autonomous-lean-work-management), not this guide or a second
 tracker. A missing necessary implementation is an open defect, not a reason
 to reinstate obsolete components. The goal is a continuously usable
 development environment, with service-scoped updates and no unnecessary

@@ -4,46 +4,25 @@ import (
 	"context"
 	"crypto/sha256"
 	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 	"net/url"
 	"strings"
 	"unicode/utf8"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/stores"
 )
 
 // listVerticals projects the DSH vertical identities with currently published
 // MARKETPLACE Stores. It never creates a second taxonomy or checkout decision.
 func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	values, parseErr := url.ParseQuery(r.URL.RawQuery)
-	if parseErr != nil || len(values["city_id"]) != 1 ||
-		len(values["limit"]) > 1 || len(values["cursor"]) > 1 || len(values) > 3 ||
-		(values.Has("cursor") && values.Get("cursor") == "") {
-		errorJSON(w, 400, "INVALID_REQUEST")
+	sel, code := readPublicListSelection(r.URL.RawQuery, publicVerticals, "")
+	if code != "" {
+		errorJSON(w, 400, code)
 		return
 	}
-	for key := range values {
-		if key != "city_id" && key != "limit" && key != "cursor" {
-			errorJSON(w, 400, "INVALID_REQUEST")
-			return
-		}
-	}
-	city := values.Get("city_id")
-	if !publicid.Valid(city) {
-		errorJSON(w, 400, "INVALID_CITY")
-		return
-	}
-	limit, ok := limitParam(r)
-	if !ok {
-		errorJSON(w, 400, "INVALID_LIMIT")
-		return
-	}
-	cursor, err := readPublicCursor(r, "verticals", city)
-	if err != nil {
-		cursorError(w, err)
-		return
-	}
+	city, limit, cursor := sel.city, sel.limit, sel.cursor
 	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -60,10 +39,8 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 		cursorError(w, err)
 		return
 	}
-	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+pq.QuoteIdentifier(s.Owner.Schema)+`.stores s
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.verticals v ON v.id=s.vertical_id
-		JOIN `+pq.QuoteIdentifier(s.Owner.Schema)+`.service_cities c ON c.id=s.city_id
-		WHERE s.city_id=$1 AND c.active AND v.active AND s.published
+	rows, err := tx.QueryContext(ctx, `SELECT v.id, COUNT(s.id) FROM `+stores.CustomerStoreRelationsSQL+`
+		WHERE s.city_id=$1 AND `+stores.CustomerStoreVisibleSQL+`
 		  AND s.relation='MARKETPLACE' AND v.id>$2
 		GROUP BY v.id ORDER BY v.id LIMIT $3`, city, after, limit+1)
 	if err != nil {
@@ -94,67 +71,132 @@ func (s *Server) listVerticals(ctx context.Context, w http.ResponseWriter, r *ht
 	result := page[publicVerticalSummary]{Items: items, Revision: rev}
 	if len(items) > limit {
 		result.Items = items[:limit]
-		result.NextCursor = makeCursor(pageCursor{Kind: "verticals", Scope: city, After: items[limit-1].ID, Revision: rev})
+		result.NextCursor = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[limit-1].ID, Revision: rev})
 	}
-	jsonResponse(w, 200, result)
+	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }
 
-// Public list endpoints accept only their documented, single-valued query
-// selectors. Unknown keys and duplicate scopes must never reach owner SQL.
-func validPublicListSelectors(r *http.Request, stores bool) bool {
-	values, err := url.ParseQuery(r.URL.RawQuery)
+// A listing's decoded selectors, scope and continuation are admitted together
+// before any owner transaction. The native URL parser is called once.
+type publicListSelection struct {
+	kind, city, vertical, search, scope string
+	limit                               int
+	cursor                              pageCursor
+}
+
+func readPublicListSelection(raw string, route publicRouteKind, storeID string) (publicListSelection, string) {
+	var sel publicListSelection
+	values, err := url.ParseQuery(raw)
 	if err != nil {
-		return false
+		switch route {
+		case publicStores, publicOffers:
+			return sel, "INVALID_SEARCH"
+		case publicMarketplaceOffers:
+			if !publicid.Valid(values.Get("city_id")) {
+				return sel, "INVALID_CITY"
+			}
+			return sel, "INVALID_VERTICAL"
+		default:
+			return sel, "INVALID_REQUEST"
+		}
+	}
+	switch route {
+	case publicCities:
+		sel.kind, sel.scope = "cities", "active"
+	case publicVerticals:
+		sel.kind = "verticals"
+	case publicStores:
+		sel.kind = "stores"
+	case publicMarketplaceOffers:
+		sel.kind = "marketplace-offers"
+	case publicOffers:
+		sel.kind, sel.scope = "offers", storeID
+	default:
+		return sel, "INVALID_REQUEST"
+	}
+	cityRequired := route == publicVerticals || route == publicStores || route == publicMarketplaceOffers
+	searchAllowed := route == publicStores || route == publicMarketplaceOffers || route == publicOffers
+	verticalAllowed := route == publicStores || route == publicMarketplaceOffers
+	if cityRequired {
+		sel.city = values.Get("city_id")
+		sel.scope = sel.city
+	}
+	if route == publicMarketplaceOffers && !publicid.Valid(sel.city) {
+		return sel, "INVALID_CITY"
+	}
+	verticalValid := true
+	if verticalAllowed {
+		sel.vertical, verticalValid = publicVertical(values)
+	}
+	if route == publicMarketplaceOffers && !verticalValid {
+		return sel, "INVALID_VERTICAL"
+	}
+	var valid bool
+	if searchAllowed {
+		sel.search, sel.scope, valid = publicSearch(values, sel.scope)
+		if !valid {
+			return sel, "INVALID_SEARCH"
+		}
+	}
+	if !verticalValid {
+		return sel, "INVALID_VERTICAL"
 	}
 	for key, supplied := range values {
-		if len(supplied) != 1 || (key == "cursor" && supplied[0] == "") {
-			return false
-		}
-		switch key {
-		case "q", "limit", "cursor":
-			// Both Store and Offer listings support these bounded selectors.
-		case "city_id", "vertical_id":
-			if !stores {
-				return false
-			}
-		default:
-			return false
+		allowed := key == "limit" || key == "cursor" ||
+			(key == "city_id" && cityRequired) ||
+			(key == "q" && searchAllowed) ||
+			(key == "vertical_id" && verticalAllowed)
+		if !allowed || len(supplied) != 1 ||
+			(key == "cursor" && route != publicCities && supplied[0] == "") {
+			return sel, "INVALID_REQUEST"
 		}
 	}
-	return true
+	if route == publicVerticals && !values.Has("city_id") {
+		return sel, "INVALID_REQUEST"
+	}
+	if cityRequired && !publicid.Valid(sel.city) {
+		return sel, "INVALID_CITY"
+	}
+	if verticalAllowed {
+		sel.scope = scopedStoreCursor(sel.scope, sel.vertical)
+	}
+	// Retain the cities endpoint's established cursor-first rejection order.
+	sel.limit, valid = limitParam(values)
+	sel.cursor, err = readPublicCursor(values, sel.kind, sel.scope)
+	if route == publicCities && err != nil {
+		return sel, "INVALID_CURSOR"
+	}
+	if !valid {
+		return sel, "INVALID_LIMIT"
+	}
+	if err != nil {
+		return sel, "INVALID_CURSOR"
+	}
+	return sel, ""
+}
+
+func limitParam(query url.Values) (int, bool) {
+	values, present := query["limit"]
+	if !present {
+		return 20, true
+	}
+	if len(values) != 1 {
+		return 0, false
+	}
+	n, valid := jsonwire.ParseCanonicalNonnegativeInt64(values[0])
+	if !valid || n < 1 || n > 50 {
+		return 0, false
+	}
+	return int(n), true
 }
 
 func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.Request) {
-	search, scope, valid := publicSearch(r, r.URL.Query().Get("city_id"))
-	if !valid {
-		errorJSON(w, 400, "INVALID_SEARCH")
+	sel, code := readPublicListSelection(r.URL.RawQuery, publicStores, "")
+	if code != "" {
+		errorJSON(w, 400, code)
 		return
 	}
-	vertical, verticalValid := publicVertical(r)
-	if !verticalValid {
-		errorJSON(w, 400, "INVALID_VERTICAL")
-		return
-	}
-	scope = scopedStoreCursor(scope, vertical)
-	if !validPublicListSelectors(r, true) {
-		errorJSON(w, 400, "INVALID_REQUEST")
-		return
-	}
-	city := r.URL.Query().Get("city_id")
-	if !publicid.Valid(city) {
-		errorJSON(w, 400, "INVALID_CITY")
-		return
-	}
-	limit, ok := limitParam(r)
-	if !ok {
-		errorJSON(w, 400, "INVALID_LIMIT")
-		return
-	}
-	cursor, err := readPublicCursor(r, "stores", scope)
-	if err != nil {
-		cursorError(w, err)
-		return
-	}
+	city, vertical, search, limit, cursor := sel.city, sel.vertical, sel.search, sel.limit, sel.cursor
 	tx, err := s.Owner.viewTx(ctx)
 	if err != nil {
 		errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -202,9 +244,9 @@ func (s *Server) listStores(ctx context.Context, w http.ResponseWriter, r *http.
 	result := page[publicStore]{Items: items, Revision: rev}
 	if len(items) > limit {
 		result.Items = items[:limit]
-		result.NextCursor = makeCursor(pageCursor{Kind: "stores", Scope: scope, After: items[limit-1].ID, Revision: rev})
+		result.NextCursor = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[limit-1].ID, Revision: rev})
 	}
-	jsonResponse(w, 200, result)
+	jsonwire.WriteJSON(w, 200, result, jsonwire.ErrorResponse)
 }
 
 // PostgreSQL translate maps the first four characters to bare Alef and drops
@@ -216,9 +258,8 @@ const (
 
 // Keep cursors bound to the trimmed input and matching rules. A cursor from
 // the old matcher may have skipped newly matching results before its anchor.
-func publicSearch(r *http.Request, scope string) (string, string, bool) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(values["q"]) > 1 {
+func publicSearch(values url.Values, scope string) (string, string, bool) {
+	if len(values["q"]) > 1 {
 		return "", "", false
 	}
 	raw := values.Get("q")
@@ -234,11 +275,7 @@ func publicSearch(r *http.Request, scope string) (string, string, bool) {
 
 // An optional vertical is an exact DSH-owned classification, not a client-side
 // Store permission or evidence that this activity is currently available.
-func publicVertical(r *http.Request) (string, bool) {
-	values, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil {
-		return "", false
-	}
+func publicVertical(values url.Values) (string, bool) {
 	provided := values["vertical_id"]
 	if len(provided) == 0 {
 		return "", true

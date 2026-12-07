@@ -124,12 +124,6 @@ CREATE TABLE __SCHEMA__.stores (
 CREATE INDEX idx_stores_marketplace ON __SCHEMA__.stores (city_id,lower(name),id)
     WHERE published AND relation='MARKETPLACE';
 
--- Private Customer preferences, owned by DSH and never a publication grant.
-CREATE TABLE __SCHEMA__.customer_favorite_stores (
-    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
-    store_id text NOT NULL REFERENCES __SCHEMA__.stores(id) ON DELETE RESTRICT,
-    PRIMARY KEY (actor_id,store_id)
-);
 -- Immutable draft metadata edits: a Store remains the sole current record.
 CREATE TABLE __SCHEMA__.store_profile_commands (
     actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),

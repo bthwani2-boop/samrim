@@ -5,12 +5,13 @@ import (
 	"net"
 	"net/http"
 	"net/url"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 type interestWindow struct {
@@ -91,15 +92,17 @@ func interestFilter(raw string) (InterestFilter, error) {
 		value := list[0]
 		switch key {
 		case "limit":
-			filter.Limit, err = strconv.Atoi(value)
-			if err != nil || strconv.Itoa(filter.Limit) != value {
+			limit, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+			if !valid || limit < 1 || limit > 50 {
 				return InterestFilter{}, ErrInvalidChange
 			}
+			filter.Limit = int(limit)
 		case "before":
-			filter.BeforeID, err = strconv.ParseInt(value, 10, 64)
-			if err != nil || !validInterestID(filter.BeforeID) || strconv.FormatInt(filter.BeforeID, 10) != value {
+			before, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+			if !valid || !jsonwire.ValidVersion(before) {
 				return InterestFilter{}, ErrInvalidChange
 			}
+			filter.BeforeID = before
 		case "city":
 			filter.City = value
 		case "vehicle":
@@ -127,7 +130,11 @@ type interestRoute struct {
 }
 
 // Resolve exact owner paths without performing any lookup or mutation.
-func resolveInterestRoute(path string) (interestRoute, bool) {
+func resolveInterestRoute(target *url.URL) (interestRoute, bool) {
+	if target == nil || target.RawPath != "" {
+		return interestRoute{}, false
+	}
+	path := target.Path
 	switch path {
 	case CaptainInterestPath:
 		return interestRoute{method: http.MethodPost, submit: true}, true
@@ -138,8 +145,8 @@ func resolveInterestRoute(path string) (interestRoute, bool) {
 			return interestRoute{}, false
 		}
 		value := strings.TrimSuffix(strings.TrimPrefix(path, OperatorCaptainInterestPath+"/"), "/contact")
-		id, err := strconv.ParseInt(value, 10, 64)
-		if err != nil || !validInterestID(id) || strconv.FormatInt(id, 10) != value {
+		id, valid := jsonwire.ParseCanonicalNonnegativeInt64(value)
+		if !valid || !jsonwire.ValidVersion(id) {
 			id = 0
 		}
 		return interestRoute{method: http.MethodPatch, contactID: id}, true
@@ -147,7 +154,7 @@ func resolveInterestRoute(path string) (interestRoute, bool) {
 }
 
 func (h *interestHTTPHandler) AllowsMethod(r *http.Request, method string) bool {
-	route, ok := resolveInterestRoute(r.URL.Path)
+	route, ok := resolveInterestRoute(r.URL)
 	return h != nil && h.service != nil && ok && route.method == method &&
 		(route.submit || route.list || route.contactID > 0)
 }
@@ -160,18 +167,18 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		errorReply(w, ErrOwnerUnavailable)
 		return
 	}
-	route, ok := resolveInterestRoute(r.URL.Path)
+	route, ok := resolveInterestRoute(r.URL)
 	if !ok {
-		reply(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
+		jsonwire.WriteJSON(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"}, jsonwire.ErrorResponse)
 		return
 	}
 	isSubmit, isList, expected := route.submit, route.list, route.method
 	w.Header().Set("Allow", expected)
 	if r.Method != expected {
-		reply(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"})
+		jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"error": "METHOD_NOT_ALLOWED"}, jsonwire.ErrorResponse)
 		return
 	}
-	if (!isList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (isList && !captainBodyless(r)) {
+	if (!isList && (r.URL.RawQuery != "" || r.URL.ForceQuery)) || (isList && !jsonwire.ReadEmpty(r)) {
 		errorReply(w, ErrInvalidChange)
 		return
 	}
@@ -179,13 +186,13 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	defer cancel()
 	if isSubmit {
 		if !h.limiter.allow(r.RemoteAddr) {
-			reply(w, http.StatusTooManyRequests, map[string]string{"error": "RATE_LIMITED"})
+			jsonwire.WriteJSON(w, http.StatusTooManyRequests, map[string]string{"error": "RATE_LIMITED"}, jsonwire.ErrorResponse)
 			return
 		}
 		var in InterestSubmission
-		if err := decodeCaptainCommand(w, r, maxInterestSubmissionBytes, &in,
-			"name", "phone", "city", "district", "vehicleType", "phoneType", "experienced"); err != nil {
-			errorReply(w, err)
+		if jsonwire.DecodeObject(w, r, maxInterestSubmissionBytes, &in,
+			"name", "phone", "city", "district", "vehicleType", "phoneType", "experienced") != nil {
+			errorReply(w, ErrInvalidChange)
 			return
 		}
 		if err := h.service.Submit(ctx, in); err != nil {
@@ -194,10 +201,23 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 		}
 		// Identical acknowledgment for new and duplicate phone numbers. No
 		// status, applicant ID, approval or account is returned.
-		reply(w, http.StatusAccepted, map[string]bool{"received": true})
+		jsonwire.WriteJSON(w, http.StatusAccepted, map[string]bool{"received": true}, jsonwire.ErrorResponse)
+		return
+	}
+	if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+		errorReply(w, ErrForbidden)
 		return
 	}
 	bearer, ok := identityaccess.Bearer(r.Header)
+	operation := ""
+	if len(r.Header.Values("Origin")) != 0 {
+		bearer, ok = identityaccess.BrowserOwnerGrant(r.Header)
+		if isList {
+			operation = "listOperatorCaptainInterest"
+		} else {
+			operation = "markOperatorCaptainInterestContacted"
+		}
+	}
 	if !ok {
 		errorReply(w, ErrUnauthorized)
 		return
@@ -208,12 +228,12 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 			errorReply(w, err)
 			return
 		}
-		page, err := h.service.List(ctx, bearer, filter)
+		page, err := h.service.list(ctx, bearer, filter, operation)
 		if err != nil {
 			errorReply(w, err)
 			return
 		}
-		reply(w, http.StatusOK, page)
+		jsonwire.WriteJSON(w, http.StatusOK, page, jsonwire.ErrorResponse)
 		return
 	}
 	id := route.contactID
@@ -224,14 +244,14 @@ func (h *interestHTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) 
 	var change struct {
 		Contacted bool `json:"contacted"`
 	}
-	if err := decodeCaptainCommand(w, r, 64, &change, "contacted"); err != nil || !change.Contacted {
+	if jsonwire.DecodeObject(w, r, 64, &change, "contacted") != nil || !change.Contacted {
 		errorReply(w, ErrInvalidChange)
 		return
 	}
-	item, err := h.service.MarkContacted(ctx, bearer, id)
+	item, err := h.service.markContacted(ctx, bearer, id, operation)
 	if err != nil {
 		errorReply(w, err)
 		return
 	}
-	reply(w, http.StatusOK, item)
+	jsonwire.WriteJSON(w, http.StatusOK, item, jsonwire.ErrorResponse)
 }

@@ -3,9 +3,10 @@ paths:
     get:
       operationId: listCurrentCustomerOrders
       summary: List the signed-in Customer's confirmed Orders
-      description: Isolated-development read, newest confirmations first. Use the returned cursor to continue. Unknown and out-of-scope cursors both return 404.
+      description: Isolated-development read, newest confirmations first. Use the returned cursor to continue. A browser grant is scoped to this exact Customer operation. Unknown and out-of-scope cursors both return 404.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: after
           in: query
@@ -57,9 +58,10 @@ paths:
     get:
       operationId: readOrderPreparation
       summary: Read the committed preparation stage of one Order
-      description: Isolated-development read, available to the purchasing Customer or the current owning Merchant. Unknown and out-of-scope Orders both return 404. The displayed milestone authorizes no change to the Order, custody or payment.
+      description: Isolated-development read for the purchasing Customer, the current owning Merchant, or an Operator with current Identity operations permission. The path binds both Store and Order. A browser grant admits the purchasing Customer or an Operator with current Operations permission; Merchant uses its original native authority. Unknown and out-of-scope Orders return 404. The milestone conveys no authority to change the Order, custody or payment.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -83,8 +85,113 @@ paths:
         '404': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
+  /v1/operators/order-stage-targets/{mode}/{stage}:
+    parameters:
+      - name: mode
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/TargetMode' }
+      - name: stage
+        in: path
+        required: true
+        schema: { $ref: '#/components/schemas/TargetStage' }
+    get:
+      operationId: readOrderStageTarget
+      summary: Read the current or exact historical approved stage target
+      description: Requires current Operator platform_policies and operations grants. A mode must match the stage; readiness stages are mode-specific. Without version, returns version zero and no target values if no approval exists. An explicit missing positive version returns 404. Read-only, no inferred defaults.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: version
+          in: query
+          schema: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      responses:
+        '200':
+          description: Exact scoped approval or verified absence of current approval
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                oneOf:
+                  - $ref: '#/components/schemas/StageTarget'
+                  - $ref: '#/components/schemas/UnconfiguredStageTarget'
+        '400': { $ref: '#/components/responses/TargetError' }
+        '401': { $ref: '#/components/responses/TargetError' }
+        '403': { $ref: '#/components/responses/TargetError' }
+        '404': { $ref: '#/components/responses/TargetError' }
+        '503': { $ref: '#/components/responses/TargetError' }
+    patch:
+      operationId: approveOrderStageTarget
+      summary: Approve a new immutable target version for the selected mode and stage
+      description: Requires current Operator platform_policies and operations grants. Warning minutes must be less than target minutes. The owner determines the effective time. Identical retries return the original approval; changed operation identity payloads or stale versions are rejected. Unknown outcomes must reconcile using the same operation ID. No order, custody or payment change.
+      security:
+        - OpaqueSession: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/StageTargetCommand' }
+      responses:
+        '200':
+          description: Immutable approval receipt
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [target, replay]
+                properties:
+                  target: { $ref: '#/components/schemas/StageTarget' }
+                  replay: { type: boolean }
+        '400': { $ref: '#/components/responses/TargetError' }
+        '401': { $ref: '#/components/responses/TargetError' }
+        '403': { $ref: '#/components/responses/TargetError' }
+        '409': { $ref: '#/components/responses/TargetError' }
+        '503': { $ref: '#/components/responses/TargetError' }
+
 components:
   schemas:
+    TargetMode:
+      type: string
+      enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP]
+    TargetStage:
+      type: string
+      enum: [CREATED, MERCHANT_ACCEPTED, PREPARING, READY_FOR_DISPATCH, READY_FOR_STORE_CAPTAIN, READY_FOR_PICKUP]
+    StageTarget:
+      type: object
+      additionalProperties: false
+      required: [fulfillmentMode, stage, version, targetMinutes, warningMinutes, approvedBy, reason, effectiveAt]
+      properties:
+        fulfillmentMode: { $ref: '#/components/schemas/TargetMode' }
+        stage: { $ref: '#/components/schemas/TargetStage' }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        targetMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        warningMinutes: { type: integer, minimum: 0, maximum: 1439 }
+        approvedBy: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+        effectiveAt: { type: string, format: date-time }
+    UnconfiguredStageTarget:
+      type: object
+      additionalProperties: false
+      required: [fulfillmentMode, stage, version]
+      properties:
+        fulfillmentMode: { $ref: '#/components/schemas/TargetMode' }
+        stage: { $ref: '#/components/schemas/TargetStage' }
+        version: { const: 0 }
+    StageTargetCommand:
+      type: object
+      additionalProperties: false
+      required: [operationId, expectedVersion, targetMinutes, warningMinutes, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        targetMinutes: { type: integer, minimum: 1, maximum: 1440 }
+        warningMinutes: { type: integer, minimum: 0, maximum: 1439 }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+
     OrderId:
       type: string
       pattern: '^order-[a-f0-9]{32}$'
@@ -132,6 +239,20 @@ components:
           enum: [CREATED, MERCHANT_ACCEPTED, PREPARING, READY_FOR_DISPATCH, READY_FOR_STORE_CAPTAIN, READY_FOR_PICKUP]
         version: { type: integer, minimum: 1, maximum: 4 }
   responses:
+    TargetError:
+      description: Request refused, stale version, operation conflict or unavailable owner
+      headers:
+        Cache-Control: { schema: { type: string, const: no-store } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error:
+                enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, OWNER_UNAVAILABLE, STAGE_TARGET_VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, OPERATION_RESULT_UNKNOWN]
+
     Error:
       description: Request refused or owner unavailable
       headers:

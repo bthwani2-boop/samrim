@@ -380,3 +380,92 @@ func TestIdentityJSONNativeHTTPRepresentation(t *testing.T) {
 		})
 	}
 }
+
+func TestIdentityNativeRouteAliasesBeforeAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		name, method, path string
+		handler            http.Handler
+	}{
+		{"current", "GET", "/v1/sessions/current", NewHandler(nil)},
+		{"logout", "DELETE", "/v1/sessions/current", NewHandler(nil)},
+		{"merchant role", "POST", "/v1/actors/me/merchant-role", NewHandler(nil)},
+		{"merchant session", "POST", "/v1/actors/me/merchant-session", NewHandler(nil)},
+		{"permission self", "GET", "/v1/operators/me/permissions/operations", NewHandler(nil)},
+		{"captain", "POST", CaptainAdmitPath, NewCaptainHandler(nil)},
+		{"captain reentry", "POST", CaptainReentryPath, NewCaptainHandler(nil)},
+		{"persistent", "DELETE", PersistentRefreshPath, NewPersistentSessionHandler(nil)},
+		{"passkey options", "POST", OperatorPasskeyOptionsPath, NewOperatorPasskeyHandler(nil)},
+		{"passkey finish", "POST", OperatorPasskeyFinishPath, NewOperatorPasskeyHandler(nil)},
+		{"bootstrap options", "POST", OperatorInitialRegistrationOptionsPath, NewOperatorInitialRegistrationHandler(nil)},
+		{"bootstrap finish", "POST", OperatorInitialRegistrationFinishPath, NewOperatorInitialRegistrationHandler(nil)},
+		{"recovery options", "POST", OperatorPasskeyRecoveryOptionsPath, NewOperatorPasskeyRecoveryHandler(nil)},
+		{"recovery finish", "POST", OperatorPasskeyRecoveryFinishPath, NewOperatorPasskeyRecoveryHandler(nil)},
+		{"permission review", "GET", "/v1/operators/synthetic-operator-b/permissions", NewOperatorPermissionReviewHandler(nil, false)},
+		{"permission change", "PATCH", "/v1/operators/synthetic-operator-b/permissions/operations", NewOperatorPermissionManagementHandler(&operatorPermissionManagerSpy{})},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			target := strings.Replace(tc.path, "/v1/", "/%761/", 1)
+			var body io.Reader
+			if strings.Contains(tc.name, "finish") || tc.method == "PATCH" {
+				body = strings.NewReader("{}")
+			}
+			r := httptest.NewRequest(tc.method, target, body)
+			if r.URL.RawPath == "" || r.URL.Path != tc.path {
+				t.Fatal("bad alias fixture")
+			}
+			if body != nil {
+				r.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			tc.handler.ServeHTTP(w, r)
+			if w.Code != http.StatusBadRequest || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" {
+				t.Errorf("alternate route admitted: %d %s", w.Code, w.Body.String())
+			}
+		})
+	}
+}
+
+type framingChangeAtEOF struct {
+	io.Reader
+	change func()
+}
+
+func (b framingChangeAtEOF) Read(p []byte) (int, error) {
+	n, err := b.Reader.Read(p)
+	if err == io.EOF {
+		b.change()
+	}
+	return n, err
+}
+
+func (framingChangeAtEOF) Close() error { return nil }
+
+func TestRequestFramingCannotChangeAtEOF(t *testing.T) {
+	for _, tc := range []struct {
+		name   string
+		adjust func(*http.Request)
+	}{
+		{"length", func(r *http.Request) { r.ContentLength = -1 }},
+		{"media", func(r *http.Request) { r.Header.Set("Content-Type", "text/plain") }},
+		{"different admitted media", func(r *http.Request) { r.Header.Set("Content-Type", "application/json; charset=utf-8") }},
+		{"transfer", func(r *http.Request) { r.TransferEncoding = []string{"gzip"} }},
+	} {
+		t.Run("command/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/command", nil)
+			r.Header.Set("Content-Type", "application/json")
+			r.ContentLength = 2
+			r.Body = framingChangeAtEOF{Reader: strings.NewReader("{}"), change: func() { tc.adjust(r) }}
+			_, admitted := readJSONRequest(httptest.NewRecorder(), r, 8)
+			if admitted {
+				t.Fatal("changed command framing admitted")
+			}
+		})
+		t.Run("empty/"+tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, "/read", nil)
+			r.Body = framingChangeAtEOF{Reader: strings.NewReader(""), change: func() { tc.adjust(r) }}
+			if admitEmptyRequest(r) {
+				t.Fatal("changed empty framing admitted")
+			}
+		})
+	}
+}

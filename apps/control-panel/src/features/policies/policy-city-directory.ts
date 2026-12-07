@@ -1,5 +1,5 @@
-import { listPublicCities } from "@bthwani/dsh";
-import { isolatedOperatorOrigin } from "../../server/operator-passkey-config.ts";
+import { dshDevelopmentBrowserOrigin, listPublicCities, mergePublicPage } from "@bthwani/dsh";
+import { createHttpDeadline } from "@bthwani/http-json";
 
 export type PolicyCityDirectory = Readonly<{
   cities: readonly { value: string; label: string }[];
@@ -9,42 +9,39 @@ export type PolicyCityDirectory = Readonly<{
 const pageLimit = 50;
 const pageBudget = 10;
 
-// The owner determines active identities, ordering and opaque continuation.
-// A directory is published only after a complete, live, single-revision read.
-export async function loadPolicyCities(): Promise<PolicyCityDirectory> {
+// All pages must be admitted by the DSH SDK sequence contract within the
+// original traversal budget, before any selection is offered.
+export async function loadPolicyCities(caller?: AbortSignal): Promise<PolicyCityDirectory> {
   const unavailable: PolicyCityDirectory = { cities: [], status: "unavailable" };
-  const origin = isolatedOperatorOrigin(process.env.OPERATOR_POLICY_DSH_ORIGIN);
+  const origin = dshDevelopmentBrowserOrigin;
   if (!origin) return unavailable;
-
-  const signal = AbortSignal.timeout(5000);
-  const cities = new Map<string, { value: string; label: string }>();
+  const deadline = createHttpDeadline(5000);
+  const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
   const cursors = new Set<string>();
+  let cities: string[] = [];
   let cursor: string | undefined;
   let revision: number | undefined;
+  const current = () => !signal.aborted && deadline.remaining() > 0;
 
   try {
     for (let remaining = pageBudget; remaining > 0; remaining--) {
-      signal.throwIfAborted();
+      if (!current()) return unavailable;
       const page = await listPublicCities(origin, {
         limit: pageLimit, signal, ...(cursor === undefined ? {} : { cursor }),
       });
-      signal.throwIfAborted();
-      if (revision !== undefined && page.revision !== revision) return unavailable;
+      if (!current()) return unavailable;
+      const merged = mergePublicPage(cities, revision, cursor, page, value => value, cursors);
+      if (merged === null) return unavailable;
+      cities = merged;
       revision = page.revision;
-
-      // The SDK validates each owner page. This consumer validates the
-      // complete traversal across pages, including revision and overlap.
-      for (const value of page.items) {
-        if (cities.has(value)) return unavailable;
-        cities.set(value, { value, label: policyCityLabel(value) });
-      }
-      if (page.nextCursor === undefined) return { cities: [...cities.values()], status: "current" };
-      if (cursors.has(page.nextCursor)) return unavailable;
-      cursors.add(page.nextCursor);
+      if (cursor !== undefined) cursors.add(cursor);
+      if (page.nextCursor === undefined) return {
+        cities: cities.map(value => ({ value, label: policyCityLabel(value) })), status: "current",
+      };
       cursor = page.nextCursor;
     }
   } catch {
-    // A failed or abandoned read cannot be presented as a current empty directory.
+    // An interrupted read is not an authoritative empty directory.
     return unavailable;
   }
   return unavailable;

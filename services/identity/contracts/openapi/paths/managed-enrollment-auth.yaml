@@ -13,7 +13,7 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: {$ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission'}
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession'}
         '400':
           description: Query parameters, request body or streaming payload rejected
           content:
@@ -72,7 +72,7 @@ paths:
             Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
           content:
             application/json:
-              schema: {$ref: '../identity.openapi.yaml#/components/schemas/MerchantAdmission'}
+              schema: {$ref: '../identity.openapi.yaml#/components/schemas/IssuedRoleSession'}
         '400':
           description: Request body or query rejected
           content:

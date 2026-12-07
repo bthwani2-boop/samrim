@@ -79,7 +79,7 @@ for (const [route, method, id, errors] of [
     const operation = group.value[method];
     assert.equal(operation.operationId, id);
     assert.deepEqual(dshOperations[id], { method: method.toUpperCase(), path: route });
-    assert.deepEqual(operation.security, [{ OpaqueSession: [] }]);
+    assert.deepEqual(operation.security, [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]);
     assert.deepEqual(Object.keys(operation.responses).sort(), ["200", ...Object.keys(errors)].sort());
     for (const [status, item] of Object.entries(operation.responses)) {
       const response = resolve(item, group.file);

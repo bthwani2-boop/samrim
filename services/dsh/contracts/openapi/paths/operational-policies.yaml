@@ -3,9 +3,10 @@ paths:
     get:
       operationId: getCityStoreOperationalPolicy
       summary: Read the DSH-owned current Store availability policy of one active city
-      description: Verifies current Identity Operator session and explicit platform_policies permission. Missing or inactive policy fails closed, with no invented defaults. Mounted only in isolated synthetic development.
+      description: Verifies current Identity Operator session and explicit platform_policies permission. Verified active city without a configured policy returns version zero without limits. Missing or inactive city and unavailable owner fail closed. No default limits or Store operational eligibility. Mounted only in isolated synthetic development.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -13,13 +14,13 @@ paths:
           schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
       responses:
         '200':
-          description: Current versioned DSH city policy
+          description: Current versioned DSH city policy or verified absence
           headers:
             Cache-Control:
               schema: { type: string, const: no-store }
           content:
             application/json:
-              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CityStoreOperationalPolicy' }
+              schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CityStoreOperationalPolicyState' }
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/PolicyPermissionDenied' }
@@ -30,6 +31,7 @@ paths:
       description: Requires a fresh Identity Operator session and exact platform_policies permission. expectedVersion=0 permits deliberate first provisioning, never a fallback default. One immutable DSH command per city/operationId; an ambiguous outcome must be reconciled using the SAME key, not retried with a new one. It never changes existing Store agreement, published state, Orders or WLT.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -61,6 +63,7 @@ paths:
       description: Requires the current Identity Operator and platform_policies authority before and after reading. Descending version pages include previously inactive city policies; historical evidence does not grant current orderability.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -92,6 +95,7 @@ paths:
       description: Requires current Identity Operator platform_policies permission before and after read. Missing or inactive policy is unavailable. Geographic radius is not a fee or fulfillment admission. Replacements use the separate versioned PATCH command.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -116,6 +120,7 @@ paths:
       description: Requires current Operator platform_policies permission and an expected version (zero explicitly provisions an active city without a policy). Records the actor, reason and immutable command snapshot. Retry the identical operationId and payload on an unknown result. Does not grant fulfillment admission or payable WLT authorization.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -134,7 +139,7 @@ paths:
                 expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
                 radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
                 distanceBands: { $ref: '../dsh.openapi.yaml#/components/schemas/CityDeliveryDistanceBands' }
-                reason: { type: string, minLength: 1, maxLength: 300 }
+                reason: { $ref: '../dsh.openapi.yaml#/components/schemas/PolicyAuditReason' }
       responses:
         '200':
           description: Committed or replayed snapshot of the DSH policy
@@ -162,6 +167,7 @@ paths:
       description: Requires current Operator platform_policies permission before and after owner read. The proposed distance must not exceed the proposed radius. Uses the same exact tariff engine as checkout. Does not write or activate a policy, create a payable quote or authorize WLT.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -193,6 +199,7 @@ paths:
       description: Requires current Identity Operator platform_policies permission before and after read. Version zero explicitly means no configured policy and no permitted modes. The policy is not per-Store admission, current readiness, an accepted WLT agreement or payment authorization.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path
@@ -221,6 +228,7 @@ paths:
       description: Requires current Operator platform_policies permission. Empty allowedModes denies all; no default is inferred from Store relation. The identical operation ID, version, modes, reason and actor replay the same committed result. A changed payload conflicts. After an unknown result retry only the same operation. This never enables fulfillment or payment by itself and does not alter historical Orders.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: cityID
           in: path

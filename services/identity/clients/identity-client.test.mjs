@@ -5,8 +5,15 @@ import {
   admitCurrentCustomerAsMerchant,
   changeOriginalOperatorPermission,
   confirmIdentityRevocation,
+  createBrowserIdentitySession,
+  createIdentityExpiryClock,
   establishPersistentIdentitySession,
   IdentityClientError,
+  isIdentityOwnerGrant,
+  isIdentityPermissionDenied,
+  isIdentityPhoneCode,
+  isIdentitySessionContextChanged,
+  isIdentitySessionContextLost,
   isIdentitySessionDenied,
   issueCustomerPhoneChallenge,
   normalizeOperatorPermissionReason,
@@ -437,6 +444,238 @@ test("phone proof carries exact JSON without credentials and logout requires a n
     () => rejectsAs(() => revokeVerifiedIdentitySession(origin, bearer), 502, "OPERATION_RESULT_UNKNOWN"));
 });
 
+test("role-host browser phone challenge admits only anonymous transport to Identity", async () => {
+  const owner = "http://identity.bthwani.localhost:3211";
+  const phone = "+967770000033";
+  const ticket = "a".repeat(48);
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  let calls = 0;
+  try {
+    await withFetch(async (url, options) => {
+      calls++;
+      assert.equal(url, owner + "/v1/customer-auth/phone-challenges");
+      assert.equal(options.method, "POST");
+      assert.equal(options.credentials, "omit");
+      assert.equal(options.redirect, "error");
+      assert.equal(options.headers.Authorization, undefined);
+      assert.deepEqual(JSON.parse(options.body), { phone });
+      return response({ ticket }, 201);
+    }, async () => {
+      for (const role of ["customer", "merchant", "captain"]) {
+        Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://" + role + ".bthwani.localhost:8081" } });
+        assert.equal(await issueCustomerPhoneChallenge(owner, phone), ticket);
+        await rejectsAs(() => verifyCustomerPhoneChallenge(owner, ticket, "123456"), 0, "IDENTITY_ENDPOINT_UNSAFE");
+        await rejectsAs(() => readVerifiedIdentitySession(owner, bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      for (const app of ["http://operator.bthwani.localhost:13000", "http://evil.bthwani.localhost:8081",
+        "http://customer.bthwani.localhost.evil.invalid:8081", "http://localhost:8081", "http://customer.bthwani.localhost:3211"]) {
+        Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: app } });
+        await rejectsAs(() => issueCustomerPhoneChallenge(owner, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      Reflect.deleteProperty(globalThis, "location");
+      await rejectsAs(() => issueCustomerPhoneChallenge(owner, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://captain.bthwani.localhost:8083" } });
+      for (const bad of [owner + "/", owner + "/other", "http://identity.bthwani.localhost:03211",
+        "http://identity.bthwani.localhost:0", "http://dsh.bthwani.localhost:3211", "http://identity.bthwani.localhost.evil.invalid:3211"]) {
+        await rejectsAs(() => issueCustomerPhoneChallenge(bad, phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      }
+      await rejectsAs(() => readVerifiedIdentitySession("https://identity.bthwani.localhost:3211", bearer), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      await rejectsAs(() => issueCustomerPhoneChallenge("https://identity.bthwani.localhost:3211", phone), 0, "IDENTITY_ENDPOINT_UNSAFE");
+      assert.equal(calls, 3);
+    });
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+test("browser session commands constrain the owner family even for the same actor", async () => {
+  const owner = "http://identity.bthwani.localhost:3211";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const session = principal();
+  const current = { enabled: true, renewalRequired: true, session, familyId };
+  const client = createBrowserIdentitySession(owner, "customer");
+  const signal = new AbortController().signal;
+  try {
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      assert.equal(options.credentials, "include");
+      return response(current);
+    }, async () => {
+      const observed = await client.observe(signal);
+      assert.equal(observed.session.familyId, familyId);
+      const stale = { actorId: session.actorId, familyId: otherFamily };
+      await rejectsAs(() => client.renew(signal, stale), 409, "SESSION_CONTEXT_CHANGED");
+      await rejectsAs(() => client.leave(signal, stale), 409, "SESSION_CONTEXT_CHANGED");
+    });
+    await withFetch(async (url, options) => {
+      if (options.method === "GET") return response(current);
+      assert.equal(url, owner + "/v1/browser/sessions/refresh");
+      assert.equal(options.headers["X-Session-Context"], session.role + ":" + encodeURIComponent(session.actorId) + ":" + familyId);
+      return response({ ...current, renewalRequired: false, familyId: otherFamily });
+    }, () => rejectsAs(() => client.renew(signal, { actorId: session.actorId, familyId }), 502, "OPERATION_RESULT_UNKNOWN"));
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
+test("initial browser entry settles definitively denied renewal for every role without manual logout", async () => {
+  const origin = "http://identity.bthwani.localhost:3211";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const guest = { enabled: true, renewalRequired: false, session: null, familyId: null };
+  try {
+    for (const role of ["customer", "merchant", "captain", "operator"]) {
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: role === "operator" ? "http://localhost:13000" : "http://" + role + ".bthwani.localhost:8081" } });
+      const client = createBrowserIdentitySession(origin, role);
+      const signal = new AbortController().signal;
+      const calls = [];
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (calls.length === 1) return response({ ...guest, renewalRequired: true });
+        if (calls.length === 2) return response({ error: "UNAUTHORIZED" }, 401);
+        assert.equal(calls.length, 3);
+        return response(guest);
+      }, async () => assert.deepEqual(await client.renew(signal), { enabled: true, session: null, renewalRequired: false }));
+      assert.deepEqual(calls, ["GET", "POST", "GET"]);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
+test("browser renewal never reports guest on unknown, changed, or still installed state", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const guest = { enabled: true, renewalRequired: false, session: null, familyId: null };
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  try {
+    for (const [status, body, after] of [
+      [401, { error: "UNAUTHORIZED" }, { ...guest, renewalRequired: true }],
+      [401, { error: "UNAUTHORIZED" }, { ...guest, session: principal(), familyId: "01234567-89ab-4def-8123-456789abcdef" }],
+      [503, { error: "OWNER_UNAVAILABLE" }, null],
+      [409, { error: "SESSION_CONTEXT_CHANGED" }, null],
+    ]) {
+      const calls = [];
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (calls.length === 1) return response({ ...guest, renewalRequired: true });
+        if (calls.length === 2) return response(body, status);
+        assert.ok(after);
+        return response(after);
+      }, () => assert.rejects(client.renew(new AbortController().signal)));
+      assert.deepEqual(calls, after ? ["GET", "POST", "GET"] : ["GET", "POST"]);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+test("browser cart grant admits only the exact contracted owner refusal", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const session = principal();
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  try {
+    for (const [status, body, expectedStatus, expectedCode] of [
+      [400, { error: "INVALID_REQUEST" }, 400, "INVALID_REQUEST"],
+      [401, { error: "UNAUTHORIZED" }, 401, "UNAUTHORIZED"],
+      [403, { error: "FORBIDDEN" }, 403, "FORBIDDEN"],
+      [409, { error: "SESSION_CONTEXT_CHANGED" }, 409, "SESSION_CONTEXT_CHANGED"],
+      [409, { error: "CONFLICT" }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [409, { error: "SESSION_CONTEXT_CHANGED", extra: true }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [400, { error: "SESSION_CONTEXT_CHANGED" }, 502, "OPERATION_RESULT_UNKNOWN"],
+      [503, { error: "OWNER_UNAVAILABLE" }, 503, "OPERATION_RESULT_UNKNOWN"],
+    ]) {
+      let calls = 0;
+      await withFetch(async (_url, options) => {
+        calls++;
+        if (options.method === "GET") return response({ enabled: true, renewalRequired: false, session, familyId });
+        assert.equal(options.method, "POST");
+        assert.equal(options.headers["X-Session-Context"], "customer:" + session.actorId + ":" + familyId);
+        return response(body, status);
+      }, () => rejectsAs(() => client.authorizeOwner(signal, { actorId: session.actorId, familyId }, "listCurrentCustomerCarts"), expectedStatus, expectedCode));
+      assert.equal(calls, 2);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
+test("browser family commands capture the initiating context before waiting for the native lock", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const session = principal();
+  const signal = new AbortController().signal;
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  for (const operation of ["observe", "renew", "leave", "authorizeOwner"]) {
+    const expected = { actorId: session.actorId, familyId };
+    let calls = 0;
+    await withFetch(async (_url, options) => {
+      calls++;
+      assert.equal(options.method, "GET");
+      expected.familyId = otherFamily;
+      return response({ enabled: true, session, familyId: otherFamily, renewalRequired: true });
+    }, () => rejectsAs(() => client[operation](signal, expected, ...(operation === "authorizeOwner" ? ["listCurrentCustomerCarts"] : [])), 409, "SESSION_CONTEXT_CHANGED"));
+    assert.equal(calls, 1);
+  }
+});
+
+test("browser grant admission distinguishes unavailable Identity from an absent or expired family before dispatch", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const session = principal();
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  for (const [state, status, code] of [
+    [{ enabled: false, session: null, familyId: null, renewalRequired: false }, 503, "OWNER_UNAVAILABLE"],
+    [{ enabled: true, session: null, familyId: null, renewalRequired: false }, 409, "SESSION_CONTEXT_CHANGED"],
+    [{ enabled: true, session, familyId, renewalRequired: true }, 409, "SESSION_CONTEXT_CHANGED"],
+  ]) {
+    let observations = 0;
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      observations++;
+      return response(state);
+    }, () => rejectsAs(() => client.authorizeOwner(signal, expected, "getCurrentCustomerWalletBalance"), status, code));
+    assert.equal(observations, 1);
+  }
+});
+
+test("browser grant receipts cannot extend the observed family or thirty-second grant lifetime", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const now = Date.now();
+  t.mock.method(Date, "now", () => now);
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  const grant = Buffer.alloc(68, 9).toString("base64url");
+  for (const [sessionMs, grantMs, valid] of [[60000, 30000, true], [60000, 30001, false], [10000, 10001, false], [10000, 10000, true], [60000, 0, false]]) {
+    const session = { ...principal(), sessionExpiresAt: new Date(now + sessionMs).toISOString() };
+    const receipt = { grant, expiresAt: new Date(now + grantMs).toISOString() };
+    await withFetch(async (_url, options) => options.method === "GET"
+      ? response({ enabled: true, session, familyId, renewalRequired: false }) : response(receipt), async () => {
+      const call = () => client.authorizeOwner(signal, { actorId: session.actorId, familyId }, "listCurrentCustomerCarts");
+      if (valid) assert.deepEqual(await call(), { grant, expiresAt: now + grantMs });
+      else await rejectsAs(call, 502, "OWNER_RESPONSE_INVALID");
+    });
+  }
+});
+
 test("phone client rejects noncanonical input before any owner dispatch", async () => {
   const ticket = "a".repeat(48);
   await withFetch(async () => assert.fail("invalid phone proof dispatched"), async () => {
@@ -448,10 +687,12 @@ test("phone client rejects noncanonical input before any owner dispatch", async 
       ticket + "\n"]) {
       await rejectsAs(() => verifyCustomerPhoneChallenge(origin, bad, "123456"), 400, "INVALID_REQUEST");
     }
-    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n"]) {
+    for (const code of [null, undefined, 123456, [], {}, "", "12345", "1234567", "١٢٣٤٥٦", "123456\n", " 123456", "123456 ", "12345\u0000"]) {
+      assert.equal(isIdentityPhoneCode(code), false);
       await rejectsAs(() => verifyCustomerPhoneChallenge(origin, ticket, code), 400, "INVALID_REQUEST");
     }
   });
+  for (const code of ["000000", "012345", "999999"]) assert.equal(isIdentityPhoneCode(code), true);
   for (const value of [null, undefined, 1, [], {}]) assert.equal(normalizeYemeniMobile(value), undefined);
 });
 
@@ -734,7 +975,7 @@ test("background cancellation cannot discard an acknowledged persistent rotation
         assert.equal(rotatedFlag, true);
         committed = credentials;
         return true;
-      }), 0, "OWNER_RESPONSE_STALE");
+      }, principal().actorId), 0, "OWNER_RESPONSE_STALE");
     assert.deepEqual(committed, rotated);
     assert.equal(rotations, 1);
   });
@@ -787,7 +1028,6 @@ for (const status of [200, 401]) {
 
 test("non-cooperative Identity POST remains unknown and is not retried", async () => {
   const controller = new AbortController(), stalled = Promise.withResolvers(), started = Promise.withResolvers();
-  let ownerSignal;
   let calls = 0;
   await withFetch((_url, opts) => { calls++; assert.equal(opts.method, "POST"); started.resolve(); return stalled.promise; },
     () => expectPromptCancellation(() => admitCurrentCustomerAsMerchant(origin, bearer, controller.signal),
@@ -871,7 +1111,7 @@ for (const rotated of [false, true]) {
       if (rotated) return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
       return response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
     }, () => assert.rejects(() => readPersistentIdentityRole(origin, bearer, rotated ? previous : null, "customer",
-      new AbortController().signal, async () => {}, async () => { throw storageFailure; }),
+      new AbortController().signal, async () => {}, async () => { throw storageFailure; }, principal().actorId),
     error => error === storageFailure));
     assert.deepEqual(revoked, ["Bearer " + next]);
   });
@@ -1024,6 +1264,7 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
       }
       trace.push("rotate");
       assert.equal(auth, "Bearer " + previous);
+      assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(current.actorId));
       return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
     }, async () => {
       const run = () => readPersistentIdentityRole(origin, bearer, previous, "customer", new AbortController().signal,
@@ -1033,11 +1274,147 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
           assert.equal(before, bearer);
           assert.equal(rotated, true);
           return true;
-        });
+        }, result === "expired access" ? current.actorId : undefined);
       if (valid) assert.deepEqual(await run(), { session: verified, bearer: rotatedBearer });
       else await rejectsAs(run, 502, "OWNER_RESPONSE_INVALID");
     });
     assert.deepEqual(trace, ["current", "quarantine", "rotate", "readback", ...(valid ? ["handoff"] : ["revoke"])]);
+  }
+});
+
+test("native session binding rejects ambiguous stored identity before any owner or storage effect", async () => {
+  const { createNativeIdentitySession } = await import("./index.ts");
+  const owner = "http://127.0.0.1:3211";
+  const actorId = "fixture-actor";
+  for (const role of ["customer", "merchant"]) {
+    const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+    const bindingKey = key + ".binding.v1";
+    const refreshKey = key + ".refresh.v1";
+    const pendingKey = key + ".pending.v1";
+    const valid = JSON.stringify({ origin: owner, actorId });
+    const invalid = [
+      '{"origin":"http://other.invalid","origin":' + JSON.stringify(owner) + ',"actorId":"fixture-actor"}',
+      valid.slice(0, -1) + ',"actorId":"fixture-other"}',
+      valid.slice(0, -1) + ',"\\u0061ctorId":"fixture-other"}',
+      valid.slice(0, -1) + ',"actorId":"fixture-actor"}',
+      valid.slice(0, -1) + ',"extra":true}',
+      valid + " {}",
+      JSON.stringify({ origin: owner, actorId: "\ud800" }),
+      JSON.stringify({ origin: "http://localhost:3211", actorId }),
+      JSON.stringify({ origin: owner, actorId: 123 }),
+      "null", "[]", "{}", JSON.stringify(actorId),
+    ];
+    const actions = [
+      ["read", (session, signal) => session.read(signal)],
+      ["executeOwner", (session, signal) => session.executeOwner(signal, () => assert.fail("invalid binding dispatched"), actorId)],
+      ["requestCode", (session, signal) => session.requestCode("770000001", signal)],
+      ["verify", (session, signal) => session.verify("fixture-ticket", "123456", signal)],
+      ["signOut", (session, signal) => session.signOut(signal, actorId)],
+    ];
+    for (const raw of invalid) {
+      for (const installed of [false, true]) {
+        for (const [name, action] of actions) {
+          const values = new Map([[bindingKey, raw]]);
+          if (installed) {
+            values.set(key, bearer);
+            values.set(refreshKey, rotatedBearer);
+            values.set(pendingKey, "refreshing");
+          }
+          const before = new Map(values);
+          const effects = [];
+          const store = {
+            get: async k => values.get(k) ?? null,
+            put: async (k, v) => { effects.push("put"); values.set(k, v); },
+            remove: async k => { effects.push("remove"); values.delete(k); },
+          };
+          await withFetch(async () => {
+            effects.push("fetch");
+            throw new Error("unexpected owner call");
+          }, async () => {
+            const session = createNativeIdentitySession(store, owner, role);
+            const expected = role === "customer" ? "OWNER_UNAVAILABLE" : "SESSION_BINDING_UNVERIFIED";
+            await assert.rejects(action(session, new AbortController().signal), { code: expected });
+          });
+          assert.deepEqual(effects, [], role + "/" + name + "/" + installed + "/" + raw);
+          assert.deepEqual(values, before);
+        }
+      }
+    }
+    // The existing valid representation remains readable, including escaped names.
+    for (const raw of [valid, valid.replace("actorId", "\\u0061ctorId")]) {
+      const effects = [];
+      const values = new Map([[bindingKey, raw]]);
+      const store = {
+        get: async k => values.get(k) ?? null,
+        put: async (k, v) => { values.set(k, v); },
+        remove: async k => { values.delete(k); },
+      };
+      await withFetch(async () => {
+        effects.push("fetch");
+        throw new Error("unexpected owner call");
+      }, async () => {
+        assert.deepEqual(await createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
+          { enabled: true, session: null });
+      });
+      assert.equal(values.size, 0);
+      assert.deepEqual(effects, []);
+    }
+  }
+});
+
+test("late renewal denial cannot quarantine or retire a replacement native session", async () => {
+  const { createNativeIdentitySession } = await import("./index.ts");
+  for (const role of ["customer", "merchant"]) {
+    const owner = "http://127.0.0.1:3211";
+    const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+    const refreshKey = key + ".refresh.v1", bindingKey = key + ".binding.v1", pendingKey = key + ".pending.v1";
+    const oldRefresh = Buffer.alloc(32, 41).toString("base64url");
+    const newRefresh = Buffer.alloc(32, 42).toString("base64url");
+    const values = new Map([[key, bearer], [refreshKey, oldRefresh],
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-original"})]]);
+    const replacement = new Map([[key, rotatedBearer], [refreshKey, newRefresh],
+      [bindingKey, JSON.stringify({origin: owner, actorId: "fixture-replacement"})]]);
+    const store = { get: async k => values.get(k) ?? null, put: async (k, v) => { values.set(k, v); },
+      remove: async k => { values.delete(k); } };
+    const calls = [];
+    await withFetch(async (_url, options) => {
+      calls.push(options.method);
+      if (options.method === "GET") {
+        if (options.headers.Authorization === "Bearer " + bearer) {
+          return response({error: "UNAUTHORIZED"}, 401);
+        }
+        return response({actorId: "fixture-replacement", role, sessionExpiresAt: expires()});
+      }
+      if (options.method === "POST") {
+        values.clear();
+        for (const [k, v] of replacement) values.set(k, v);
+        return response({error: "UNAUTHORIZED"}, 401);
+      }
+      return new Response(null, {status: 204, headers: {"Cache-Control": "no-store"}});
+    }, async () => {
+      await rejectsAs(() => createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
+        0, "OWNER_RESPONSE_STALE");
+    });
+    assert.deepEqual(values, replacement, role);
+    assert.equal(values.has(pendingKey), false, role);
+    assert.deepEqual(calls, ["GET", "POST"], role);
+  }
+});
+
+test("persistent renewal requires a verified actor expectation before any credential mutation", async () => {
+  for (const role of ["customer", "merchant", "captain", "operator"]) {
+    const methods = [];
+    let prepared = 0;
+    let handedOff = 0;
+    await withFetch(async (_url, options) => {
+      methods.push(options.method);
+      return response({ error: "UNAUTHORIZED" }, 401);
+    }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, rotatedBearer, role,
+      new AbortController().signal, async () => { prepared++; },
+      async () => { handedOff++; return false; }), 401, "UNAUTHORIZED"));
+    assert.deepEqual(methods, ["GET"], role);
+    assert.equal(prepared, 0, role);
+    assert.equal(handedOff, 0, role);
   }
 });
 
@@ -1059,7 +1436,7 @@ test("a rejected storage handoff remains rejected during cleanup outage; failed 
     return response({ error: "UNAUTHORIZED" }, 401);
   }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer", signal,
     async () => { throw new IdentityClientError(0, "OWNER_RESPONSE_STALE"); },
-    async () => assert.fail("unexpected handoff")), 0, "OWNER_RESPONSE_STALE"));
+    async () => assert.fail("unexpected handoff"), principal().actorId), 0, "OWNER_RESPONSE_STALE"));
 });
 
 test("an unresponsive rotation times out once without retry or credential handoff", async (t) => {
@@ -1074,7 +1451,7 @@ test("an unresponsive rotation times out once without retry or credential handof
     return new Promise(() => {});
   }, async () => {
     const result = rejectsAs(() => readPersistentIdentityRole(origin, bearer, refresh, "customer",
-      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff")),
+      new AbortController().signal, async () => {}, async () => assert.fail("unexpected handoff"), principal().actorId),
     0, "OPERATION_RESULT_UNKNOWN");
     await started.promise;
     t.mock.timers.tick(10_000);
@@ -1091,7 +1468,7 @@ test("unverified rotation never releases quarantine even if revocation fails", a
     let quarantine = false;
     let published = null;
     let revocations = 0;
-    await withFetch(async (url, options) => {
+    await withFetch(async (_url, options) => {
       if (options.method === "DELETE") { revocations++; throw new Error("revocation unavailable"); }
       if (options.method === "POST") return response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() });
       if (options.headers.Authorization === "Bearer " + bearer) return response(current);
@@ -1634,6 +2011,10 @@ test("Identity expiry admission rejects normalized impossible owner timestamps a
     "2099-02-28T12:00:00+24:00",
     "2099-02-28T12:00:00+03:60",
     "2099-02-28T12:00:00.1234567890Z",
+    "2099-02-28T12:00:00,1234567891Z",
+    "2099-02-28T12:00:00,1Z",
+    "2099-02-28T0:00:00Z",
+    "2099-02-28T12:00:00.1234567891Z",
     "2099-02-28T12:00:00Z\n",
   ];
   const valid = [
@@ -1725,7 +2106,7 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
   const { createServer } = await import("node:http");
   let reply;
   let calls = 0;
-  const server = createServer((req, res) => {
+  const server = createServer((_req, res) => {
     calls++;
     res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store",...(reply.status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {})});
     res.end(reply.body);
@@ -2050,7 +2431,70 @@ test("rotation narrows the installed refresh family before any receipt or handof
   assert.equal(calls,1);
 });
 
-test("direct phone receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+test("native family context shares the browser UUID encoding and rejects malformed scopes before dispatch", async () => {
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const context = { actorId: "fixture-\u0639:member", role: "customer", familyId };
+  let calls = 0;
+  await withFetch(async (url, options) => {
+    calls++;
+    assert.equal(new URL(url).pathname, "/v1/sessions/refresh");
+    assert.equal(options.headers["X-Session-Context"], "customer:" + encodeURIComponent(context.actorId) + ":" + familyId);
+    assert.equal(options.headers.Authorization, "Bearer " + bearer);
+    return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
+  }, async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      await rejectsAs(() => operate(origin, bearer, undefined, context), 409, "SESSION_CONTEXT_CHANGED");
+      for (const invalid of ["", familyId.toUpperCase(), familyId + ":other", null, 42]) {
+        await rejectsAs(() => operate(origin, bearer, undefined, { ...context, familyId: invalid }), 400, "INVALID_REQUEST");
+      }
+    }
+  });
+  assert.equal(calls, 2);
+});
+
+test("session family admission rejects inherited and accessor context before any owner dispatch", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const context = { actorId: "actor-123", role: "customer", familyId };
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  const signal = new AbortController().signal;
+  let reads = 0;
+  const accessor = key => Object.defineProperty({ ...context }, key, { get() { reads++; return context[key]; } });
+  const invalid = [Object.create(context), Object.assign([], context),
+    accessor("actorId"), accessor("familyId"),
+    Object.assign(Object.create({ familyId }), { actorId: context.actorId, role: context.role }),
+    new Proxy(context, { getOwnPropertyDescriptor() { throw new Error("unavailable context"); } })];
+  await withFetch(async () => assert.fail("Unadmitted family dispatched"), async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      for (const value of [...invalid, accessor("role")]) {
+        await rejectsAs(() => operate(origin, bearer, signal, value), 400, "INVALID_REQUEST");
+      }
+    }
+    for (const operation of ["observe", "renew", "leave", "authorizeOwner"]) {
+      for (const value of invalid) {
+        await rejectsAs(() => client[operation](signal, value, ...(operation === "authorizeOwner" ? ["listCurrentCustomerCarts"] : [])), 400, "INVALID_REQUEST");
+      }
+    }
+  });
+  assert.equal(reads, 0, "A getter is not a verified own data field");
+  const own = Object.assign(Object.create(null), context);
+  await withFetch(async (_url, options) => {
+    assert.equal(options.headers["X-Session-Context"], "customer:actor-123:" + familyId);
+    return response({ error: "SESSION_CONTEXT_CHANGED" }, 409);
+  }, async () => {
+    for (const operate of [rotatePersistentIdentitySession, revokePersistentIdentitySession]) {
+      await rejectsAs(() => operate(origin, bearer, signal, own), 409, "SESSION_CONTEXT_CHANGED");
+    }
+  });
+  await withFetch(async () => response({ enabled: true, session: principal(), familyId, renewalRequired: false }), async () => {
+    assert.equal((await client.observe(signal, own)).session.familyId, familyId);
+  });
+});
+
+test("Identity transport receipts distinguish confirmed origin denial from uncertain mutation", async () => {
+  const { ownerRequest } = await import("./transport.ts");
   const issue = () => issueCustomerPhoneChallenge(origin, "+967770000001");
   const verify = () => verifyCustomerPhoneChallenge(origin, "a".repeat(48), "123456");
   for (const run of [issue, verify]) {
@@ -2064,8 +2508,29 @@ test("direct phone receipts distinguish confirmed origin denial from uncertain m
     await withFetch(async () => {throw new TypeError("Failed to fetch");},
       () => rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN"));
   }
-  await withFetch(async () => response({error:"FORBIDDEN"},403),
-    () => rejectsAs(() => readVerifiedIdentitySession(origin,bearer),502,"OWNER_RESPONSE_INVALID"));
+  for (const run of [
+    () => readVerifiedIdentitySession(origin,bearer),
+    () => revokeVerifiedIdentitySession(origin,bearer),
+    () => establishPersistentIdentitySession(origin,bearer),
+    () => rotatePersistentIdentitySession(origin,bearer),
+    () => revokePersistentIdentitySession(origin,bearer),
+    () => admitCurrentCustomerAsMerchant(origin,bearer),
+    () => resumeCurrentCustomerMerchantSession(origin,bearer),
+    () => admitCurrentCustomerAsCaptain(origin,bearer),
+    () => resumeCurrentCustomerCaptainSession(origin,bearer),
+  ]) {
+    await withFetch(async () => response({error:"FORBIDDEN"},403), async () => {
+      await assert.rejects(run, error => error instanceof IdentityClientError &&
+        error.status === 403 && error.code === "FORBIDDEN" && !isIdentitySessionDenied(error));
+    });
+  }
+  for (const [status, code] of [[400,"INVALID_REQUEST"], [401,"UNAUTHORIZED"], [403,"FORBIDDEN"], [503,"OWNER_UNAVAILABLE"]]) {
+    for (const path of ["/v1/unknown", "/v1/customer-auth/phone-challenges"]) {
+      await withFetch(async () => response({ error: code }, status),
+        () => rejectsAs(() => ownerRequest(origin, path, bearer, "GET", 200),
+          status === 503 ? 503 : 502, status === 503 ? "OWNER_REQUEST_FAILED" : "OWNER_RESPONSE_INVALID"));
+    }
+  }
 });
 
 test("Identity bearer refusal requires the exact contracted challenge", async () => {
@@ -2111,7 +2576,7 @@ test("rotation publishes only the earliest owner access deadline and preserves a
             committed++;
             if (elapsed) Date.now = () => now + 1001;
             return true;
-          });
+          }, readback.actorId);
         if (elapsed) await rejectsAs(read, 0, "OWNER_RESPONSE_STALE");
         else assert.deepEqual(await read(), { bearer: rotatedBearer,
           session: { ...readback, sessionExpiresAt: issuedExpiry } });
@@ -2119,5 +2584,620 @@ test("rotation publishes only the earliest owner access deadline and preserves a
     } finally { Date.now = originalNow; }
     assert.equal(committed, 1);
     assert.deepEqual(calls, ["GET", "POST", "GET"]);
+  }
+});
+
+test("owner grant refuses missing, foreign-role and unknown operation before any transport", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://captain.bthwani.localhost:8083" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "captain");
+  const context = { actorId: "captain-a", familyId: "12345678-1234-4234-8234-123456789abc" };
+  await withFetch(async () => assert.fail("invalid operation dispatched"), async () => {
+    for (const operation of [undefined, null, "getCurrentCustomerCart", "unknown", {}]) {
+      await rejectsAs(() => client.authorizeOwner(new AbortController().signal, context, operation), 400, "INVALID_REQUEST");
+    }
+  });
+});
+
+const passkeyTestToken = "A".repeat(43);
+test('Passkey request and option boundaries preserve the current ceremony restrictions',async()=>{
+ const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./index.ts');
+ const cred={type:'public-key',id:'id',rawId:'id',response:{}};
+ const auth={ceremonyId:passkeyTestToken,credential:cred};
+ const reg={proof:passkeyTestToken,...auth};
+ assert.equal(validAssertion(auth),true);
+ assert.equal(validInitialOperatorPayload({proof:passkeyTestToken},false),true);
+ assert.equal(validInitialOperatorPayload(reg,true),true);
+ for(const item of [null,[],{}, {...auth,extra:1},{...auth,ceremonyId:'short'},{...auth,credential:null},{...auth,credential:[]},{...auth,credential:{...cred,type:'bad'}},{...auth,credential:{...cred,id:''}},{...auth,credential:{...cred,rawId:''}},{...auth,credential:{...cred,response:[]}}]) assert.equal(validAssertion(item),false);
+ for(const item of [null,[],{}, {...reg,extra:true},{...reg,proof:'short'},{...reg,ceremonyId:'short'},{...reg,credential:null},{...reg,credential:{...cred,type:'bad'}},{...reg,credential:{...cred,id:''}},{...reg,credential:{...cred,rawId:''}},{...reg,credential:{...cred,response:null}}]) assert.equal(validInitialOperatorPayload(item,true),false);
+ const authOptions={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:'localhost',userVerification:'required'}}};
+ assert.deepEqual(parsePasskeyOptions(authOptions),authOptions);
+ for(const item of [null,{}, {...authOptions,ceremonyId:'A'.repeat(44)},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'short'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'A'.repeat(1025)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,challenge:'!'.repeat(43)}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,rpId:'other'}}},{...authOptions,options:{publicKey:{...authOptions.options.publicKey,userVerification:'preferred'}}}]) assert.equal(parsePasskeyOptions(item),null);
+ const key={challenge:passkeyTestToken,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:passkeyTestToken}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:key}};
+ assert.deepEqual(parseInitialOperatorOptions(registration),registration);
+ for(const item of [null,{}, {...registration,ceremonyId:'bad'},{...registration,options:{publicKey:{...key,challenge:'bad'}}},{...registration,options:{publicKey:{...key,rp:{id:'other'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,userVerification:'preferred'}}}},{...registration,options:{publicKey:{...key,authenticatorSelection:{...key.authenticatorSelection,residentKey:'preferred'}}}},{...registration,options:{publicKey:{...key,user:{id:'bad'}}}}]) assert.equal(parseInitialOperatorOptions(item),null);
+});
+
+test("ceremony admission refuses ambiguous envelopes and noncanonical owner random values", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions,validAssertion,validInitialOperatorPayload}=await import('./index.ts');
+ const alias=passkeyTestToken.slice(0,-1)+'B';
+ const auth={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:'localhost',userVerification:'required'}}};
+ const key={challenge:passkeyTestToken,rp:{id:'localhost'},authenticatorSelection:{userVerification:'required',residentKey:'required'},user:{id:passkeyTestToken}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:key}};
+ for (const candidate of [{...auth,extra:true},{...auth,ceremonyId:alias},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:alias}}},{...auth,options:{publicKey:{...auth.options.publicKey,challenge:'A'.repeat(45)}}}]) assert.equal(parsePasskeyOptions(candidate),null);
+ for (const candidate of [{...registration,extra:true},{...registration,ceremonyId:alias},{...registration,options:{publicKey:{...key,challenge:alias}}},{...registration,options:{publicKey:{...key,user:{id:alias}}}}]) assert.equal(parseInitialOperatorOptions(candidate),null);
+ const credential={type:'public-key',id:'id',rawId:'id',response:{}};
+ assert.equal(validAssertion({ceremonyId:alias,credential}),false);
+ assert.equal(validInitialOperatorPayload({proof:alias},false),false);
+ assert.equal(validInitialOperatorPayload({proof:passkeyTestToken,ceremonyId:alias,credential},true),false);
+});
+
+test("canonical WebAuthn binary admission shares all padding widths and exact decoded bounds", async () => {
+  const { parsePasskeyOptions, parseInitialOperatorOptions } = await import("./index.ts");
+  const challenge = length => Buffer.alloc(length, 255).toString("base64url");
+  const auth = value => ({ ceremonyId: passkeyTestToken, options: { publicKey: {
+    challenge: value, rpId: "localhost", userVerification: "required",
+  } } });
+  const registration = id => ({ ceremonyId: passkeyTestToken, options: { publicKey: {
+    challenge: passkeyTestToken, rp: { id: "localhost" },
+    authenticatorSelection: { userVerification: "required", residentKey: "required" }, user: { id },
+  } } });
+  for (const size of [32, 33, 34, 766, 767, 768]) {
+    const value = auth(challenge(size));
+    assert.deepEqual(parsePasskeyOptions(value), value);
+  }
+  for (const value of [challenge(31), challenge(769), challenge(32) + "=", challenge(32) + "\n", "A".repeat(200000)]) {
+    assert.equal(parsePasskeyOptions(auth(value)), null);
+  }
+  for (const size of [16, 17, 18, 62, 63, 64]) {
+    const value = registration(challenge(size));
+    assert.deepEqual(parseInitialOperatorOptions(value, "recovery"), value);
+  }
+  for (const value of [challenge(15), challenge(65), challenge(16) + "=", challenge(16) + "\n"]) {
+    assert.equal(parseInitialOperatorOptions(registration(value), "recovery"), null);
+  }
+});
+
+test("browser passkey option admission rejects extra ceremony envelope members", async () => {
+ const {parsePasskeyOptions,parseInitialOperatorOptions}=await import('./index.ts');
+ const auth={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:"localhost",userVerification:"required"},extra:true}};
+ const registration={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rp:{id:"localhost"},authenticatorSelection:{userVerification:"required",residentKey:"required"},user:{id:passkeyTestToken}},extra:true}};
+ assert.equal(parsePasskeyOptions(auth),null);
+ assert.equal(parseInitialOperatorOptions(registration),null);
+});
+
+test("Operator passkey uses direct Identity routes and confirms installed family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const installed = { enabled: true, session, familyId, renewalRequired: false };
+  const options = { ceremonyId: passkeyTestToken, options: { publicKey: { rpId: "localhost", challenge: passkeyTestToken, userVerification: "required" } } };
+  const assertion = { ceremonyId: options.ceremonyId, credential: { id: "id", rawId: "id", type: "public-key", response: { signature: "signed" } } };
+  const signal = new AbortController().signal;
+  let state = guest;
+  const paths = [];
+  await withFetch(async (url, init) => {
+    assert.equal(init.credentials, "include");
+    assert.equal(init.redirect, "error");
+    assert.equal(init.cache, "no-store");
+    assert.equal(init.headers["X-Bthwani-Session"], "1");
+    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(new URL(url).origin, owner);
+    const path = new URL(url).pathname;
+    paths.push(path);
+    if (path === "/v1/browser/sessions/current") {
+      assert.equal(init.method, "GET");
+      assertion.credential.response.signature = "replacement";
+      return response(state);
+    }
+    assert.equal(init.method, "POST");
+    if (path.endsWith("/options")) {
+      assert.equal(init.body, undefined);
+      return response(options);
+    }
+    assert.equal(path, "/v1/browser/sessions/passkey");
+    assert.equal(JSON.parse(init.body).credential.response.signature, "signed");
+    state = installed;
+    return response(installed);
+  }, async () => {
+    assert.deepEqual(await client.beginPasskey(signal), options);
+    assertion.credential.response.signature = "signed";
+    assert.deepEqual(await client.verifyPasskey(assertion, signal), { ...session, familyId });
+    await rejectsAs(() => client.beginPasskey(signal), 409, "SIGN_OUT_REQUIRED");
+    await rejectsAs(() => client.verifyPasskey(assertion, signal), 409, "SIGN_OUT_REQUIRED");
+  });
+  assert.deepEqual(paths, ["/v1/browser/sessions/current", "/v1/browser/sessions/passkey/options", "/v1/browser/sessions/current", "/v1/browser/sessions/passkey", "/v1/browser/sessions/current", "/v1/browser/sessions/current", "/v1/browser/sessions/current"]);
+});
+
+test("Operator passkey rejects foreign authority and missing cookie installation", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const signal = new AbortController().signal;
+  const assertion = { ceremonyId: passkeyTestToken, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const installed = { enabled: true, session: { ...principal(), role: "operator" }, familyId: "01234567-89ab-4def-8123-456789abcdef", renewalRequired: false };
+  const phone = createBrowserIdentitySession(owner, "customer");
+  await withFetch(async () => assert.fail("invalid request reached Identity"), async () => {
+    await rejectsAs(() => phone.beginPasskey(signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => phone.verifyPasskey(assertion, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.verifyPasskey({ ...assertion, extra: true }, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.verifyPasskey({ ...assertion, credential: { ...assertion.credential, response: { padding: "x".repeat(65536) } } }, signal), 400, "INVALID_REQUEST");
+    for (const origin of ["http://localhost:13001", "http://127.0.0.1:13000", "http://operator.bthwani.localhost:13000"]) {
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin } });
+      await rejectsAs(() => client.beginPasskey(signal), 503, "OWNER_UNAVAILABLE");
+    }
+  });
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  let commands = 0;
+  await withFetch(async (_url, init) => {
+    if (init.method === "GET") return response(guest);
+    commands++;
+    return response(installed);
+  }, () => rejectsAs(() => client.verifyPasskey(assertion, signal), 0, "OPERATION_RESULT_UNKNOWN"));
+  assert.equal(commands, 1);
+  await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({ error: "SIGN_OUT_REQUIRED" }, 409),
+    () => rejectsAs(() => client.verifyPasskey(assertion, signal), 409, "SIGN_OUT_REQUIRED"));
+  await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({ ceremonyId: passkeyTestToken, options: { publicKey: { challenge: passkeyTestToken, rpId: "foreign", userVerification: "required" } } }),
+    () => rejectsAs(() => client.beginPasskey(signal), 502, "OPERATION_RESULT_UNKNOWN"));
+});
+test("Operator workspace reads one current owner snapshot and never accepts a replaced family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  const receipt = { session, familyId, grants: ["finance", "operations"], originalOperator: true };
+  let calls = 0;
+  await withFetch(async (url, init) => {
+    calls++;
+    assert.equal(url, "http://identity.bthwani.localhost:3211/v1/browser/operators/me/access");
+    assert.equal(init.method, "GET");
+    assert.equal(init.credentials, "include");
+    assert.equal(init.headers.Authorization, undefined);
+    assert.equal(init.headers["X-Session-Context"], "operator:" + session.actorId + ":" + familyId);
+    return response(receipt);
+  }, async () => assert.deepEqual(await client.readOperatorAccess(signal, expected), { session: { ...session, familyId }, grants: receipt.grants, originalOperator: true }));
+  assert.equal(calls, 1);
+  for (const candidate of [{ ...receipt, grants: ["finance", "finance"] }, { ...receipt, grants: ["admin"] }, { ...receipt, originalOperator: 1 }, { ...receipt, session: null }, { ...receipt, bearer: "extra" }]) {
+    await withFetch(async () => response(candidate), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  }
+  await withFetch(async () => response({ ...receipt, familyId: "11234567-89ab-4def-8123-456789abcdef" }), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+  await withFetch(async () => response({ error: "SESSION_CONTEXT_CHANGED" }, 409), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 409, "SESSION_CONTEXT_CHANGED"));
+  await withFetch(async () => assert.fail("foreign role reached owner"), () => rejectsAs(() => createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer").readOperatorAccess(signal, expected), 400, "INVALID_REQUEST"));
+});
+test("Operator permission read and write share canonical owner receipts and exact browser family", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const origin = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(origin, "operator");
+  const session = { ...principal(), role: "operator" };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const expected = { actorId: session.actorId, familyId };
+  const signal = new AbortController().signal;
+  const target = "operator-target";
+  const path = origin + "/v1/browser/operators/" + target + "/permissions";
+  const command = { state: "ACTIVE", expectedVersion: 0, operationId: "permission-test-01", reason: "Explicit synthetic Finance grant" };
+  const receipt = { permission: "finance", state: "ACTIVE", version: 1 };
+  const installed = { enabled: true, session, familyId, renewalRequired: false };
+  const writes = [];
+  let changed = false;
+  const review = () => client.reviewOperatorPermissions(signal, expected, target);
+  const write = () => client.changeOperatorPermission(signal, expected, target, "finance", command);
+  await withFetch(async (url, init) => {
+    assert.equal(init.credentials, "include");
+    assert.equal(init.headers.Authorization, undefined);
+    if (String(url).endsWith("/sessions/current")) {
+      return response(changed ? { ...installed, familyId: "11234567-89ab-4def-8123-456789abcdef" } : installed);
+    }
+    assert.equal(init.headers["X-Session-Context"], "operator:" + session.actorId + ":" + familyId);
+    if (init.method === "GET") {
+      assert.equal(String(url), path);
+      return response({ targetActorId: target, permissions: [receipt] });
+    }
+    assert.equal(init.method, "PATCH");
+    assert.equal(String(url), path + "/finance");
+    writes.push(JSON.parse(init.body));
+    return response({ targetActorId: target, ...receipt });
+  }, async () => {
+    assert.deepEqual(await review(), [receipt]);
+    assert.deepEqual(await write(), receipt);
+    assert.deepEqual(await write(), receipt);
+    changed = true;
+    await rejectsAs(review, 409, "SESSION_CONTEXT_CHANGED");
+    await rejectsAs(write, 0, "OPERATION_RESULT_UNKNOWN");
+  });
+  assert.deepEqual(writes, [command, command, command]);
+  for (const status of [401, 403, 404, 409]) {
+    const error = { 401: "UNAUTHORIZED", 403: "FORBIDDEN", 404: "NOT_FOUND", 409: "CONFLICT" }[status];
+    await withFetch(async () => response({ error }, status), () => rejectsAs(write, status, error));
+  }
+  await withFetch(async () => response({ targetActorId: "foreign", ...receipt }), () => rejectsAs(write, 502, "OPERATION_RESULT_UNKNOWN"));
+  await withFetch(async () => assert.fail("foreign permission command reached owner"), async () => {
+    await rejectsAs(() => client.changeOperatorPermission(signal, expected, target, "admin", command), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.reviewOperatorPermissions(signal, expected, "../foreign"), 400, "INVALID_REQUEST");
+    await rejectsAs(() => createBrowserIdentitySession(origin, "customer").changeOperatorPermission(signal, expected, target, "finance", command), 400, "INVALID_REQUEST");
+  });
+});
+
+test("Operator enrollment uses only direct Identity proof routes", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const owner = "http://identity.bthwani.localhost:3211";
+  const client = createBrowserIdentitySession(owner, "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const proof = passkeyTestToken;
+  const options = { ceremonyId: proof, options: { publicKey: { challenge: proof, rp: {id: "localhost"}, authenticatorSelection: {userVerification: "required", residentKey: "required"}, user: {id: proof} } } };
+  const input = { proof, ceremonyId: proof, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const signal = new AbortController().signal;
+  for (const mode of ["initial", "recovery"]) {
+    const base = "/v1/browser/operators/passkey/" + (mode === "initial" ? "bootstrap" : "recovery");
+    const field = mode === "initial" ? "registered" : "recovered";
+    const status = mode === "initial" ? 201 : 200;
+    let writes = 0;
+    await withFetch(async (url, init) => {
+      assert.equal(new URL(url).origin, owner);
+      assert.equal(init.credentials, "include");
+      assert.equal(init.headers.Authorization, undefined);
+      assert.equal(init.headers["X-Bthwani-Session"], "1");
+      const path = new URL(url).pathname;
+      if (path === "/v1/browser/sessions/current") return response(guest);
+      assert.equal(init.method, "POST");
+      if (path === base + "/options") { assert.deepEqual(JSON.parse(init.body), {proof}); return response(options); }
+      assert.equal(path, base);
+      assert.deepEqual(JSON.parse(init.body), input);
+      writes++;
+      return response({[field]: true}, status);
+    }, async () => {
+      assert.deepEqual(await client.beginEnrollment(mode, proof, signal), options);
+      await client.finishEnrollment(mode, input, signal);
+    });
+    assert.equal(writes, 1);
+    await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({[field]: true, extra: true}, status),
+      () => rejectsAs(() => client.finishEnrollment(mode, input, signal), 502, "OPERATION_RESULT_UNKNOWN"));
+    await withFetch(async (_url, init) => init.method === "GET" ? response(guest) : response({error: "UNAUTHORIZED"}, 401),
+      () => rejectsAs(() => client.finishEnrollment(mode, input, signal), 401, "UNAUTHORIZED"));
+  }
+  const { parseInitialOperatorOptions } = await import("./index.ts");
+  for (const length of [16, 32, 64]) {
+    const key = {...options.options.publicKey, user: {id: Buffer.alloc(length, 17).toString("base64url")}};
+    const registration = {...options, options: {publicKey: key}};
+    assert.deepEqual(parseInitialOperatorOptions(registration, "recovery"), registration);
+    if (length !== 32) assert.equal(parseInitialOperatorOptions(registration), null);
+  }
+  for (const length of [15, 65]) {
+    const key = {...options.options.publicKey, user: {id: Buffer.alloc(length, 17).toString("base64url")}};
+    assert.equal(parseInitialOperatorOptions({...options, options: {publicKey: key}}, "recovery"), null);
+  }
+  await withFetch(async () => assert.fail("invalid enrollment reached owner"), async () => {
+    await rejectsAs(() => client.beginEnrollment("initial", "invalid", signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => client.finishEnrollment("initial", {...input, extra: true}, signal), 400, "INVALID_REQUEST");
+    await rejectsAs(() => createBrowserIdentitySession(owner, "customer").beginEnrollment("initial", proof, signal), 400, "INVALID_REQUEST");
+  });
+});
+
+
+test("direct Operator enrollment distinguishes exact refusal from malformed or unknown owner receipts", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  const guest = { enabled: true, session: null, familyId: null, renewalRequired: false };
+  const proof = Buffer.alloc(32, 10).toString("base64url");
+  const ceremonyId = Buffer.alloc(32, 11).toString("base64url");
+  const input = { proof, ceremonyId, credential: { id: "id", rawId: "id", type: "public-key", response: {} } };
+  const raw = (body, status, headers = {}) => new Response(body, {
+    status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store", ...headers },
+  });
+  for (const mode of ["initial", "recovery"]) {
+    const field = mode === "initial" ? "registered" : "recovered";
+    const status = mode === "initial" ? 201 : 200;
+    const signal = AbortSignal.timeout(5000);
+    const finish = () => client.finishEnrollment(mode, input, signal);
+    for (const [make, expected, code] of [
+      [() => response({ error: "INVALID_REQUEST" }, 400), 400, "INVALID_REQUEST"],
+      [() => response({ error: "UNAUTHORIZED" }, 401), 401, "UNAUTHORIZED"],
+      [() => response({ error: "OTHER" }, 400), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "UNAUTHORIZED", extra: true }, 401), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "OWNER_UNAVAILABLE" }, 503), 503, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ error: "OTHER" }, 418), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, 202), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: false }, status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true, extra: "x".repeat(65536) }, status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => raw('{"' + field + '":false,"' + field + '":true}', status), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, status, {"Cache-Control":"public"}), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => response({ [field]: true }, status, {"Content-Type":"text/html"}), 502, "OPERATION_RESULT_UNKNOWN"],
+      [() => { throw Error("connection lost"); }, 0, "OPERATION_RESULT_UNKNOWN"],
+    ]) {
+      let dispatched = 0;
+      await withFetch(async (_url, init) => {
+        if (init.method === "GET") return response(guest);
+        dispatched++;
+        return make();
+      }, () => rejectsAs(finish, expected, code));
+      assert.equal(dispatched, 1, mode + " must not replay a ceremony");
+    }
+    await withFetch(async () => response({ ...guest, renewalRequired: true }),
+      () => rejectsAs(finish, 409, "SIGN_OUT_REQUIRED"));
+  }
+});
+
+test("owner grant expiry clock cannot regain authority across wall correction or clock discontinuity", t => {
+  let wall = 100000, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const current = createIdentityExpiryClock();
+  assert.equal(current(), 100000);
+  wall = 99000; mono = 1100;
+  assert.equal(current(), 101000);
+  wall = 120000; mono = 1200;
+  assert.equal(current(), 120000);
+  wall = 100000; mono = 2200;
+  assert.equal(current(), 121000);
+  mono = 2100;
+  assert.equal(current(), Infinity);
+  mono = 2300;
+  assert.equal(current(), Infinity);
+});
+
+test("Identity expiry retires permanently for invalid initial or later monotonic samples", t => {
+  let mono = 0;
+  const wall = 100000;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  for (const invalid of [-1, NaN, Infinity, -Infinity]) {
+    mono = invalid;
+    const initial = createIdentityExpiryClock();
+    mono = 100;
+    assert.equal(initial(), Infinity, "invalid initial sample must permanently retire the clock");
+    const later = createIdentityExpiryClock();
+    assert.equal(later(), wall);
+    mono = invalid;
+    assert.equal(later(), Infinity);
+    mono = 200;
+    assert.equal(later(), Infinity);
+  }
+});
+
+test("Operator browser projections and grants cannot regain expired authority after a wall clock rollback", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://localhost:13000" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const start = Date.now();
+  let wall = start, mono = 0;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const session = { ...principal(), role: "operator", sessionExpiresAt: new Date(start + 1000).toISOString() };
+  const expected = { actorId: session.actorId, familyId };
+  const state = { enabled: true, session, familyId, renewalRequired: false };
+  const access = { session, familyId, grants: ["catalog"], originalOperator: true };
+  const signal = new AbortController().signal;
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "operator");
+  await withFetch(async () => response(access), () => client.readOperatorAccess(signal, expected));
+  mono = 1000;
+  wall = start - 1000;
+  await withFetch(async () => response(access), () => rejectsAs(() => client.readOperatorAccess(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async () => response(state), () => rejectsAs(() => client.observe(signal, expected), 502, "OWNER_RESPONSE_INVALID"));
+  await withFetch(async (_url, init) => {
+    assert.equal(init.method, "GET", "expired session must not issue a grant");
+    return response(state);
+  }, () => rejectsAs(() => client.authorizeOwner(signal, expected, "listOperatorCatalogVerticals"), 502, "OWNER_RESPONSE_INVALID"));
+});
+
+test("Identity canonical owner grant wire format is shared with issuance admission",async t=>{
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const grant=Buffer.alloc(68,9).toString("base64url");
+  const session=principal(),familyId="01234567-89ab-4def-8123-456789abcdef";
+  const expected={actorId:session.actorId,familyId};
+  const client=createBrowserIdentitySession("http://identity.bthwani.localhost:3211","customer");
+  const expiresAt=Date.now()+15000;
+  assert.equal(isIdentityOwnerGrant(grant),true);
+  let coerced=0;
+  assert.equal(isIdentityOwnerGrant({toString(){coerced++;return grant}}),false);
+  assert.equal(coerced,0);
+  for(const invalid of [null,123,new String(grant),[grant],{},grant+"\n",grant+"=",grant.slice(0,-1),grant.slice(0,-1)+"B",Buffer.alloc(32,9).toString("base64url")]){
+    assert.equal(isIdentityOwnerGrant(invalid),false);
+    await withFetch(async(_url,options)=>options.method==="GET"?response({enabled:true,session,familyId,renewalRequired:false}):response({grant:invalid,expiresAt:new Date(expiresAt).toISOString()}),async()=>{
+      if(invalid instanceof String)return; // JSON serialization changes boxed strings to primitive wire values.
+      await rejectsAs(()=>client.authorizeOwner(new AbortController().signal,expected,"listCurrentCustomerCarts"),502,"OWNER_RESPONSE_INVALID");
+    });
+  }
+});
+
+test("session context loss never conflates replacement, revocation or unverified refusal", async () => {
+  for (const status of [0, 400, 401, 403, 409, 500, 503]) {
+    for (const code of ["UNAUTHORIZED", "SESSION_CONTEXT_CHANGED", "FORBIDDEN", "OPERATION_RESULT_UNKNOWN"]) {
+      const error = new IdentityClientError(status, code);
+      const denied = status === 401 && code === "UNAUTHORIZED";
+      const changed = status === 409 && code === "SESSION_CONTEXT_CHANGED";
+      assert.equal(isIdentitySessionDenied(error), denied);
+      assert.equal(isIdentitySessionContextChanged(error), changed);
+      assert.equal(isIdentitySessionContextLost(error), denied || changed);
+      if (changed) await assert.rejects(confirmIdentityRevocation(async () => { throw error; }), actual => actual === error);
+    }
+  }
+  for (const value of [null, new Error("SESSION_CONTEXT_CHANGED"), { status: 409, code: "SESSION_CONTEXT_CHANGED" }, { status: 401, code: "UNAUTHORIZED" }]) {
+    assert.equal(isIdentitySessionContextLost(value), false);
+  }
+});
+
+test("Identity permission refusal is exact and never implies session revocation", async () => {
+  for (const status of [401,403,409,503]) {
+    for (const code of ["FORBIDDEN","UNAUTHORIZED","SESSION_CONTEXT_CHANGED","OWNER_UNAVAILABLE"]) {
+      const error = new IdentityClientError(status,code);
+      const denied = status===403 && code==="FORBIDDEN";
+      assert.equal(isIdentityPermissionDenied(error),denied);
+      if (denied) {
+        assert.equal(isIdentitySessionDenied(error),false);
+        assert.equal(isIdentitySessionContextLost(error),false);
+        await assert.rejects(confirmIdentityRevocation(async()=>{throw error}),actual=>actual===error);
+      }
+    }
+  }
+  assert.equal(isIdentityPermissionDenied({status:403,code:"FORBIDDEN"}),false);
+});
+
+test("native owner execution has one settlement path for both roles and no raw receipt escape", async () => {
+  const { createNativeIdentitySession } = await import("./index.ts");
+  for (const role of ["customer", "merchant"]) {
+    const owner = "http://127.0.0.1:3211", actorId = "fixture-actor";
+    const key = role === "customer" ? "bthwani.customer.synthetic-identity.v1" : "bthwani.merchant.synthetic-admission.v1";
+    const values = new Map([[key, bearer], [key + ".refresh.v1", rotatedBearer],
+      [key + ".binding.v1", JSON.stringify({ origin: owner, actorId })]]);
+    const original = new Map(values);
+    const store = { get: async k => values.get(k) ?? null,
+      put: async () => assert.fail("settlement must not write"), remove: async () => assert.fail("settlement must not retire") };
+    let revoked = false, observations = 0;
+    const refusal = new Error("owner refusal");
+    const sessionExpiresAt = expires();
+    await withFetch(async (_url, options) => {
+      assert.equal(options.method, "GET");
+      assert.equal(options.headers.Authorization, "Bearer " + bearer);
+      observations++;
+      return revoked ? response({ error: "UNAUTHORIZED" }, 401) : response({ actorId, role, sessionExpiresAt });
+    }, async () => {
+      const native = createNativeIdentitySession(store, owner, role);
+      assert.equal("current" in native, false);
+      assert.equal("confirmCurrent" in native, false);
+      const signal = new AbortController().signal;
+      const success = await native.executeOwner(signal, async (credential, actor) => {
+        assert.equal(credential, bearer);
+        assert.equal(actor, actorId);
+        return "owner receipt";
+      }, actorId);
+      assert.deepEqual(success, { kind: "settled", actorId, expiresAt: Date.parse(sessionExpiresAt), outcome: { ok: true, value: "owner receipt" } });
+      assert.equal(observations, 2);
+      const rejected = await native.executeOwner(signal, async () => { throw refusal; }, actorId);
+      assert.deepEqual(rejected, { kind: "settled", actorId, expiresAt: Date.parse(sessionExpiresAt), outcome: { ok: false, error: refusal } });
+      assert.equal(observations, 4);
+      const denied = await native.executeOwner(signal, async () => { revoked = true; throw refusal; }, actorId);
+      assert.deepEqual(denied, { kind: "settlement-denied" });
+      assert.equal(observations, 6);
+    });
+    assert.deepEqual(values, original);
+  }
+});
+
+test("Identity exchange retires a regressed clock without confirming a read or command", async t => {
+  const { ownerRequest } = await import("./transport.ts");
+  const origin = "http://127.0.0.1:3211";
+  const credential = Buffer.alloc(32, 9).toString("base64url");
+  let now = 100;
+  let ownerSignal;
+  let cancelled = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    ownerSignal = init.signal;
+    now = 90;
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }),
+      { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  });
+  for (const method of ["GET", "DELETE"]) {
+    now = 100;
+    const caller = new AbortController();
+    await assert.rejects(ownerRequest(origin, "/v1/sessions/current", credential, method, method === "GET" ? 200 : 204, caller.signal),
+      { code: method === "GET" ? "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN" });
+    assert.equal(ownerSignal.aborted, true);
+    assert.equal(caller.signal.aborted, false);
+  }
+  assert.equal(cancelled, 2);
+});
+
+test("acknowledged enrollment with an expired refresh receipt cannot publish or revoke the installed generation", async t => {
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  const next = Buffer.alloc(32, 39).toString("base64url");
+  const current = { ...principal(), sessionExpiresAt: new Date(wall + 60_000).toISOString() };
+  const calls = [];
+  let acknowledged = 0;
+  await withFetch(async (url, options) => {
+    calls.push(options.method);
+    if (new URL(url).pathname === "/v1/sessions/current") return response(current);
+    if (options.method === "POST") return response({ refreshToken: next, refreshExpiresAt: new Date(wall + 500).toISOString() }, 201);
+    assert.fail("acknowledged generation was revoked");
+  }, () => rejectsAs(() => readPersistentIdentityRole(origin, bearer, null, "customer",
+    new AbortController().signal, async () => assert.fail("unexpected rotation"), async () => {
+      acknowledged++;
+      mono += 501;
+      wall -= 10000;
+      return true;
+    }), 0, "OWNER_RESPONSE_STALE"));
+  assert.equal(acknowledged, 1);
+  assert.deepEqual(calls, ["GET", "POST"]);
+});
+
+test("browser build destination defaults only when absent and never repairs explicit settings", async () => {
+  const { resolveIdentityBrowserOrigin } = await import("./index.ts");
+  assert.equal(resolveIdentityBrowserOrigin(undefined), "http://identity.bthwani.localhost:3211");
+  for (const configured of ["", "http://identity.bthwani.localhost:4219", "http://foreign.invalid:3219", " http://identity.bthwani.localhost:3211", "http://identity.bthwani.localhost:3211/path"]) {
+    assert.equal(resolveIdentityBrowserOrigin(configured), configured);
+  }
+});
+
+test("all browser credential handoffs require exact installed family and the earliest issued deadline", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const locations = {customer:"http://customer.bthwani.localhost:8081",merchant:"http://merchant.bthwani.localhost:8082",captain:"http://captain.bthwani.localhost:8083",operator:"http://localhost:13000"};
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const otherFamily = "11234567-89ab-4def-8123-456789abcdef";
+  const guest = {enabled:true,session:null,familyId:null,renewalRequired:false};
+  let wall = Date.now(), mono = 100;
+  t.mock.method(Date,"now",()=>wall);
+  t.mock.method(performance,"now",()=>mono);
+  for (const role of Object.keys(locations)) {
+    Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:locations[role]}});
+    for (const action of ["issue","renew"]) {
+      for (const result of ["longer","shorter","missing","replacement","foreign","pending","expired","aborted"]) {
+        wall = Date.now() + 100000; mono += 100000;
+        const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211",role);
+        const original = { ...principal(),role,sessionExpiresAt:new Date(wall+1000).toISOString() };
+        const issued = {enabled:true,session:original,familyId,renewalRequired:false};
+        const starting = action === "renew" ? {...guest,renewalRequired:true} : guest;
+        let installed = {...issued,session:{...original,sessionExpiresAt:new Date(wall+(result==="shorter"?500:60000)).toISOString()}};
+        if(result==="missing") installed=guest;
+        if(result==="replacement") installed={...installed,familyId:otherFamily};
+        if(result==="foreign") installed={...installed,session:{...installed.session,actorId:"foreign"}};
+        if(result==="pending") installed={...installed,renewalRequired:true};
+        const controller = new AbortController();
+        const trace=[];
+        let wrote=false;
+        const run=()=>action==="renew"?client.renew(controller.signal):role==="operator"?
+          client.verifyPasskey({ceremonyId:passkeyTestToken,credential:{id:"id",rawId:"id",type:"public-key",response:{}}},controller.signal):
+          client.verify("a".repeat(48),"123456",controller.signal);
+        await withFetch(async (_url,init)=>{
+          trace.push(init.method);
+          if(init.method==="POST"){wrote=true;return response(issued);}
+          if(!wrote)return response(starting);
+          if(result==="expired"){mono+=1001;wall-=10000;}
+          if(result==="aborted")controller.abort();
+          return response(installed);
+        },async()=>{
+          if(result==="longer"||result==="shorter"){
+            const value=await run();
+            const session=action==="renew"?value.session:value;
+            assert.deepEqual(session,{...original,familyId,sessionExpiresAt:result==="shorter"?installed.session.sessionExpiresAt:original.sessionExpiresAt});
+          }else await rejectsAs(run,0,"OPERATION_RESULT_UNKNOWN");
+        });
+        assert.deepEqual(trace,["GET","POST","GET"],role+" "+action+" "+result);
+      }
+    }
   }
 });

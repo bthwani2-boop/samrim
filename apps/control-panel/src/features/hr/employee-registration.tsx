@@ -1,18 +1,29 @@
 "use client";
-
 import {
   claimEmployeeRegistration,
+  createBrowserEmployees, dshDevelopmentBrowserOrigin,
   type EmployeeRegistrationDraft,
+  type EmployeeRegistrationOutcome,
   type EmployeeRegistrationRecovery,
-  type EmployeeRegistrationRecoveryPort,
-  normalizeEmployeeRegistrationDraft,
+  employeeRegistrationErrorOutcome,
   openEmployeeRegistrationRecovery,
   settleEmployeeRegistration,
 } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
+import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
+import Link from "next/link";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
-import type { EmployeeRegistrationResult } from "./register-employee-action";
 
+type EmployeeRegistrationResult =
+  | { status: "confirmed"; id: string; message: string }
+  | { status: Exclude<EmployeeRegistrationOutcome, "confirmed">; message: string };
+
+const registrationRecoveryPort = {
+  ...browserRecoveryStorage,
+  lock: <T,>(key: string, action: () => Promise<T>) => withBrowserRecoveryLock(key, undefined, action),
+};
 const fields = [
   { name: "displayName", label: "الاسم الكامل" },
   { name: "department", label: "القسم" },
@@ -28,18 +39,6 @@ const recoveryUnavailable: EmployeeRegistrationResult = {
   status: "unknown",
   message: "تعذر استعادة هوية التسجيل. أعد فتح الصفحة قبل المتابعة.",
 };
-const recoveryPort: EmployeeRegistrationRecoveryPort = {
-  read: async key => window.localStorage.getItem(key),
-  write: async (key, value) => { window.localStorage.setItem(key, value); },
-  lock: (key, action) => {
-    if (!window.navigator.locks) return Promise.reject(new Error("Cross-tab recovery lock unavailable"));
-    return window.navigator.locks.request(key, action);
-  },
-  digest: async value => Array.from(new Uint8Array(await window.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value))),
-    byte => byte.toString(16).padStart(2, "0")).join(""),
-  randomUUID: () => window.crypto.randomUUID(),
-};
-
 type RegistrationView = Readonly<{
   draft: EmployeeRegistrationDraft;
   recovery: EmployeeRegistrationRecovery | null;
@@ -49,6 +48,7 @@ type RegistrationView = Readonly<{
 }>;
 type RegistrationSession = {
   actorId: string;
+  familyId: string;
   controller: AbortController;
   view: RegistrationView;
 };
@@ -62,13 +62,14 @@ function isTerminal(result: EmployeeRegistrationResult | null) {
 }
 
 export default function EmployeeRegistration({
-  actorId, submit,
-}: Readonly<{ actorId: string; submit: (operationId: string, form: FormData) => Promise<EmployeeRegistrationResult> }>) {
+  session: identitySession,
+}: Readonly<{ session: BrowserIdentitySession }>) {
+  const actorId = identitySession.actorId;
   const [view, setView] = useState(initialView);
   const activeSession = useRef<RegistrationSession | null>(null);
 
   useLayoutEffect(() => {
-    const session: RegistrationSession = { actorId, controller: new AbortController(), view: initialView };
+    const session: RegistrationSession = { actorId, familyId: identitySession.familyId, controller: new AbortController(), view: initialView };
     activeSession.current = session;
     setView(initialView);
 
@@ -78,7 +79,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(recoveryPort, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });
@@ -89,7 +90,7 @@ export default function EmployeeRegistration({
       session.controller.abort();
       if (activeSession.current === session) activeSession.current = null;
     };
-  }, [actorId]);
+  }, [actorId, identitySession.familyId]);
 
   function publish(session: RegistrationSession, next: RegistrationView) {
     if (activeSession.current !== session || session.controller.signal.aborted) return false;
@@ -100,7 +101,7 @@ export default function EmployeeRegistration({
 
   function currentSession() {
     const session = activeSession.current;
-    if (!session || session.actorId !== actorId || session.view !== view || session.controller.signal.aborted ||
+    if (!session || session.actorId !== actorId || session.familyId !== identitySession.familyId || session.view !== view || session.controller.signal.aborted ||
       session.view.pending || isTerminal(session.view.result) || !session.view.recovery) return null;
     return session;
   }
@@ -113,7 +114,7 @@ export default function EmployeeRegistration({
     publish(session, { ...view, pending: true });
 
     try {
-      const claimed = await claimEmployeeRegistration(recoveryPort, view.recovery, view.draft, signal);
+      const claimed = await claimEmployeeRegistration(registrationRecoveryPort, view.recovery, view.draft, signal);
       if (signal.aborted) return;
       if (claimed.status !== "claimed") {
         publish(session, {
@@ -130,21 +131,30 @@ export default function EmployeeRegistration({
         return;
       }
 
-      const draft = normalizeEmployeeRegistrationDraft(claimed.input);
+      const { operationId: _operationId, ...draft } = claimed.input;
       if (!publish(session, { ...session.view, draft, recovery: claimed.recovery, locked: true })) return;
-      const form = new FormData();
-      for (const field of fields) form.set(field.name, claimed.input[field.name]);
-
       let outcome: EmployeeRegistrationResult;
-      try { outcome = await submit(claimed.input.operationId, form); }
-      catch { outcome = unknownResult; }
+      const lifetime = AbortSignal.any([signal, AbortSignal.timeout(10000)]);
+      try {
+        lifetime.throwIfAborted();
+        const owner = createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, identitySession, { kind: "company" });
+        const id = (await owner.register(claimed.input, lifetime)).value;
+        lifetime.throwIfAborted();
+        outcome = { status: "confirmed", id, message: "تم تأكيد حفظ سجل الموظف لدى DSH." };
+      } catch (error) {
+        const status = lifetime.aborted ? "unknown" : employeeRegistrationErrorOutcome(error);
+        if (status === "invalid") outcome = { status, message: "راجع الاسم والقسم والمسمى الوظيفي وتاريخ بداية العمل." };
+        else if (status === "denied") outcome = { status, message: "لم تعد الجلسة أو صلاحية الموظفين سارية." };
+        else if (status === "conflict") outcome = { status, message: "استُخدم هذا الطلب ببيانات مختلفة. راجع قائمة الموظفين قبل إنشاء طلب جديد." };
+        else outcome = { status: "unknown", message: "لم يصل تأكيد الحفظ من DSH. أعد إرسال الطلب الأصلي دون تعديل البيانات أو مغادرة الصفحة." };
+      }
       if (outcome.status === "invalid" && claimed.replay) outcome = unknownResult;
 
       // Once dispatched, reconcile the original generation even if its screen has departed.
       // Never publish the result or navigate on behalf of a replacement session.
       let settled: EmployeeRegistrationRecovery;
       try {
-        settled = await settleEmployeeRegistration(recoveryPort, claimed.recovery, outcome.status, claimed.replay);
+        settled = await settleEmployeeRegistration(registrationRecoveryPort, claimed.recovery, outcome.status, claimed.replay);
       } catch {
         if (outcome.status === "confirmed") {
           publish(session, { ...session.view, draft: emptyDraft, pending: false, recovery: null, result: outcome });
@@ -202,7 +212,7 @@ export default function EmployeeRegistration({
         </fieldset>
       )}
       {result ? <p role={result.status === "confirmed" ? "status" : "alert"}>{result.message}</p> : null}
-      {result?.status === "confirmed" && <a href={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</a>}
+      {result?.status === "confirmed" && <Link prefetch={false} href={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</Link>}
     </form>
   );
 }

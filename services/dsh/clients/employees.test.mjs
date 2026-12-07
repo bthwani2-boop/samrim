@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  DshPublicError, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId,
+  createBrowserEmployees, DshPublicError, getCompanyEmployee, getCompanyEmployeeRegistrationAudit, isCompanyEmployeeId,
   listCompanyEmployees, registerCompanyEmployee,
 } from "./index.ts";
 
@@ -445,9 +445,9 @@ test("employee recovery preserves newer generations and confirms settlement only
   assert.equal(writes, 0);
   const first = await claimEmployeeRegistration(port, initial, draft);
   for (const outcome of ["denied", "conflict", "unknown"]) {
-    assert.equal(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
+    assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, outcome, false), first.recovery);
   }
-  assert.equal(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
+  assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "invalid", true), first.recovery);
   const settled = await settleEmployeeRegistration(port, first.recovery, "confirmed", false);
   assert.deepEqual(await settleEmployeeRegistration(port, first.recovery, "confirmed", true), settled);
   assert.equal(writes, 2);
@@ -556,4 +556,253 @@ test("employee correction receipt is identical at direct and browser projection 
   body = { items: [event], nextBeforeVersion: null };
   await rejects(() => listMerchantEmployeeProfileChanges(owner, token, "store-a", id(1), 2), 502, "OWNER_RESPONSE_INVALID");
   assert.equal(calls.at(-1).url.search, "?beforeVersion=2");
+});
+
+for(const role of ["merchant","operator"]) test(role+" browser employee operations admit exact grants and retire replaced session families",async t=>{
+  const identity="http://identity.bthwani.localhost:3211",dsh="http://dsh.bthwani.localhost:3212";
+  const previous=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:role==="merchant"?"http://merchant.bthwani.localhost:8082":"http://localhost:13000"}});
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const actorId=role+"-a",store="store-a",familyId=id(101),successor=id(102);
+  const session={actorId,role,familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const sdk=createBrowserEmployees(identity,dsh,session,role==="merchant"?{kind:"merchant",storeId:store}:{kind:"company"});
+  const signal=()=>new AbortController().signal;
+  const grant=Buffer.alloc(68,7).toString("base64url");
+  const record=employee(1);
+  const registration={operationId:id(50),displayName:record.displayName,department:record.department,jobTitle:record.jobTitle,startDate:record.startDate};
+  const audit={employeeId:record.id,registeredByActorId:actorId,recordedAt:"2026-12-06T00:00:00Z"};
+  const before={displayName:record.displayName,department:record.department,jobTitle:record.jobTitle};
+  const change={expectedVersion:1,profile:{...before,jobTitle:"Supervisor"},reason:"Correct title"};
+  const event={employeeId:record.id,version:2,changedByActorId:actorId,recordedAt:audit.recordedAt,reason:change.reason,before,after:change.profile};
+  const path=role==="merchant"?"/v1/stores/"+store+"/employees":"/v1/operators/employees";
+  const op=name=>role==="merchant"?name:name.replace("Merchant","Company");
+  const rows=[
+    [op("listMerchantEmployees"),"GET",path+"?endState=NO_END_DATE",undefined,{items:[record],nextCursor:null},()=>sdk.list(signal(),undefined,"NO_END_DATE")],
+    [op("listMerchantEmployees"),"GET",path+"?cursor="+id(0)+"&endState=NO_END_DATE",undefined,{items:[record],nextCursor:null},()=>sdk.list(signal(),id(0),"NO_END_DATE")],
+    [op("getMerchantEmployee"),"GET",path+"/"+record.id,undefined,record,()=>sdk.detail(record.id,signal())],
+    [op("getMerchantEmployeeRegistrationAudit"),"GET",path+"/"+record.id+"/registration-audit",undefined,audit,()=>sdk.audit(record.id,signal())],
+    [op("registerMerchantEmployee"),"POST",path,registration,{id:record.id},()=>sdk.register(registration,signal())],
+    [op("changeMerchantEmployeeProfile"),"PATCH",path+"/"+record.id,change,event,()=>sdk.correct(record.id,change,signal())],
+    [op("listMerchantEmployeeProfileChanges"),"GET",path+"/"+record.id+"/profile-changes",undefined,{items:[event],nextBeforeVersion:null},()=>sdk.history(record.id,signal())],
+    [op("listMerchantEmployeeProfileChanges"),"GET",path+"/"+record.id+"/profile-changes?beforeVersion=3",undefined,{items:[event],nextBeforeVersion:null},()=>sdk.history(record.id,signal(),3)],
+  ];
+  let row,current=familyId,mode="valid",sent=0;
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return json({enabled:true,renewalRequired:false,session:{actorId,role,sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],role+":"+actorId+":"+familyId);
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+row[2]);assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost")throw Error("lost owner acknowledgement");
+    if(mode==="replace")current=successor;
+    return json(row[4]);
+  });
+  for (const invalid of ["../other", null, {}, 1]) assert.throws(()=>sdk.list(signal(),invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  for (const invalid of ["OTHER", null, {}]) assert.throws(()=>sdk.list(signal(),undefined,invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  for (const invalid of [1, 0, 2.5, "3", null, NaN, Infinity]) assert.throws(()=>sdk.history(record.id,signal(),invalid),{code:"EMPLOYEE_QUERY_INVALID"});
+  assert.equal(sent,0);
+  for(row of rows){
+    const result=await row[5]();
+    assert.deepEqual(result.value,row[0]===op("registerMerchantEmployee")?record.id:row[4]);
+  }
+  row=rows.find(entry=>entry[0]===op("registerMerchantEmployee"));mode="lost";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replace";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[5](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
+});
+
+test("employee admission captures exact own data before validating or dispatching", async t => {
+  const { parseEmployeePage, parseEmployeeDetail, validEmployeeRegistration } = await import("./employees.ts");
+  let evaluated = 0;
+  const row = employee(1);
+  const getter = Object.defineProperty({ ...row }, "displayName", { enumerable: true, get() { evaluated++; return row.displayName; } });
+  for (const bad of [getter, Object.assign(Object.create({ version: 1 }), row), Object.defineProperty({...row}, "secret", {value: "hidden"}), {...row, [Symbol("private")]: true}]) {
+    assert.throws(() => parseEmployeeDetail(bad, row.id), { code: "OWNER_RESPONSE_INVALID" });
+    assert.throws(() => parseEmployeePage({items:[bad], nextCursor:null}), { code: "OWNER_RESPONSE_INVALID" });
+  }
+  assert.throws(() => parseEmployeePage({items:new Array(1), nextCursor:null}), {code:"OWNER_RESPONSE_INVALID"});
+  const detached = parseEmployeeDetail(row,row.id);
+  assert.notEqual(detached,row);
+  const draft = {operationId:id(2),displayName:"Employee",department:"Operations",jobTitle:"Coordinator",startDate:"2026-11-20"};
+  const network = t.mock.method(globalThis,"fetch",async()=>assert.fail("invalid registration reached owner"));
+  for(const bad of [Object.defineProperty({...draft},"displayName",{enumerable:true,get(){evaluated++;return draft.displayName;}}),Object.assign(Object.create({}),draft),{...draft,[Symbol("private")]:true}]) {
+    assert.equal(validEmployeeRegistration(bad),false);
+    await rejects(()=>registerCompanyEmployee(owner,token,bad),400,"EMPLOYEE_REGISTRATION_INVALID");
+  }
+  assert.equal(evaluated,0);
+  assert.equal(network.mock.callCount(),0);
+});
+
+test("employee recovery refuses unverified persistence and preserves the original generation", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let raw = null, mode = "drop", writes = 0;
+  const port = {
+    read: async () => raw,
+    write: async (_key, value) => {
+      writes++;
+      if (mode === "drop") return;
+      raw = value;
+      if (mode === "lost") throw new Error("lost acknowledgement");
+    },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(71),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const initial = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  await assert.rejects(dsh.claimEmployeeRegistration(port, initial, draft), /recovery/i);
+  assert.equal(raw, null);
+  mode = "lost";
+  await assert.rejects(dsh.claimEmployeeRegistration(port, initial, draft), /lost acknowledgement/);
+  const pending = raw;
+  mode = "drop";
+  const reopened = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  const replay = await dsh.claimEmployeeRegistration(port, reopened, draft);
+  assert.equal(replay.status, "claimed");
+  assert.equal(replay.input.operationId, id(71));
+  assert.equal(writes, 2);
+  await assert.rejects(dsh.settleEmployeeRegistration(port, replay.recovery, "confirmed", true), /recovery/i);
+  assert.equal(raw, pending);
+  mode = "save";
+  const settled = await dsh.settleEmployeeRegistration(port, replay.recovery, "confirmed", true);
+  assert.equal(settled.attempt.settled, true);
+  assert.deepEqual(JSON.parse(raw), settled.attempt);
+});
+
+test("employee recovery rejects generation changes during claim and settlement", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  let raw = null, replacement = null, reads = 0, drift = false, writes = 0;
+  const port = {
+    read: async () => { const value = raw; if (drift && ++reads === 1) raw = replacement; return value; },
+    write: async (_key, value) => { writes++; raw = value; },
+    lock: async (_key, action) => action(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(72),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const initial = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  replacement = JSON.stringify({ fingerprint: await port.digest("other"), operationId: id(73) });
+  drift = true;
+  assert.equal((await dsh.claimEmployeeRegistration(port, initial, draft)).status, "changed");
+  assert.equal(raw, replacement);
+  assert.equal(writes, 0);
+  drift = false; raw = null;
+  const claim = await dsh.claimEmployeeRegistration(port, initial, draft);
+  assert.equal(claim.status, "claimed");
+  drift = true; reads = 0;
+  await assert.rejects(dsh.settleEmployeeRegistration(port, claim.recovery, "confirmed", false), /changed/);
+  assert.equal(raw, replacement);
+  assert.equal(writes, 1);
+});
+
+test("employee recovery uses the original draft snapshot during legacy fingerprint matching", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  const hash = value => createHash("sha256").update(value).digest("hex");
+  const draft = { displayName: "\uFEFFDifferent\uFEFF", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const legacy = { ...draft, displayName: "Employee" };
+  const raw = JSON.stringify({ fingerprint: hash(JSON.stringify(Object.values(legacy))), operationId: id(74) });
+  let mutate = false;
+  const port = {
+    read: async () => raw,
+    write: async () => assert.fail("legacy retry must not write"),
+    lock: async (_key, action) => action(),
+    digest: async value => { if (mutate) draft.displayName = "\uFEFFEmployee\uFEFF"; return hash(value); },
+    randomUUID: () => assert.fail("legacy retry must not allocate"),
+  };
+  const recovery = await dsh.openEmployeeRegistrationRecovery(port, "company", "actor-a");
+  mutate = true;
+  assert.equal((await dsh.claimEmployeeRegistration(port, recovery, draft)).status, "mismatch");
+});
+
+test("employee recovery captures one immutable scope before hashing, locking or settling", async () => {
+  const dsh = await import("./index.ts");
+  const { createHash } = await import("node:crypto");
+  const records = new Map();
+  const effects = [];
+  const port = {
+    read: async key => { effects.push(["read", key]); return records.get(key) ?? null; },
+    write: async (key, value) => { effects.push(["write", key]); records.set(key, value); },
+    lock: async (key, action) => { effects.push(["lock", key]); return action(); },
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => id(75),
+  };
+  const draft = { displayName: "Employee", department: "Ops", jobTitle: "Role", startDate: "2026-11-20" };
+  const a = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-a");
+  const b = await dsh.openEmployeeRegistrationRecovery(port, "merchant", "actor-b");
+  const first = await dsh.claimEmployeeRegistration(port, a, draft);
+  await dsh.claimEmployeeRegistration(port, b, draft);
+  assert.ok(Object.isFrozen(first) && Object.isFrozen(first.recovery) && Object.isFrozen(first.recovery.attempt) && Object.isFrozen(first.input));
+  let reads = 0;
+  const forged = { get key() { return ++reads === 1 ? a.key : b.key; }, attempt: first.recovery.attempt };
+  effects.length = 0;
+  await assert.rejects(dsh.settleEmployeeRegistration(port, forged, "confirmed", false), /recovery scope/);
+  await assert.rejects(dsh.claimEmployeeRegistration(port, forged, draft), /recovery scope/);
+  assert.equal(reads, 0);
+  assert.deepEqual(effects, []);
+  const invalidDraft = { ...draft, get displayName() { reads++; return draft.displayName; } };
+  assert.equal((await dsh.claimEmployeeRegistration(port, first.recovery, invalidDraft)).status, "invalid");
+  assert.equal(reads, 0);
+  assert.deepEqual(effects, []);
+  const mutable = { key: a.key, attempt: { ...first.recovery.attempt } };
+  const switchingPort = { ...port, lock: async (key, action) => { mutable.key = b.key; mutable.attempt.operationId = id(76); return port.lock(key, action); } };
+  const settled = await dsh.settleEmployeeRegistration(switchingPort, mutable, "confirmed", false);
+  assert.equal(settled.key, a.key);
+  assert.equal(JSON.parse(records.get(a.key)).settled, true);
+  assert.equal(JSON.parse(records.get(b.key)).settled, undefined);
+  assert.ok(effects.every(([, key]) => key === a.key));
+});
+
+test("joined employee detail retains the earliest settled lifetime and refuses an elapsed first receipt", async t => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const identity = "http://identity.bthwani.localhost:3211", dsh = "http://dsh.bthwani.localhost:3212";
+  const start = Date.parse("2026-12-06T12:00:00Z");
+  let mono = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  t.mock.method(performance, "now", () => mono);
+  const actorId = "merchant-a", familyId = id(101), storeId = "store-a";
+  const record = employee(1);
+  const audit = { employeeId: record.id, registeredByActorId: actorId, recordedAt: "2026-12-06T00:00:00Z" };
+  const session = { actorId, role: "merchant", familyId, sessionExpiresAt: new Date(start + 60000).toISOString() };
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const path = dsh + "/v1/stores/" + storeId + "/employees/" + record.id;
+  let phase = "initial", advance = false;
+  const ownerCalls = [], checks = [];
+  t.mock.method(globalThis, "fetch", async (raw, init) => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") {
+      const expiresAt = phase === "first-settlement" ? new Date(start + 2000).toISOString() : session.sessionExpiresAt;
+      if (phase === "first-settlement") phase = "audit-admission";
+      return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: expiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") return json({ grant, expiresAt: new Date(start + 15000).toISOString() });
+    assert.equal(init.headers.Authorization, "Bearer " + grant);
+    ownerCalls.push(url);
+    if (url === path) { phase = "first-settlement"; return json(record); }
+    assert.equal(url, path + "/registration-audit");
+    phase = "audit-settlement";
+    if (advance) mono = 2001;
+    return json(audit);
+  });
+  const sdk = createBrowserEmployees(identity, dsh, session, { kind: "merchant", storeId });
+  const signal = () => new AbortController().signal;
+  const current = expiresAt => checks.push(expiresAt);
+  assert.deepEqual(await sdk.detailWithAudit(record.id, signal(), current), { value: { employee: record, audit }, expiresAt: start + 2000 });
+  assert.deepEqual(checks, [undefined, start + 2000, start + 2000]);
+  phase = "initial";
+  advance = true;
+  await assert.rejects(sdk.detailWithAudit(record.id, signal(), current), { code: "OWNER_RESPONSE_STALE" });
+  assert.deepEqual(ownerCalls, [path, path + "/registration-audit", path, path + "/registration-audit"]);
 });

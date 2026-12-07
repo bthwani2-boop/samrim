@@ -84,3 +84,175 @@ func TestOrderReadMissingOwnerConfiguration(t *testing.T) {
 		})
 	}
 }
+
+type operationsIdentity struct {
+	orderIdentity
+	check func(string, string, string) error
+}
+
+func (i operationsIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
+	return i.check(token, actor, permission)
+}
+
+func TestOrderPreparationRequiresCurrentOperationsPermission(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	for _, tc := range []struct {
+		name   string
+		err    error
+		status int
+	}{
+		{"denied", identityaccess.ErrForbidden, http.StatusForbidden},
+		{"revoked", identityaccess.ErrUnauthorized, http.StatusUnauthorized},
+		{"unavailable", identityaccess.ErrIdentityUnavailable, http.StatusServiceUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			checks := 0
+			identity := operationsIdentity{orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+				return identityaccess.VerifiedActor{Subject: "ops-a", Role: identityaccess.OperatorRole}, nil
+			}, check: func(gotToken, actor, permission string) error {
+				checks++
+				if gotToken != token || actor != "ops-a" || permission != "operations" {
+					t.Fatalf("wrong permission query for %s, %s", actor, permission)
+				}
+				return tc.err
+			}}
+			mux := http.NewServeMux()
+			mux.Handle(PreparationPath, NewPreparationHandler(new(sql.DB), "dsh_test_proof", identity))
+			r := httptest.NewRequest(http.MethodGet, "/v1/stores/store-a/orders/order-"+strings.Repeat("0", 32)+"/preparation", nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			w := httptest.NewRecorder()
+			mux.ServeHTTP(w, r)
+			if w.Code != tc.status || checks != 1 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("got %d %s, permission checks %d", w.Code, w.Body, checks)
+			}
+		})
+	}
+}
+
+type orderBrowserIdentity struct {
+	orderIdentity
+	resolve func(context.Context, string, string) (identityaccess.VerifiedActor, error)
+}
+
+func (i orderBrowserIdentity) ResolveBrowserOwnerGrant(ctx context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
+	return i.resolve(ctx, token, operation)
+}
+
+func TestBrowserOrderReadsUseOnlyExactCustomerGrant(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, route := range []struct {
+		path, pattern, operation string
+		handler                  func(*sql.DB, string, sessionResolver) http.Handler
+	}{
+		{CustomerDirectoryPath, CustomerDirectoryPath, "listCurrentCustomerOrders", NewCustomerDirectoryHandler},
+		{"/v1/stores/store-a/orders/order-" + strings.Repeat("0", 32) + "/preparation", PreparationPath, "readOrderPreparation", NewPreparationHandler},
+		{"/v1/stores/store-a/orders", MerchantDirectoryPath, "", NewMerchantDirectoryHandler},
+	} {
+		t.Run(route.path, func(t *testing.T) {
+			for _, decision := range []struct {
+				name   string
+				actor  identityaccess.VerifiedActor
+				err    error
+				status int
+			}{
+				{name: "revoked", err: identityaccess.ErrUnauthorized, status: 401},
+				{name: "forbidden", err: identityaccess.ErrForbidden, status: 403},
+				{name: "unavailable", err: identityaccess.ErrIdentityUnavailable, status: 503},
+				{name: "foreign role", actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}, status: 403},
+				{name: "malformed principal", actor: identityaccess.VerifiedActor{Role: identityaccess.CustomerRole}, status: 503},
+			} {
+				t.Run(decision.name, func(t *testing.T) {
+					calls := 0
+					identity := orderBrowserIdentity{
+						orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+							t.Fatal("browser grant entered native resolver")
+							return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+						},
+						resolve: func(_ context.Context, got, operation string) (identityaccess.VerifiedActor, error) {
+							calls++
+							if got != token || operation != route.operation {
+								t.Fatal("wrong browser grant purpose", operation)
+							}
+							return decision.actor, decision.err
+						},
+					}
+					mux := http.NewServeMux()
+					mux.Handle(route.pattern, route.handler(new(sql.DB), "dsh_test_proof", identity))
+					req := httptest.NewRequest(http.MethodGet, route.path, nil)
+					req.Header.Set("Authorization", "Bearer "+token)
+					req.Header.Set("X-Bthwani-Owner-Operation", "replaceCurrentCustomerCart")
+					rec := httptest.NewRecorder()
+					mux.ServeHTTP(rec, req)
+					want, callsWant := decision.status, 1
+					if route.operation == "" {
+						want, callsWant = 401, 0
+					}
+					if rec.Code != want || calls != callsWant || rec.Header().Get("Cache-Control") != "no-store" {
+						t.Fatalf("status=%d calls=%d want=%d/%d", rec.Code, calls, want, callsWant)
+					}
+				})
+			}
+			t.Run("ambiguous credential", func(t *testing.T) {
+				identity := orderIdentity(func(context.Context, string) (identityaccess.VerifiedActor, error) {
+					t.Fatal("ambiguous credentials reached native resolver")
+					return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+				})
+				mux := http.NewServeMux()
+				mux.Handle(route.pattern, route.handler(new(sql.DB), "dsh_test_proof", identity))
+				req := httptest.NewRequest(http.MethodGet, route.path, nil)
+				req.Header.Add("Authorization", "Bearer "+token)
+				req.Header.Add("Authorization", "Bearer "+base64.RawURLEncoding.EncodeToString(make([]byte, 32)))
+				rec := httptest.NewRecorder()
+				mux.ServeHTTP(rec, req)
+				if rec.Code != 401 {
+					t.Fatalf("ambiguous credential admitted: %d", rec.Code)
+				}
+			})
+		})
+	}
+}
+
+func TestOperatorBrowserPreparationUsesCurrentExactGrantOnly(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name   string
+		kind   orderReadKind
+		op     string
+		role   identityaccess.ActorRole
+		err    error
+		want   bool
+		status int
+	}{
+		{"preparation", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, nil, true, 200},
+		{"customer directory", customerDirectoryRead, "listCurrentCustomerOrders", identityaccess.OperatorRole, nil, false, 403},
+		{"merchant directory", merchantDirectoryRead, "readOrderPreparation", identityaccess.OperatorRole, nil, false, 403},
+		{"withdrawn", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrForbidden, false, 403},
+		{"expired", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrUnauthorized, false, 401},
+		{"unavailable", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrIdentityUnavailable, false, 503},
+		{"foreign role", preparationRead, "readOrderPreparation", identityaccess.MerchantRole, nil, false, 403},
+		{"customer", preparationRead, "readOrderPreparation", identityaccess.CustomerRole, nil, true, 200},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			identity := orderBrowserIdentity{orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+				t.Fatal("native credential resolution")
+				return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+			},
+				resolve: func(_ context.Context, got, operation string) (identityaccess.VerifiedActor, error) {
+					calls++
+					if got != token || operation != tc.op {
+						t.Fatal("wrong owner purpose", operation)
+					}
+					return identityaccess.VerifiedActor{Subject: "actor-a", Role: tc.role}, tc.err
+				}}
+			w := httptest.NewRecorder()
+			actor, ok := verifyOrderViewer(t.Context(), w, identity, orderReadCredential{token: token, operation: tc.op}, tc.kind)
+			if ok != tc.want || w.Code != tc.status || calls != 1 {
+				t.Fatalf("admission=%t status=%d calls=%d", ok, w.Code, calls)
+			}
+			if ok && actor.Role != tc.role {
+				t.Fatal("wrong owner actor")
+			}
+		})
+	}
+}

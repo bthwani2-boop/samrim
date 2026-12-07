@@ -1,65 +1,108 @@
-import { isIdentityActorId } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, ownerDateTimeParts, trimOwnerWhitespace } from "./client-core.ts";
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isDateTime, ownerDateTimeParts, ownerTimestampFitsStorage } from "./owner-datetime.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isDshOperationId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 
 /** DSH owns Store availability; the same wire contract serves native and browser projections. */
-export interface StoreWeeklyWindow {
+export type StoreWeeklyWindow = Readonly<{
   weekday: number;
   opens: number;
   closes: number;
-}
-export interface StoreOperationalAvailability {
+}>;
+export type StoreOperationalAvailability = Readonly<{
   storeId: string;
   timezone: string;
-  weekly: StoreWeeklyWindow[] | null;
+  weekly: readonly StoreWeeklyWindow[] | null;
   pausedUntil?: string;
   preparationMinutes: number;
   version: number;
   actingActorId: string;
   reason: string;
-}
-export interface StoreOperationalChange {
+}>;
+export type StoreOperationalChange = Readonly<{
   operationId: string;
   expectedVersion: number;
-  weekly: StoreWeeklyWindow[];
+  weekly: readonly StoreWeeklyWindow[];
   pausedUntil?: string | null;
   preparationMinutes: number;
   reason: string;
-}
-export interface StoreOperationalResult {
+}>;
+export type StoreOperationalResult = Readonly<{
   availability: StoreOperationalAvailability;
   replay: boolean;
-}
+}>;
 
-/** Domain keys are admitted on the canonical plain JSON snapshot. */
-function record(value: unknown, required: readonly string[], optional: readonly string[] = []): Record<string, unknown> | undefined {
-  const item = ownerRecord(value);
-  if (!item || !required.every(key => Object.hasOwn(item, key)) ||
-      !Object.keys(item).every(key => required.includes(key) || optional.includes(key))) return undefined;
-  return item;
-}
 function integer(value: unknown, min: number, max = Number.MAX_SAFE_INTEGER): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= min && value <= max;
 }
 const dayMinutes = 24 * 60;
 const weekMinutes = 7 * dayMinutes;
 
+/** Local schedule notation is not an instant: 24:00 represents closing midnight. */
+export function formatStoreScheduleMinute(minutes: number): string {
+  if (!integer(minutes, 0, dayMinutes)) throw new RangeError("INVALID_STORE_SCHEDULE_MINUTE");
+  return `${String(Math.floor(minutes / 60)).padStart(2, "0")}:${String(minutes % 60).padStart(2, "0")}`;
+}
+
+export function parseStoreScheduleMinute(value: string, closing: boolean): number | null {
+  const match = /^(\d{1,2}):(\d{2})$/.exec(value);
+  if (!match || match[0] !== value) return null;
+  const hours = Number(match[1]), minutes = Number(match[2]);
+  if (minutes >= 60) return null;
+  const total = hours * 60 + minutes;
+  return integer(total, 0, closing ? dayMinutes : dayMinutes - 1) ? total : null;
+}
+
+/** Presentation-only pause state. Preserve the owner instant's sub-millisecond
+ * precision; an integer millisecond clock reaches expiry at the ceiling.
+ * The owner still independently validates current orderability and changes.
+ */
+export function storePauseActive(pausedUntil: string | undefined, now: number): boolean | null {
+  if (!Number.isSafeInteger(now) || Math.abs(now) > 8.64e15) return null;
+  if (pausedUntil === undefined) return false;
+  if (!isDateTime(pausedUntil) || !ownerTimestampFitsStorage(pausedUntil)) return null;
+  const { wholeSecond, fraction } = ownerDateTimeParts(pausedUntil);
+  const millis = Date.parse(wholeSecond) + Number(fraction.padEnd(3, "0").slice(0, 3));
+  const expiry = millis + (/[1-9]/.test(fraction.slice(3)) ? 1 : 0);
+  return Number.isFinite(expiry) ? now < expiry : null;
+}
+
+/** Bind a new proposal to the action actually presented. An expired or
+ * invalid observation never silently reverses pause/resume. Replays retain
+ * their original command separately; this function only prepares new intent.
+ */
+export function deriveStorePauseChange(pausedUntil: string | undefined, shownPaused: boolean | null,
+  duration: string, now: number, mode: "toggle" | "preserve" = "toggle"): { pausedUntil: string | null } | null {
+  const active = storePauseActive(pausedUntil, now);
+  if (active === null || active !== shownPaused) return null;
+  if (mode === "preserve") return { pausedUntil: active ? pausedUntil ?? null : null };
+  if (active) return { pausedUntil: null };
+  const normalized = duration.replace(/[\u0660-\u0669\u06f0-\u06f9]/g, digit => String(digit.charCodeAt(0) & 15));
+  const match = /^\d{1,6}$/.exec(normalized);
+  if (!match || match[0] !== normalized || Number(normalized) <= 0) return null;
+  const instant = new Date(now + Number(normalized) * 60_000);
+  if (!Number.isFinite(instant.getTime())) return null;
+  const value = instant.toISOString();
+  return isDateTime(value) ? { pausedUntil: value } : null;
+}
+
 /** Mirror DSH ValidateSchedule at the wire boundary, not as orderability
  * authority. The week is cyclic and intervals are half-open: adjacent
  * endpoints are valid, overnight wraps, and equal endpoints are ambiguous.
  * The same immutable snapshot admits requests, reads and historical receipts.
  */
-function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
-  const rows = ownerList(value, weekMinutes);
+function weeklySnapshot(value: unknown): readonly StoreWeeklyWindow[] | null {
+  const rows = captureJsonArray(value, weekMinutes);
   if (!rows) return null;
   const occupied = new Uint8Array(weekMinutes);
   const weekly: StoreWeeklyWindow[] = [];
   for (const row of rows) {
-    const item = ownerRecord(row);
-    if (!item || !exactOwnerKeys(item, ["weekday", "opens", "closes"]) ||
+    const item = captureJsonRecord(row);
+    if (!item || !exactJsonKeys(item, ["weekday", "opens", "closes"]) ||
         !integer(item.weekday, 0, 6) || !integer(item.opens, 0, dayMinutes - 1) ||
         !integer(item.closes, 0, dayMinutes) || item.opens === item.closes) return null;
     const start = item.weekday * dayMinutes + item.opens;
@@ -71,12 +114,11 @@ function weeklySnapshot(value: unknown): StoreWeeklyWindow[] | null {
     }
     weekly.push(Object.freeze({ weekday: item.weekday, opens: item.opens, closes: item.closes }));
   }
-  Object.freeze(weekly);
-  return weekly;
+  return Object.freeze(weekly);
 }
 function commandSnapshot(value: unknown): StoreOperationalChange | null {
-  const item = record(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
-  if (!item || typeof item.operationId !== "string" || !/^[A-Za-z0-9._-]{8,128}$/.test(item.operationId) ||
+  const item = captureJsonRecord(value, ["operationId", "expectedVersion", "weekly", "preparationMinutes", "reason"], ["pausedUntil"]);
+  if (!item || !isDshOperationId(item.operationId) ||
     !integer(item.expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) || !integer(item.preparationMinutes, 0, 1440) ||
     typeof item.reason !== "string" || trimOwnerWhitespace(item.reason).length === 0 ||
     /\p{Cs}/u.test(item.reason) || Array.from(item.reason).length > 300 ||
@@ -90,7 +132,7 @@ function commandSnapshot(value: unknown): StoreOperationalChange | null {
   });
 }
 function availabilitySnapshot(value: unknown, storeId: string): StoreOperationalAvailability | null {
-  const item = record(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
+  const item = captureJsonRecord(value, ["storeId", "timezone", "weekly", "preparationMinutes", "version", "actingActorId", "reason"], ["pausedUntil"]);
   if (!item || !isPublicId(storeId) || item.storeId !== storeId || typeof item.timezone !== "string" ||
     item.timezone.length < 3 || item.timezone.length > 64 || item.timezone === "Local" ||
     (item.pausedUntil !== undefined && !isDateTime(item.pausedUntil)) ||
@@ -100,11 +142,11 @@ function availabilitySnapshot(value: unknown, storeId: string): StoreOperational
     typeof item.reason !== "string" || Array.from(item.reason).length > 300) return null;
   const weekly = item.weekly === null ? null : weeklySnapshot(item.weekly);
   if (weekly === null && item.weekly !== null) return null;
-  return {
+  return Object.freeze({
     storeId, timezone: item.timezone, weekly, preparationMinutes: item.preparationMinutes,
     version: item.version, actingActorId: item.actingActorId, reason: item.reason,
     ...(item.pausedUntil !== undefined ? { pausedUntil: item.pausedUntil } : {}),
-  };
+  });
 }
 export function validStoreOperationalChange(value: unknown): value is StoreOperationalChange {
   return commandSnapshot(value) !== null;
@@ -117,16 +159,11 @@ export function prepareStoreOperationalChange(value: unknown): StoreOperationalC
 }
 export function parseStoreOperationalAvailability(value: unknown, storeId: string): StoreOperationalAvailability {
   const availability = availabilitySnapshot(value, storeId);
-  if (!availability || !fitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (!availability || !ownerTimestampFitsStorage(availability.pausedUntil)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   return availability;
 }
 
-/** PostgreSQL preserves microseconds; historical receipts may contain the
- * original Go nanosecond timestamp, so do not narrow historical replay. */
-function fitsStorage(stamp: string | null | undefined): boolean {
-  return !stamp || ownerDateTimeParts(stamp).significantFraction.length <= 6;
-}
-function sameWeekly(actual: StoreWeeklyWindow[], expected: StoreWeeklyWindow[]): boolean {
+function sameWeekly(actual: readonly StoreWeeklyWindow[], expected: readonly StoreWeeklyWindow[]): boolean {
   if (actual.length !== expected.length) return false;
   const order = (a: StoreWeeklyWindow, b: StoreWeeklyWindow) =>
     a.weekday - b.weekday || a.opens - b.opens || a.closes - b.closes;
@@ -147,7 +184,7 @@ export function confirmStoreOperationalResult(
   value: unknown, storeId: string, change: StoreOperationalChange, actorId?: string,
 ): StoreOperationalResult {
   const command = commandSnapshot(change);
-  const result = record(value, ["availability", "replay"]);
+  const result = captureJsonRecord(value, ["availability", "replay"]);
   const availability = result && availabilitySnapshot(result.availability, storeId);
   const weekly = availability?.weekly;
   if (!command || !result || typeof result.replay !== "boolean" || !availability || !weekly ||
@@ -155,12 +192,12 @@ export function confirmStoreOperationalResult(
     availability.preparationMinutes !== command.preparationMinutes ||
     availability.reason !== trimOwnerWhitespace(command.reason) ||
     (actorId !== undefined && (!isIdentityActorId(actorId) || availability.actingActorId !== actorId)) ||
-    (!result.replay && (!fitsStorage(command.pausedUntil) || !fitsStorage(availability.pausedUntil))) ||
+    (!result.replay && (!ownerTimestampFitsStorage(command.pausedUntil) || !ownerTimestampFitsStorage(availability.pausedUntil))) ||
     !samePause(availability.pausedUntil, command.pausedUntil) ||
     !sameWeekly(weekly, command.weekly)) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return { availability, replay: result.replay };
+  return Object.freeze({ availability, replay: result.replay });
 }
 
 function assertStoreId(storeId: string) {
@@ -187,4 +224,23 @@ export async function updateStoreOperationalAvailability(
   const result = confirmStoreOperationalResult(body, storeId, command, actorId);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   return result;
+}
+
+export function createBrowserStoreAvailability(identityOrigin: string, origin: string, session: BrowserIdentitySession) {
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, origin, session, ["merchant", "operator"]);
+  return {
+    read(storeId: string, signal: AbortSignal) {
+      assertStoreId(storeId);
+      const id = "getStoreOperationalAvailability";
+      return execute(signal, id, dshOperations[id].path.replace("{storeID}", encodeURIComponent(storeId)), undefined,
+        value => parseStoreOperationalAvailability(value, storeId));
+    },
+    save(storeId: string, change: StoreOperationalChange, signal: AbortSignal) {
+      assertStoreId(storeId);
+      const command = prepareStoreOperationalChange(change);
+      const id = "updateStoreOperationalAvailability";
+      return execute(signal, id, dshOperations[id].path.replace("{storeID}", encodeURIComponent(storeId)), command,
+        value => confirmStoreOperationalResult(value, storeId, command, admitted.actorId));
+    },
+  };
 }

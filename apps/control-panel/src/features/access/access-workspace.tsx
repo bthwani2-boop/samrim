@@ -1,21 +1,21 @@
+"use client";
+import { captureJsonRecord } from "@bthwani/http-json";
+import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { isOperatorActorId } from "@bthwani/identity";
-import { redirect } from "next/navigation";
-import { currentOriginalOperatorPermissionState } from "../../server/current-operator-access";
 import styles from "../operator-shell/operator-shell.module.css";
-import { admitsRouteQuery } from "../route-admission/query.ts";
+import { operatorIdentity } from "../session/operator-browser-session";
+import { OperatorOwnerView } from "../session/operator-owner-view";
 import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";
 
-export default async function AccessWorkspace({ searchParams }: Readonly<{
+async function load({ searchParams }: Readonly<{
   searchParams: Promise<{ actorId?: string | string[] }>;
-}>) {
-  const original = await currentOriginalOperatorPermissionState();
-  if (original.status !== "verified") return <OperatorWorkspaceGate
-    hasWorkspace={original.status !== "signed-out"} identityUnavailable={original.status === "unavailable"} />;
-  const query = await searchParams;
-  const admitted = admitsRouteQuery(query, ["actorId"]);
-  const actorId = admitted ? query.actorId : undefined;
-  if (isOperatorActorId(actorId)) redirect(`/access/operators/${actorId}`);
+}>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  if (!browserAccess.originalOperator) return <OperatorWorkspaceGate hasWorkspace />;
+  const permissions = await operatorIdentity.reviewOperatorPermissions(signal, browserAccess.session, browserAccess.session.actorId);
+  const admitted = captureJsonRecord(await searchParams, [], ["actorId"]);
+  const actorId = admitted?.actorId;
+  if (isOperatorActorId(actorId)) window.location.replace(`/access/operators/${actorId}`);
   return (
     <main className={styles.workspace}>
       <h1>الوصول والصلاحيات</h1>
@@ -27,7 +27,9 @@ export default async function AccessWorkspace({ searchParams }: Readonly<{
       </form>
       {(!admitted || actorId !== undefined) && <p role="alert">أدخل معرّف مشغّل صالحًا.</p>}
       <h2>صلاحيات حسابك</h2>
-      <OperatorPermissionSummary permissions={original.permissions} />
+      <OperatorPermissionSummary permissions={permissions} />
     </main>
   );
 }
+
+export default function AccessWorkspace(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

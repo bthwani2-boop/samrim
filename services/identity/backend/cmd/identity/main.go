@@ -121,6 +121,11 @@ func runIdentity(verifyOnly bool) error {
 	}
 	routes := http.NewServeMux()
 	routes.Handle("/health", isolatedHealthHandler(probe))
+	var browserPhone http.Handler
+	var captainAdmission *session.CaptainAdmission
+	var browserSession http.Handler
+	var operatorPasskey *session.OperatorPasskeyAuth
+	var operatorEnrollment session.BrowserOperatorEnrollment
 	if os.Getenv("IDENTITY_SYNTHETIC_PHONE_AUTH") == "true" {
 		ca, err := os.ReadFile(os.Getenv("IDENTITY_SYNTHETIC_PHONE_SMTP_CA"))
 		if err != nil {
@@ -135,6 +140,7 @@ func runIdentity(verifyOnly bool) error {
 		}
 		routes.Handle(session.PhoneChallengePath, phone)
 		routes.Handle(session.PhoneVerifyPath, phone)
+		browserPhone = phone
 	}
 	if os.Getenv("IDENTITY_ENABLE_ISOLATED_CAPTAIN_ADMISSION") == "true" {
 		var standing *session.CaptainStandingHTTP
@@ -147,7 +153,8 @@ func runIdentity(verifyOnly bool) error {
 		if err != nil {
 			return fmt.Errorf("Captain role admission requires a verified DSH standing owner: %w", err)
 		}
-		captain := session.NewCaptainHandler(session.NewCaptainAdmission(reader, standing))
+		captainAdmission = session.NewCaptainAdmission(reader, standing)
+		captain := session.NewCaptainHandler(captainAdmission)
 		routes.Handle(session.CaptainAdmitPath, captain)
 		routes.Handle(session.CaptainReentryPath, captain)
 	}
@@ -169,6 +176,9 @@ func runIdentity(verifyOnly bool) error {
 		if err != nil {
 			return errors.New("Operator WebAuthn isolated relying-party configuration rejected")
 		}
+		if policy.AllowsInitialOperatorBootstrap() {
+			operatorPasskey = auth
+		}
 		handler := session.NewOperatorPasskeyHandler(auth)
 		routes.Handle(session.OperatorPasskeyOptionsPath, handler)
 		routes.Handle(session.OperatorPasskeyFinishPath, handler)
@@ -188,6 +198,7 @@ func runIdentity(verifyOnly bool) error {
 					return errors.New("local First Operator guard refused")
 				}
 			}
+			operatorEnrollment.Bootstrap = true
 			initial := session.NewOperatorInitialRegistrationHandler(auth)
 			routes.Handle(session.OperatorInitialRegistrationOptionsPath, initial)
 			routes.Handle(session.OperatorInitialRegistrationFinishPath, initial)
@@ -198,6 +209,7 @@ func runIdentity(verifyOnly bool) error {
 				!isLocalDevelopmentFirstOperatorDatabase(ctx, db, schema) {
 				return errors.New("Operator recovery requires exact authorized development Identity owner and origin")
 			}
+			operatorEnrollment.Recovery = true
 			recovery := session.NewOperatorPasskeyRecoveryHandler(auth)
 			routes.Handle(session.OperatorPasskeyRecoveryOptionsPath, recovery)
 			routes.Handle(session.OperatorPasskeyRecoveryFinishPath, recovery)
@@ -206,6 +218,29 @@ func runIdentity(verifyOnly bool) error {
 		os.Getenv("IDENTITY_ENABLE_ISOLATED_OPERATOR_PASSKEY_RECOVERY") == "true" {
 		return errors.New("Operator bootstrap/recovery requires the isolated WebAuthn owner")
 	}
+	if origin := os.Getenv("IDENTITY_BROWSER_SESSION_ORIGIN"); origin != "" {
+		browser, err := session.NewBrowserSessionHandler(browserPhone, captainAdmission, operatorPasskey, origin, operatorPermissionAdmin, operatorEnrollment)
+		if err != nil {
+			return err
+		}
+		routes.Handle(session.BrowserPhoneVerifyPath, browser)
+		routes.Handle(session.BrowserPasskeyOptionsPath, browser)
+		routes.Handle(session.BrowserPasskeyFinishPath, browser)
+		routes.Handle(session.BrowserBootstrapOptionsPath, browser)
+		routes.Handle(session.BrowserBootstrapFinishPath, browser)
+		routes.Handle(session.BrowserRecoveryOptionsPath, browser)
+		routes.Handle(session.BrowserRecoveryFinishPath, browser)
+		routes.Handle(session.BrowserSessionPath, browser)
+		routes.Handle(session.BrowserOperatorAccessPath, browser)
+		routes.Handle(session.BrowserPermissionReviewPath, browser)
+		routes.Handle(session.BrowserPermissionChangePath, browser)
+		routes.Handle(session.BrowserRefreshPath, browser)
+		routes.Handle(session.BrowserOwnerGrantPath, browser)
+		browserSession = browser
+		if tlsConfig == nil {
+			routes.Handle(session.OwnerGrantReadPath, browser)
+		}
+	}
 	// Persistent device sessions are issued and rotated only by canonical Identity.
 	persistent := session.NewPersistentSessionHandler(reader)
 	routes.Handle(session.PersistentStartPath, persistent)
@@ -213,18 +248,14 @@ func runIdentity(verifyOnly bool) error {
 	verifier := session.NewHandler(session.NewVerifier(reader))
 	routes.Handle("/", verifier)
 	server := &http.Server{
-		Addr: address, Handler: routes,
+		Addr: address, Handler: session.AdmitRequestTargets(routes),
 		ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second,
 		IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
 	}
 	servers := []*http.Server{server}
 	if tlsConfig != nil {
-		// The private TLS listener exposes only the two existing verifier reads.
-		secureRoutes := http.NewServeMux()
-		secureRoutes.Handle("GET /v1/sessions/current", verifier)
-		secureRoutes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
 		servers = append(servers, &http.Server{
-			Addr: "0.0.0.0:3343", Handler: secureRoutes, TLSConfig: tlsConfig,
+			Addr: "0.0.0.0:3343", Handler: isolatedVerifierRoutes(verifier, browserSession), TLSConfig: tlsConfig,
 			ReadHeaderTimeout: 4 * time.Second, ReadTimeout: 6 * time.Second, WriteTimeout: 6 * time.Second,
 			IdleTimeout: 20 * time.Second, MaxHeaderBytes: 8192,
 		})
@@ -239,6 +270,16 @@ func runIdentity(verifyOnly bool) error {
 	}
 	log.Printf("Identity isolated session verifier listening (no production admission)")
 	return serveIdentityListeners(lifetime, endpoints, 8*time.Second)
+}
+
+func isolatedVerifierRoutes(verifier, browserSession http.Handler) http.Handler {
+	routes := http.NewServeMux()
+	routes.Handle("GET /v1/sessions/current", verifier)
+	routes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
+	if browserSession != nil {
+		routes.Handle("GET "+session.OwnerGrantReadPath, browserSession)
+	}
+	return session.AdmitRequestTargets(routes)
 }
 
 type identityListener struct {

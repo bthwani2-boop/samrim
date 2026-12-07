@@ -1,36 +1,24 @@
-import { type CustomerCartDirectory, customerCartDirectoryMaxBytes, DshPublicError, parseCustomerCartDirectory } from "@bthwani/dsh";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
-import { createCartDirectoryTransport } from "./cart-directory-session.ts";
+import { browserDshOriginAdmitted, createBrowserCustomerCommerce, DshPublicError, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { createCartDirectoryTransport } from "./cart-directory-operations.ts";
 
-export const cartDirectoryConfigured = true;
-
-export const { verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
-  readCustomerAdmission,
-  async (before, after, signal, verify, ensureCurrent) => {
+export const { isCartDirectoryConfigured, verifyCartDirectorySession, readVerifiedCartDirectory } = createCartDirectoryTransport(
+  () => browserDshOriginAdmitted(resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN)),
+  readCustomerBrowserAdmission,
+  async (before, after, signal, ensureCurrent) => {
     ensureCurrent();
-    const path = "/api/customer-auth/carts" + (after === undefined ? "" : "?after=" + encodeURIComponent(after));
-    let value: CustomerCartDirectory | undefined;
+    if (!before.familyId) throw new DshPublicError(401, "UNAUTHORIZED");
+    const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+    const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
     try {
-      const reply = await fetch(path, {
-        method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
-        headers: { "X-Customer-Context": encodeURIComponent(before.actorId) },
-      });
-      try {
-        ensureCurrent();
-        if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: customerCartDirectoryMaxBytes, timeoutMs: 2000 });
-          ensureCurrent();
-          value = parseCustomerCartDirectory(body, before.actorId, after);
-        }
-      } finally {
-        discardResponse(reply);
-      }
-    } catch {
+      const result = await createBrowserCustomerCommerce(identityOrigin, dshOrigin, { ...before, familyId: before.familyId }).listCarts(signal, after);
       ensureCurrent();
+      return result;
+    } catch (cause) {
+      ensureCurrent();
+      if (isIdentitySessionContextLost(cause)) throw new DshPublicError(401, "UNAUTHORIZED");
+      throw cause;
     }
-    const current = await verify(before.actorId);
-    if (!value) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-    return { value, expiresAt: current.expiresAt };
   },
 );

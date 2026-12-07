@@ -1,15 +1,17 @@
-import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-/** DSH-owned Merchant Store standing. A projection never grants authority. */
-import { DshPublicError, isPublicId, trimOwnerWhitespace } from "./client-core.ts";
+import { captureJsonArray, captureJsonRecord, exactJsonKeys } from "@bthwani/http-json";
+import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import { exactOwnerKeys, ownerList, ownerRecord } from "./owner-data.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+/** DSH-owned Merchant Store standing. A projection never grants authority. */
+import { DshPublicError } from "./owner-error.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 
 export interface MerchantOwnedStore {
   id: string;
   name: string;
-  relation: "MARKETPLACE" | "DIRECT";
+  relation: StoreRelation;
   published: boolean;
 }
 export interface MerchantDSHStanding {
@@ -42,11 +44,11 @@ export function normalizeMerchantStoreName(value: unknown): string | null {
 
 /** One exact Store row projection for standing, registration and recovery. */
 export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | null {
-  const store = ownerRecord(value);
-  if (!store || !exactOwnerKeys(store, ["id", "name", "relation", "published"]) ||
+  const store = captureJsonRecord(value);
+  if (!store || !exactJsonKeys(store, ["id", "name", "relation", "published"]) ||
       !isPublicId(store.id) || typeof store.name !== "string" ||
       normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
-      (store.relation !== "MARKETPLACE" && store.relation !== "DIRECT") ||
+      !isStoreRelation(store.relation) ||
       typeof store.published !== "boolean") return null;
   return { id: store.id, name: store.name, relation: store.relation, published: store.published };
 }
@@ -56,11 +58,11 @@ function invalidStanding(): MerchantStandingError {
 }
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  const value = ownerRecord(body);
-  if (!value || !exactOwnerKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
+  const value = captureJsonRecord(body);
+  if (!value || !exactJsonKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
     throw invalidStanding();
   }
-  const rows = ownerList(value.stores, maxStores);
+  const rows = captureJsonArray(value.stores, maxStores);
   if (!rows) throw invalidStanding();
   const stores: MerchantOwnedStore[] = [];
   const ids = new Set<string>();
@@ -92,4 +94,31 @@ export async function readMerchantDSHStanding(origin: string, bearer: string, si
     throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
   }
   return standingFrom(body);
+}
+
+/** The canonical DSH browser lifecycle settles the Store projection against
+ * the initiating Merchant family before it can become visible. */
+export async function readBrowserMerchantDSHStanding(identityOrigin: string, dshOrigin: string,
+  session: BrowserIdentitySession, signal: AbortSignal): Promise<{ value: MerchantDSHStanding; expiresAt: number }> {
+  let dispatched = false;
+  try {
+    const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["merchant"]);
+    const actorId = admitted.actorId;
+    const operation = "listCurrentMerchantStores";
+    return await execute(signal, operation, dshOperations[operation].path, undefined, body => {
+      const value = standingFrom(body);
+      if (value.actorId !== actorId) throw invalidStanding();
+      return value;
+    }, maxResponseBytes, () => { dispatched = true; });
+  } catch (error) {
+    if (!(error instanceof DshPublicError)) throw error;
+    if (error.code === "OWNER_RESPONSE_STALE" || error.code === "OWNER_RESPONSE_INVALID") {
+      throw new MerchantStandingError(error.status, error.code);
+    }
+    if (dispatched && (error.status === 401 || error.status === 403)) {
+      throw new MerchantStandingError(error.status, "STORE_ACCESS_DENIED");
+    }
+    if (!dispatched && error.status === 401) throw new MerchantStandingError(401, "UNAUTHENTICATED");
+    throw new MerchantStandingError(503, "OWNER_UNAVAILABLE");
+  }
 }

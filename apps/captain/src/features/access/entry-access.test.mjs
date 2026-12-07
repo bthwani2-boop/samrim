@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { CaptainStandingError } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { captainEntryErrorMessage, createCaptainEntryAccess } from "./entry-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
-const guest = Object.freeze({ enabled: true, standingReady: true, recoveryRequired: false, session: null });
-const recovery = Object.freeze({ ...guest, recoveryRequired: true });
+const guest = Object.freeze({ enabled: true, standingReady: true, session: null });
+const deniedStanding = Object.freeze({ ...guest });
 const approved = (actorId = "captain-a", lifetime = 60_000) => ({
   ...guest,
   session: { actorId, role: "captain", sessionExpiresAt: new Date(now + lifetime).toISOString() },
@@ -26,7 +26,7 @@ function harness(t, initial = "active", platform = "android") {
     requestCode: (phone, signal) => defer(signal, [phone], codes),
     verify: (ticket, code, signal) => defer(signal, [ticket, code], verifies),
     leave: (signal, actor) => defer(signal, [actor], leaves),
-  }, platform !== "web");
+  });
   const native = {
     currentState: initial,
     addEventListener(name, callback) {
@@ -34,7 +34,7 @@ function harness(t, initial = "active", platform = "android") {
       return { remove() { listeners.delete(name); } };
     },
   };
-  const focus = () => bindNativeDeviceFocus(platform, native, owner);
+  const focus = () => bindRouteFocus(platform, native, owner);
   const stop = focus();
   t.after(stop);
   return {
@@ -103,27 +103,19 @@ test("verified logout captures actor; a stale action cannot revoke replacement c
   assert.equal(h.state().admission.session.actorId, "captain-c");
 });
 
-test("only explicit current recovery can retire an unidentified installed session", async t => {
+test("entry rejects obsolete unidentified recovery envelopes without dispatching logout", async t => {
   const h = harness(t);
   await h.answer(guest);
   h.owner.signOut(h.state());
   assert.equal(h.leaves.length, 0);
   h.owner.refresh(h.state());
-  await h.answer(recovery);
-  const installed = h.state();
-  h.owner.setPhone(h.state(), "771234567");
-  h.owner.requestCode(installed);
+  await h.answer({ ...guest, recoveryRequired: true });
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 0);
   assert.equal(h.codes.length, 0);
-  h.owner.signOut(installed);
-  assert.deepEqual(h.leaves[0].args, [undefined]);
-  h.leaves[0].resolve();
-  await settle();
-  assert.equal(h.reads.length, 3);
-  await h.answer(guest);
-  h.owner.signOut(installed);
-  assert.equal(h.leaves.length, 1);
 });
-
 test("a phone proof belongs only to its focused visit and an approved receipt requires fresh standing", async t => {
   const h = harness(t);
   await h.answer(guest);
@@ -264,7 +256,7 @@ test("read expiration and polling withdraw old actor; invalid standing or role c
   assert.equal(h.state().admission, null);
 });
 
-test("standing outage permits local form entry but no command; disabled web never dispatches", async t => {
+test("standing outage permits local form entry but no command", async t => {
   const h = harness(t);
   await h.answer({ ...guest, standingReady: false });
   h.owner.setPhone(h.state(), "771234567");
@@ -272,15 +264,6 @@ test("standing outage permits local form entry but no command; disabled web neve
   h.owner.requestCode(h.state());
   assert.equal(h.codes.length, 0);
   h.stop();
-  const noCall = () => { assert.fail("web owner dispatch"); };
-  const web = createCaptainEntryAccess({ read: noCall, requestCode: noCall, verify: noCall, leave: noCall }, false);
-  const scope = web.focus(true);
-  assert.equal(web.getSnapshot().admission.enabled, false);
-  web.refresh(web.getSnapshot());
-  web.signOut(web.getSnapshot());
-  web.setPhone(web.getSnapshot(), "771234567");
-  assert.equal(web.getSnapshot().phone, "");
-  scope.dispose();
 });
 
 test("subscribers observe stable snapshots and an elapsed rendered session cannot authorize logout", async t => {
@@ -437,4 +420,174 @@ test("verification reconciliation reserves the matching actor before publishing 
   await h.answer(approved("captain-b"));
   assert.equal(h.state().admission, null);
   assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
+});
+
+test("browser entry uses the canonical foreground scope and owner denial, not a platform exclusion", async t => {
+  const window = new EventTarget(), document = new EventTarget();
+  document.visibilityState = "visible";
+  document.hasFocus = () => true;
+  globalThis.window = window;
+  globalThis.document = document;
+  t.after(() => { delete globalThis.window; delete globalThis.document; });
+  const reads = [], commands = [];
+  const owner = createCaptainEntryAccess({
+    read: signal => new Promise(resolve => reads.push({signal, resolve})),
+    requestCode: async () => { commands.push("request"); },
+    verify: async () => { commands.push("verify"); },
+    leave: async () => { commands.push("leave"); },
+  });
+  const dispose = bindRouteFocus("web", {currentState: null, addEventListener() { assert.fail("native listener"); }}, owner);
+  t.after(dispose);
+  assert.equal(reads.length, 1);
+  window.dispatchEvent(new Event("blur"));
+  assert.equal(reads[0].signal.aborted, true);
+  reads[0].resolve(guest);
+  await settle();
+  assert.equal(owner.getSnapshot().admission, null);
+  window.dispatchEvent(new Event("focus"));
+  assert.equal(reads.length, 2);
+  reads[1].resolve({ ...guest, enabled: false, standingReady: false });
+  await settle();
+  const denied = owner.getSnapshot();
+  assert.equal(denied.admission.enabled, false);
+  owner.setPhone(denied, "771234567");
+  owner.requestCode(denied);
+  owner.verify(denied);
+  owner.signOut(denied);
+  assert.deepEqual(commands, []);
+  assert.equal(owner.getSnapshot().phone, "");
+  dispose();
+});
+
+test("browser phone verification reconciles only its issued family, even for the same actor", async t => {
+  const h = harness(t);
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  await h.answer(guest);
+  await h.enterCode();
+  h.owner.verify(h.state());
+  h.verifies[0].resolve({ state: "approved", session: approved().session, familyId });
+  await settle();
+  await h.answer({ ...approved(), familyId: "12345678-1234-4234-8234-123456789abd" });
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.cause.code, "CAPTAIN_CONTEXT_CHANGED");
+});
+
+test("DSH-denied browser session permits only explicit logout of its exact family", async t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout", "setInterval"], now });
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const leaves = [];
+  const owner = createCaptainEntryAccess({
+    read: async () => ({ ...deniedStanding, session: approved().session, familyId }),
+    requestCode: async () => assert.fail("unexpected phone challenge"),
+    verify: async () => assert.fail("unexpected verification"),
+    leave: (signal, actorId, family) => new Promise(resolve => leaves.push({ signal, actorId, family, resolve })),
+  });
+  const scope = owner.focus(true);
+  t.after(scope.dispose);
+  await settle();
+  const state = owner.getSnapshot();
+  assert.equal(state.admission.standing, undefined);
+  assert.equal(state.admission.familyId, familyId);
+  owner.requestCode(state);
+  owner.verify(state);
+  owner.signOut(state);
+  assert.equal(leaves.length, 1);
+  assert.equal(leaves[0].actorId, "captain-a");
+  assert.equal(leaves[0].family, familyId);
+});
+
+test("entry cannot regain an expired grant after a wall clock rollback", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const h = harness(t);
+  await h.answer(approved("captain-a", 500));
+  const original = h.state();
+  assert.equal(original.admission.session.actorId, "captain-a");
+  mono += 1000;
+  t.mock.timers.setTime(now + 1000);
+  assert.equal(h.state().admission, null);
+  t.mock.timers.setTime(now - 10000);
+  assert.equal(h.state().admission, null);
+  h.owner.signOut(original);
+  assert.equal(h.leaves.length, 0);
+});
+
+test("native DSH-denied session can only retire the verified actor, never request a new login", async t => {
+  const h = harness(t);
+  await h.answer({ ...deniedStanding, session: approved().session });
+  const state = h.state();
+  assert.equal(state.admission.standing, undefined);
+  assert.equal(state.admission.session.actorId, "captain-a");
+  h.owner.setPhone(state, "771234567");
+  h.owner.requestCode(state);
+  h.owner.verify(state);
+  assert.equal(h.codes.length, 0);
+  assert.equal(h.verifies.length, 0);
+  h.owner.signOut(state);
+  assert.equal(h.leaves.length, 1);
+  assert.deepEqual(h.leaves[0].args, ["captain-a"]);
+  h.leaves[0].resolve();
+  await settle();
+  await h.answer(guest);
+  assert.equal(h.state().admission.session, null);
+});
+
+test("entry refuses malformed admission flags, family and contradictory guest evidence", async t => {
+  const h = harness(t);
+  for (const value of [
+    { ...approved(), enabled: "true" },
+    { ...approved(), recoveryRequired: 0 },
+    { ...approved(), familyId: "not-a-family" },
+    { ...guest, familyId: "12345678-1234-4234-8234-123456789abc" },
+    { ...guest, standing: approved().standing },
+    { ...guest, session: undefined },
+    { ...deniedStanding, enabled: false },
+  ]) {
+    await h.answer(value);
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+    h.owner.refresh(h.state());
+  }
+  await h.answer(approved());
+  assert.equal(h.state().admission.session.actorId, "captain-a");
+});
+
+test("entry rejects accessor and inherited admission flags without executing them", async t => {
+  const h = harness(t);
+  let accessed = 0;
+  for (const result of [
+    { ...approved(), get enabled() { accessed++; return true; } },
+    Object.assign(Object.create({ enabled: true }), { standingReady: true, session: approved().session, standing: approved().standing }),
+    { ...approved(), obsolete: true },
+  ]) {
+    await h.answer(result);
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+    h.owner.refresh(h.state());
+  }
+  assert.equal(accessed, 0);
+});
+
+test("entry consumes an invalid verification outcome without starting a replacement session read", async t => {
+  const h = harness(t);
+  let accessed = 0;
+  for (const result of [
+    { state: "unexpected", session: approved().session },
+    { state: "approved", session: approved().session, familyId: "invalid" },
+    { state: "pending", session: approved().session },
+    { get state() { accessed++; return "approved"; }, session: approved().session },
+  ]) {
+    await h.answer(guest);
+    await h.enterCode();
+    const before = h.reads.length;
+    h.owner.verify(h.state());
+    h.verifies.at(-1).resolve(result);
+    await settle();
+    assert.equal(h.state().admission, null);
+    assert.equal(h.state().ticket, "");
+    assert.equal(h.state().error.cause.code, "PHONE_CHALLENGE_CONSUMED");
+    assert.equal(h.reads.length, before);
+    h.owner.refresh(h.state());
+  }
+  assert.equal(accessed, 0);
 });

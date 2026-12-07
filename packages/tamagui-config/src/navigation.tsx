@@ -1,16 +1,13 @@
+import { Link } from "expo-router";
 import Head from "expo-router/head";
-import { useEffect, useState } from "react";
-import { Platform, StyleSheet, Text, useWindowDimensions } from "react-native";
+import { Platform, Pressable, ScrollView, StyleSheet, Text, useWindowDimensions, View } from "react-native";
 import { useMobileAppearance } from "./appearance";
 import { usesDesktopNavigation } from "./navigation-mode";
 
 export function usePrimaryNavigation() {
   const { theme } = useMobileAppearance();
   const { width } = useWindowDimensions();
-  const [hydrated, setHydrated] = useState(false);
-  // SSR and the first web render must use the same navigator geometry.
-  useEffect(() => setHydrated(true), []);
-  const desktop = hydrated && usesDesktopNavigation(Platform.OS, width);
+  const desktop = usesDesktopNavigation(Platform.OS, width);
 
   return {
     desktop,
@@ -53,7 +50,33 @@ export function usePrimaryNavigation() {
 }
 
 // Expo Router owns focused client metadata; native screens retain their existing behavior.
-export function WebDocumentTitle({ title }: { title: string }) {
+export function WebDocumentTitle({ title, description }: { title: string; description?: string }) {
   if (Platform.OS !== "web") return null;
-  return <Head><title>{title}</title></Head>;
+  return <Head><title>{title}</title>{description ? <meta name="description" content={description} /> : null}</Head>;
+}
+
+// The native unmatched route is recovery, never an application menu.
+export function MobileRouteNotFound() {
+  const { theme } = useMobileAppearance();
+  return (
+    <ScrollView testID="mobile-route-not-found" style={{ flex: 1, backgroundColor: theme.background }}
+      contentContainerStyle={{ flexGrow: 1, justifyContent: "center", alignItems: "center", padding: 24 }}>
+      <WebDocumentTitle title="بثواني — الصفحة غير موجودة" />
+      <View style={{ width: "100%", maxWidth: 520, padding: 20, gap: 16,
+        backgroundColor: theme.surface, borderColor: theme.borderColor, borderWidth: 1, borderRadius: 16 }}>
+        <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 24, fontWeight: "700" }}>
+          الصفحة غير موجودة
+        </Text>
+        <Text style={{ color: theme.colorSecondary }}>الرابط المطلوب غير متاح. يمكنك العودة إلى الصفحة الرئيسية.</Text>
+        <Link href="/" replace asChild>
+          <Pressable accessibilityRole="link" style={{ minHeight: 48, paddingHorizontal: 12,
+            justifyContent: "center", backgroundColor: theme.actionBackground, borderRadius: 10 }}>
+            <Text style={{ color: theme.onAction, textAlign: "center", fontWeight: "700" }}>
+              العودة إلى الصفحة الرئيسية
+            </Text>
+          </Pressable>
+        </Link>
+      </View>
+    </ScrollView>
+  );
 }

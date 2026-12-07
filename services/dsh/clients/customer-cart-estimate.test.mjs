@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { createServer } from "node:http";
 import test from "node:test";
 import {
-  DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate,
+  parseCustomerCart, parseCustomerCartMerchandiseEstimate,
   parseCustomerCartResult, prepareCustomerCartChange, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "./customer-cart.ts";
@@ -341,4 +341,26 @@ test("commerce admission rejects exotic records and arrays and retains valid una
   assert.deepEqual(parseCustomerCart(unavailable,store,actor),unavailable);
   const ownNullPrototype=Object.assign(Object.create(null),cart);
   assert.deepEqual(parseCustomerCart(ownNullPrototype,store,actor),cart);
+});
+
+test("native cart projections share the exact 64 KiB response ceiling", async t => {
+  let payload, size = 65536;
+  const fetch = t.mock.method(globalThis, "fetch", async () => {
+    const body = JSON.stringify(payload);
+    return new Response(body + " ".repeat(size - Buffer.byteLength(body)), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  });
+  for (const [body, request, code] of [
+    [cart, () => readCurrentCustomerCart(origin,bearer,store,actor,signal()), "OWNER_RESPONSE_INVALID"],
+    [estimate, () => readCurrentCustomerCartMerchandiseEstimate(origin,bearer,store,actor,4,signal()), "OWNER_RESPONSE_INVALID"],
+    [{cart,replay:false}, () => replaceCurrentCustomerCart(origin,bearer,store,actor,change,signal()), "OPERATION_RESULT_UNKNOWN"],
+  ]) {
+    payload = body;
+    size = 65536;
+    assert.deepEqual(await request(), body);
+    size++;
+    await assert.rejects(request(), {code});
+  }
+  assert.equal(fetch.mock.callCount(), 6);
 });

@@ -1,3 +1,5 @@
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
+
 export type Coordinate = Readonly<{ latitude: number; longitude: number }>;
 export type LocationSelection =
   | { kind: "idle" }
@@ -35,7 +37,7 @@ export function parseDraftCoordinates(latitude: string, longitude: string): Coor
 
 type LocationAttempt = {
   ticket: object;
-  cutoff: number;
+  deadline: HttpDeadline;
   timeoutMessage: string;
   timer: ReturnType<typeof setTimeout>;
 };
@@ -65,7 +67,7 @@ export function createAddressLocationSelection(initial: Coordinate | null) {
   }
   function isCurrent(ticket: object | null) {
     if (!active || active.ticket !== ticket) return false;
-    if (performance.now() < active.cutoff) return true;
+    if (active.deadline.remaining() > 0) return true;
     finishFailure(ticket, active.timeoutMessage);
     return false;
   }
@@ -103,9 +105,9 @@ export function createAddressLocationSelection(initial: Coordinate | null) {
     begin(timeoutMessage: string) {
       if (!visit || active) return null;
       const ticket = {};
-      const cutoff = performance.now() + LOCATION_DEADLINE_MS;
+      const deadline = createHttpDeadline(LOCATION_DEADLINE_MS);
       const timer = setTimeout(() => finishFailure(ticket, timeoutMessage), LOCATION_DEADLINE_MS);
-      active = { ticket, cutoff, timeoutMessage, timer };
+      active = { ticket, deadline, timeoutMessage, timer };
       publish({ kind: "locating" });
       return isCurrent(ticket) ? ticket : null;
     },

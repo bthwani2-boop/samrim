@@ -4,11 +4,11 @@ import (
 	"context"
 	"math"
 	"net/http"
-	"net/url"
 	"strconv"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -31,15 +31,13 @@ type MerchandiseEstimate struct {
 	CheckoutReady          bool                      `json:"checkoutReady"`
 }
 
-const maxJSONSafeInteger = 9007199254740991
-
 // Only DSH's canonical current Offer values, read in one repeatable-read
 // transaction, contribute to this non-payable merchandise estimate.
 func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 	if len(cart.Lines) == 0 || len(cart.Lines) > 20 {
 		return MerchandiseEstimate{}, "CART_EMPTY_OR_TOO_LARGE"
 	}
-	if cart.Version < 1 || cart.Version > maxJSONSafeInteger {
+	if !jsonwire.ValidVersion(cart.Version) {
 		return MerchandiseEstimate{}, "CART_VERSION_CONFLICT"
 	}
 	estimate := MerchandiseEstimate{
@@ -52,8 +50,8 @@ func estimateFromSnapshot(cart Snapshot) (MerchandiseEstimate, string) {
 		if !line.PreviewAvailable || line.Quantity <= 0 || line.Quantity > math.MaxInt32 {
 			return MerchandiseEstimate{}, "CART_LINE_UNAVAILABLE"
 		}
-		price, err := strconv.ParseInt(line.PreviewUnitYER, 10, 64)
-		if err != nil || price <= 0 {
+		price, valid := jsonwire.ParseCanonicalNonnegativeInt64(line.PreviewUnitYER)
+		if !valid || price == 0 {
 			return MerchandiseEstimate{}, "CART_LINE_UNAVAILABLE"
 		}
 		if line.Quantity > math.MaxInt64/price {
@@ -77,65 +75,55 @@ func validExpectedVersion(r *http.Request) (int64, bool) {
 	if !publicid.Valid(r.PathValue("storeID")) {
 		return 0, false
 	}
-	// Reject malformed encoded selectors; URL.Query silently drops errors.
-	params, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || len(params) != 1 || len(params["expectedVersion"]) != 1 {
+	raw, valid := jsonwire.SingleSelector(r.URL.RawQuery, "expectedVersion", false)
+	if !valid {
 		return 0, false
 	}
-	raw := params.Get("expectedVersion")
-	if raw == "" || len(raw) > 16 || (len(raw) > 1 && raw[0] == '0') {
-		return 0, false
-	}
-	for _, char := range raw {
-		if char < '0' || char > '9' {
-			return 0, false
-		}
-	}
-	value, err := strconv.ParseInt(raw, 10, 64)
-	return value, err == nil && value >= 0 && value <= maxJSONSafeInteger
+	value, valid := jsonwire.ParseCanonicalNonnegativeInt64(raw)
+	return value, valid && jsonwire.ValidCounter(value)
 }
 
 func (h *Handler) merchandiseEstimate(w http.ResponseWriter, r *http.Request) {
 	expectedVersion, valid := validExpectedVersion(r)
 	if !valid {
-		fail(w, http.StatusBadRequest, "INVALID_REQUEST")
+		jsonwire.WriteJSON(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	token, _ := identityaccess.Bearer(r.Header)
+	token := customeraccess.Credential(r)
 	ctx, cancel := context.WithTimeout(r.Context(), 4*time.Second)
 	defer cancel()
-	actor, status := h.actor(ctx, token)
+	actor, status := h.Actor(ctx, token)
 	if status != http.StatusOK {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	tx, err := h.begin(ctx, false)
+	tx, err := h.Begin(ctx, false)
 	if err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	defer tx.Rollback()
 	cart, err := h.snapshot(ctx, tx, actor, r.PathValue("storeID"))
 	if err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
 	if cart.Version != expectedVersion {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, "CART_VERSION_CONFLICT")
 		return
 	}
 	estimate, code := estimateFromSnapshot(cart)
 	if code != "" {
-		h.rejectDecision(w, ctx, token, actor, http.StatusConflict, code)
+		h.RejectDecision(w, ctx, token, actor, http.StatusConflict, code)
 		return
 	}
 	if err = tx.Commit(); err != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteJSON(w, http.StatusServiceUnavailable, map[string]string{"error": "OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	if status = h.stillCurrent(ctx, token, actor); status != http.StatusOK {
-		fail(w, status, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE")
+	if status = h.StillCurrent(ctx, token, actor); status != http.StatusOK {
+		jsonwire.WriteJSON(w, status, map[string]string{"error": "UNAUTHORIZED_OR_OWNER_UNAVAILABLE"}, jsonwire.PlainErrorResponse)
 		return
 	}
-	reply(w, estimate)
+	jsonwire.WriteJSON(w, http.StatusOK, estimate, jsonwire.PlainErrorResponse)
 }

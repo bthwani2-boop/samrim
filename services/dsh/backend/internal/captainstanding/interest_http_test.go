@@ -3,12 +3,14 @@ package captainstanding
 import (
 	"context"
 	"encoding/json"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"net/url"
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
@@ -36,15 +38,15 @@ func (r *memoryInterestRepo) MarkContacted(_ context.Context, id int64, actorID 
 
 type interestIdentity struct{ allow bool }
 
-func (i interestIdentity) Resolve(_ context.Context, bearer string) (Actor, error) {
+func (i interestIdentity) ResolveCurrentSession(_ context.Context, bearer string) (identityaccess.VerifiedActor, error) {
 	if bearer != testfixture.Bearer("operator-test-token") {
-		return Actor{}, ErrUnauthorized
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
 	}
-	return Actor{ID: "operator-1", Role: "operator"}, nil
+	return identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}, nil
 }
-func (i interestIdentity) RequireOperations(_ context.Context, _ string, _ string) error {
+func (i interestIdentity) RequireOperatorPermission(_ context.Context, _ string, _ string, _ string) error {
 	if !i.allow {
-		return ErrForbidden
+		return identityaccess.ErrForbidden
 	}
 	return nil
 }
@@ -245,5 +247,201 @@ func TestCaptainInterestExactIdentityDomain(t *testing.T) {
 	repo.entries = []Interest{{ID: max + 1}}
 	if got := interestCall(h, http.MethodGet, OperatorCaptainInterestPath, "", token); got.Code != 503 {
 		t.Errorf("unsafe owner identity published: %d", got.Code)
+	}
+}
+
+type interestBrowserIdentity struct {
+	operation                string
+	role                     string
+	calls, revokedAt, native int
+}
+
+func (i *interestBrowserIdentity) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	i.native++
+	return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+}
+func (i *interestBrowserIdentity) RequireOperatorPermission(context.Context, string, string, string) error {
+	i.native++
+	return identityaccess.ErrForbidden
+}
+func (i *interestBrowserIdentity) ResolveBrowserOwnerGrant(_ context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if operation != i.operation || token != strings.Repeat("A", 91) {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	if i.calls == i.revokedAt {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
+	}
+	return identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.ActorRole(strings.ToUpper(i.role))}, nil
+}
+func TestCaptainInterestBrowserReviewPrivacyAndMutationSettlement(t *testing.T) {
+	const origin = "http://localhost:13000"
+	const grant = "AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA"
+	for _, tc := range []struct {
+		name, method, op, source, token, role string
+		revokedAt, status, calls              int
+		contacted                             bool
+	}{
+		{"read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 0, 200, 2, false},
+		{"contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 0, 200, 2, true},
+		{"wrong purpose", "PATCH", "listOperatorCaptainInterest", origin, grant, "operator", 0, 401, 1, false},
+		{"revoked", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 1, 403, 1, false},
+		{"revoked after read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 2, 403, 2, false},
+		{"revoked after contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 2, 503, 2, true},
+		{"foreign role", "GET", "listOperatorCaptainInterest", origin, grant, "merchant", 0, 403, 1, false},
+		{"native credential", "GET", "listOperatorCaptainInterest", origin, testfixture.Bearer("operator-test-token"), "operator", 0, 403, 0, false},
+		{"foreign origin", "GET", "listOperatorCaptainInterest", "http://foreign.localhost:13000", grant, "operator", 0, 403, 0, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			repo := &memoryInterestRepo{entries: []Interest{{ID: 42, InterestSubmission: InterestSubmission{Name: "Synthetic Candidate", Phone: "771234567"}}}}
+			id := &interestBrowserIdentity{operation: tc.op, role: tc.role, revokedAt: tc.revokedAt}
+			h := browseraccess.Private(NewInterestHTTPHandler(NewInterestService(id, repo)), map[string]bool{origin: true})
+			path, body := OperatorCaptainInterestPath, ""
+			if tc.method == "PATCH" {
+				path += "/42/contact"
+				body = `{"contacted":true}`
+			}
+			req := httptest.NewRequest(tc.method, path, strings.NewReader(body))
+			req.Header.Set("Origin", tc.source)
+			req.Header.Set("Authorization", "Bearer "+tc.token)
+			req.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, req)
+			if w.Code != tc.status || id.calls != tc.calls || id.native != 0 || repo.entries[0].Contacted != tc.contacted {
+				t.Fatalf("status=%d calls=%d native=%d contacted=%t body=%s", w.Code, id.calls, id.native, repo.entries[0].Contacted, w.Body)
+			}
+			if tc.status != 200 && strings.Contains(w.Body.String(), "771234567") {
+				t.Fatal("private candidate escaped")
+			}
+		})
+	}
+}
+
+func TestCaptainInterestRejectsEmptyRepresentationViolations(t *testing.T) {
+	repo := &memoryInterestRepo{entries: []Interest{}}
+	h := NewInterestHTTPHandler(NewInterestService(interestIdentity{allow: true}, repo))
+	for name, alter := range testfixture.InvalidEmptyRepresentations() {
+		t.Run(name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodGet, OperatorCaptainInterestPath, nil)
+			r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("operator-test-token"))
+			alter(r)
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, r)
+			if w.Code != 400 || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+			}
+		})
+	}
+}
+
+func TestPublicCaptainInterestPlateAdmission(t *testing.T) {
+	for _, vehicle := range []struct {
+		name          string
+		requiresPlate bool
+	}{{"MOTORCYCLE", true}, {"ELECTRIC", true}, {"BICYCLE", false}, {"NONE", false}} {
+		for _, answer := range []struct {
+			name    string
+			present bool
+			value   any
+		}{{"absent", false, nil}, {"false", true, false}, {"true", true, true}, {"null", true, nil}, {"string", true, "true"}} {
+			t.Run(vehicle.name+"/"+answer.name, func(t *testing.T) {
+				var input map[string]any
+				if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+					t.Fatal(err)
+				}
+				input["vehicleType"] = vehicle.name
+				delete(input, "plateRegistered")
+				if answer.present {
+					input["plateRegistered"] = answer.value
+				}
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &memoryInterestRepo{}
+				handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+				result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+				plate, boolean := answer.value.(bool)
+				accepted := (vehicle.requiresPlate && answer.present && boolean) || (!vehicle.requiresPlate && !answer.present)
+				if !accepted {
+					if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+						t.Fatalf("invalid plate answer admitted: status=%d inserts=%d", result.Code, len(repo.inserts))
+					}
+					return
+				}
+				if result.Code != http.StatusAccepted || len(repo.inserts) != 1 {
+					t.Fatalf("valid plate answer rejected: status=%d inserts=%d", result.Code, len(repo.inserts))
+				}
+				stored := repo.inserts[0]
+				if stored.VehicleType != vehicle.name || (stored.PlateRegistered != nil) != vehicle.requiresPlate ||
+					(vehicle.requiresPlate && *stored.PlateRegistered != plate) {
+					t.Fatalf("unexpected stored plate answer: %#v", stored)
+				}
+			})
+		}
+	}
+}
+
+func TestPublicCaptainInterestExperienceAndTextAdmission(t *testing.T) {
+	for _, experienced := range []bool{false, true} {
+		for _, detail := range []struct {
+			name    string
+			present bool
+			value   any
+			valid   bool
+		}{{"absent", false, nil, true}, {"empty", true, "", true}, {"text", true, "Previous work", experienced},
+			{"max", true, strings.Repeat("😀", 200), experienced}, {"oversized", true, strings.Repeat("😀", 201), false},
+			{"edge", true, " Previous work", false}, {"invisible", true, "Previous\u200bwork", false}, {"null", true, nil, false}} {
+			t.Run(detail.name+"/"+map[bool]string{false: "new", true: "experienced"}[experienced], func(t *testing.T) {
+				var input map[string]any
+				if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+					t.Fatal(err)
+				}
+				input["experienced"] = experienced
+				if detail.present {
+					input["experienceDetails"] = detail.value
+				}
+				body, err := json.Marshal(input)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &memoryInterestRepo{}
+				handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+				result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+				if detail.valid {
+					if result.Code != http.StatusAccepted || len(repo.inserts) != 1 {
+						t.Fatalf("valid experience refused: status=%d inserts=%d", result.Code, len(repo.inserts))
+					}
+					expected, _ := detail.value.(string)
+					if repo.inserts[0].ExperienceDetails != expected {
+						t.Fatal("experience changed")
+					}
+				} else if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+					t.Fatalf("invalid experience admitted: status=%d inserts=%d", result.Code, len(repo.inserts))
+				}
+			})
+		}
+	}
+	for _, field := range []string{"name", "city", "district"} {
+		for _, value := range []string{" Test Captain", "Test Captain\u00a0", "Test\u0000Captain", "Test\u0085Captain", "Test\u200bCaptain", "Test\ufeffCaptain"} {
+			var input map[string]any
+			if err := json.Unmarshal([]byte(validInterestJSON), &input); err != nil {
+				t.Fatal(err)
+			}
+			input[field] = value
+			body, err := json.Marshal(input)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &memoryInterestRepo{}
+			handler := NewInterestHTTPHandler(NewInterestService(nil, repo))
+			result := interestCall(handler, http.MethodPost, CaptainInterestPath, string(body), "")
+			if result.Code != http.StatusBadRequest || len(repo.inserts) != 0 {
+				t.Fatalf("invalid %s admitted: status=%d inserts=%d", field, result.Code, len(repo.inserts))
+			}
+		}
 	}
 }

@@ -23,6 +23,13 @@ const publicOperations = new Map(Object.entries({
     ["GET", "/health", "getIdentityDevelopmentHealth"],
     ["POST", "/v1/customer-auth/phone-challenges", "issueCustomerPhoneChallenge"],
     ["POST", "/v1/customer-auth/phone-verification", "verifyCustomerPhoneChallenge"],
+    ["POST", "/v1/browser/sessions/phone-verification", "verifyBrowserPhoneSession"],
+    ["POST", "/v1/browser/operators/passkey/bootstrap/options", "beginBrowserOperatorBootstrap"],
+    ["POST", "/v1/browser/operators/passkey/bootstrap", "finishBrowserOperatorBootstrap"],
+    ["POST", "/v1/browser/operators/passkey/recovery/options", "beginBrowserOperatorRecovery"],
+    ["POST", "/v1/browser/operators/passkey/recovery", "finishBrowserOperatorRecovery"],
+    ["POST", "/v1/browser/sessions/passkey/options", "beginBrowserOperatorPasskey"],
+    ["POST", "/v1/browser/sessions/passkey", "finishBrowserOperatorPasskey"],
     ["POST", "/v1/operators/passkey/authentication/options", "beginOperatorPasskeyAuthentication"],
     ["POST", "/v1/operators/passkey/authentication", "finishOperatorPasskeyAuthentication"],
     ["POST", "/v1/operators/passkey/bootstrap/options", "beginInitialOperatorPasskeyRegistration"],
@@ -44,6 +51,110 @@ const publicOperations = new Map(Object.entries({
   ],
   wlt: [["GET", "/health", "getWltDevelopmentHealth"]],
 }).map(([owner, rows]) => [owner, new Set(rows.map(row => JSON.stringify(row)))]));
+
+// Only these exact Identity operations admit browser-cookie authority. Native
+// operations retain the bearer compatibility floor.
+const browserAccess = ["Customer", "Merchant", "Captain", "Operator"].map(role => ({ ["Browser" + role + "Access"]: [] }));
+const browserRefresh = ["Customer", "Merchant", "Captain", "Operator"].map(role => ({ ["Browser" + role + "Refresh"]: [] }));
+const dshBrowserOwnerOperations = new Set([
+  ["GET", "/v1/operators/stores/{storeID}/financial-standing", "getOperatorStoreFinancialStanding"],
+  ["GET", "/v1/addresses", "listCurrentCustomerAddresses"],
+  ["GET", "/v1/addresses/{addressID}", "getCurrentCustomerAddress"],
+  ["PUT", "/v1/addresses/{addressID}", "saveCurrentCustomerAddress"],
+  ["GET", "/v1/carts/{storeID}/serviceability", "evaluateCurrentCustomerDeliveryAddress"],
+  ["POST", "/v1/carts/{storeID}/checkout-review", "reviewCurrentCustomerCheckout"],
+  ["GET", "/v1/customers/me/multi-store-checkouts/{operationID}", "readCurrentCustomerCheckoutComposition"],
+  ["POST", "/v1/customers/me/multi-store-checkouts/{operationID}", "recordCurrentCustomerCheckoutComposition"],
+  ["GET", "/v1/customers/me/favorite-stores", "listCurrentCustomerFavoriteStores"],
+  ["GET", "/v1/customers/me/favorite-stores/{storeID}", "getCurrentCustomerFavoriteStore"],
+  ["PUT", "/v1/customers/me/favorite-stores/{storeID}", "setCurrentCustomerFavoriteStore"],
+  ["GET", "/v1/stores/mine", "listCurrentMerchantStores"],
+  ["GET", "/v1/stores/{storeID}/profile", "getMerchantStoreProfile"],
+  ["PATCH", "/v1/stores/{storeID}/profile", "changeMerchantStoreProfile"],
+  ["GET", "/v1/stores/{storeID}/availability", "getStoreOperationalAvailability"],
+  ["PATCH", "/v1/stores/{storeID}/availability", "updateStoreOperationalAvailability"],
+  ["GET", "/v1/stores/registration-options", "getMerchantStoreRegistrationOptions"],
+  ["POST", "/v1/stores", "registerMerchantStore"],
+  ["GET", "/v1/store-registration-receipts/{operationID}", "getMerchantStoreRegistrationReceipt"],
+  ["GET","/v1/stores/{storeID}/catalog","listCurrentMerchantStoreCatalog"],
+  ["POST","/v1/stores/{storeID}/catalog","createCurrentMerchantCatalogDraft"],
+  ["GET","/v1/stores/{storeID}/catalog/shared-variants","listCurrentMerchantSharedVariants"],
+  ["POST","/v1/stores/{storeID}/catalog/shared-offers","attachCurrentMerchantSharedVariant"],
+  ["PATCH","/v1/stores/{storeID}/catalog/{offerID}","updateCurrentMerchantCatalogDraft"],
+  ["GET","/v1/stores/{storeID}/catalog/{offerID}/draft-history","readCurrentMerchantCatalogDraftHistory"],
+  ["GET","/v1/stores/{storeID}/inventory-summary","readCurrentMerchantInventorySummary"],
+  ["GET","/v1/stores/{storeID}/catalog-imports/{runID}","readMerchantCatalogImport"],
+  ["PUT","/v1/stores/{storeID}/catalog-imports/{runID}","startMerchantCatalogImport"],
+  ["PATCH","/v1/stores/{storeID}/catalog-imports/{runID}","advanceMerchantCatalogImport"],
+  ["GET","/v1/stores/{storeID}/employees","listMerchantEmployees"],
+  ["POST","/v1/stores/{storeID}/employees","registerMerchantEmployee"],
+  ["GET","/v1/stores/{storeID}/employees/{id}","getMerchantEmployee"],
+  ["PATCH","/v1/stores/{storeID}/employees/{id}","changeMerchantEmployeeProfile"],
+  ["GET","/v1/stores/{storeID}/employees/{id}/profile-changes","listMerchantEmployeeProfileChanges"],
+  ["GET","/v1/stores/{storeID}/employees/{id}/registration-audit","getMerchantEmployeeRegistrationAudit"],
+  ["GET","/v1/operators/employees","listCompanyEmployees"],
+  ["POST","/v1/operators/employees","registerCompanyEmployee"],
+  ["GET","/v1/operators/employees/{id}","getCompanyEmployee"],
+  ["PATCH","/v1/operators/employees/{id}","changeCompanyEmployeeProfile"],
+  ["GET","/v1/operators/employees/{id}/profile-changes","listCompanyEmployeeProfileChanges"],
+  ["GET","/v1/operators/employees/{id}/registration-audit","getCompanyEmployeeRegistrationAudit"],
+  ["GET", "/v1/operators/cities/{cityID}/store-availability-policy", "getCityStoreOperationalPolicy"],
+  ["PATCH", "/v1/operators/cities/{cityID}/store-availability-policy", "replaceCityStoreOperationalPolicy"],
+  ["GET", "/v1/operators/cities/{cityID}/store-availability-policy/history", "listCityStoreOperationalPolicyHistory"],
+  ["GET", "/v1/operators/cities/{cityID}/delivery-policy", "getCityDeliveryPolicy"],
+  ["PATCH", "/v1/operators/cities/{cityID}/delivery-policy", "replaceCityDeliveryPolicy"],
+  ["POST", "/v1/operators/cities/{cityID}/delivery-policy/preview", "previewCityDeliveryPolicy"],
+  ["GET", "/v1/operators/cities/{cityID}/fulfillment-policy/{relation}", "getCityFulfillmentPolicy"],
+  ["PATCH", "/v1/operators/cities/{cityID}/fulfillment-policy/{relation}", "replaceCityFulfillmentPolicy"],
+  ["GET", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}", "getOperatorStoreRegistrationPolicy"],
+  ["PATCH", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}", "changeOperatorStoreRegistrationPolicy"],
+  ["GET", "/v1/operators/cities/{cityID}/store-registration-policy/{relation}/history", "listOperatorStoreRegistrationPolicyHistory"],
+  ["GET", "/v1/carts", "listCurrentCustomerCarts"],
+  ["GET", "/v1/customers/me/orders", "listCurrentCustomerOrders"],
+  ["GET", "/v1/stores/{storeID}/orders/{orderID}/preparation", "readOrderPreparation"],
+  ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
+  ["GET", "/v1/operators/verticals", "listOperatorCatalogVerticals"],
+  ["PUT", "/v1/operators/verticals/{verticalID}", "changeOperatorCatalogVertical"],
+  ["GET", "/v1/operators/verticals/{verticalID}/categories", "listOperatorCatalogCategories"],
+  ["PUT", "/v1/operators/verticals/{verticalID}/categories/{categoryID}", "changeOperatorCatalogCategory"],
+  ["GET", "/v1/operators/verticals/{verticalID}/shared-products", "listOperatorSharedCatalogProducts"],
+  ["POST", "/v1/operators/verticals/{verticalID}/shared-products", "createOperatorSharedCatalogDraft"],
+  ["GET", "/v1/operators/captains", "listOperatorCaptainStandings"],
+  ["GET", "/v1/operators/cities/{cityID}/store-publication-review/{relation}", "listOperatorStorePublicationReview"],
+  ["GET", "/v1/operators/captain-interest", "listOperatorCaptainInterest"],
+  ["PATCH", "/v1/operators/captain-interest/{id}/contact", "markOperatorCaptainInterestContacted"],
+  ["GET", "/v1/operators/captains/{actorId}/standing", "getOperatorCaptainStanding"],
+  ["PATCH", "/v1/operators/captains/{actorId}/standing", "changeCaptainStandingByAuthorizedOperator"],
+  ["GET", "/v1/actors/me/notifications", "listCurrentActorNotifications"],
+  ["POST", "/v1/actors/me/notifications/{eventId}/read", "markCurrentActorNotificationRead"],
+  ["GET", "/v1/carts/{storeID}", "getCurrentCustomerCart"],
+  ["PUT", "/v1/carts/{storeID}", "replaceCurrentCustomerCart"],
+  ["GET", "/v1/carts/{storeID}/merchandise-estimate", "estimateCurrentCustomerCartMerchandise"],
+  ["GET", "/v1/carts/{storeID}/checkout-intents", "listCurrentCustomerCheckoutIntents"],
+  ["GET", "/v1/carts/{storeID}/checkout-intents/{operationID}", "readCurrentCustomerCheckoutIntent"],
+  ["POST", "/v1/carts/{storeID}/checkout-intents/{operationID}", "recordCurrentCustomerCheckoutIntent"],
+].map(row => JSON.stringify(row)));
+const wltBrowserOwnerOperations = new Set([
+  ["GET", "/v1/operators/stores/{storeID}/commercial-agreement", "getOperatorCommercialAgreementReview"],
+  ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals", "recordIsolatedFinanceAgreementProposal"],
+  ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedFinanceAgreementDecision"],
+  ["GET", "/v1/merchants/stores/{storeID}/commercial-agreement", "getOwnedMerchantCommercialAgreementReview"],
+  ["POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedMerchantAgreementDecision"],
+  ["GET", "/v1/wallets/me", "getCurrentCustomerWalletBalance"],
+  ["GET", "/v1/wallets/me/transactions", "listCurrentCustomerWalletTransactions"],
+  ["GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}", "getCurrentCustomerOrderPaymentAllocation"],
+  ["GET", "/v1/captains/me/personal-funding", "getCurrentCaptainPersonalFundingBalance"],
+  ["GET", "/v1/captains/me/personal-funding/transactions", "listCurrentCaptainPersonalFundingTransactions"],
+].map(row => JSON.stringify(row)));
+const browserSecurity = new Map([
+  [JSON.stringify(["GET", "/v1/browser/operators/{actorId}/permissions", "reviewBrowserOriginalOperatorPermissions"]), [{ BrowserOperatorAccess: [] }]],
+  [JSON.stringify(["PATCH", "/v1/browser/operators/{actorId}/permissions/{permission}", "manageBrowserOriginalOperatorPermission"]), [{ BrowserOperatorAccess: [] }]],
+  [JSON.stringify(["GET", "/v1/browser/operators/me/access", "getBrowserOperatorAccess"]), [{ BrowserOperatorAccess: [] }]],
+  [JSON.stringify(["POST", "/v1/browser/sessions/owner-grant", "issueBrowserOwnerGrant"]), [{ BrowserCustomerAccess: [] }, { BrowserCaptainAccess: [] }, { BrowserMerchantAccess: [] }, { BrowserOperatorAccess: [] }]],
+  [JSON.stringify(["GET", "/v1/browser/sessions/current", "getBrowserSession"]), [{}, ...browserAccess]],
+  [JSON.stringify(["DELETE", "/v1/browser/sessions/current", "revokeBrowserSession"]), [...browserAccess, ...browserRefresh]],
+  [JSON.stringify(["POST", "/v1/browser/sessions/refresh", "renewBrowserSession"]), browserRefresh],
+]);
 
 function realDirectory(directory) {
   const stat = lstatSync(directory, { bigint: true });
@@ -148,7 +259,22 @@ function readOwnerContract(owner, base) {
       ids.add(id);
       const verb = method.toUpperCase();
       const publicRoute = publicOperations.get(owner).has(JSON.stringify([verb, route, id]));
-      assert.deepEqual(operation.security, publicRoute ? [] : [{ OpaqueSession: [] }], "Explicit owner security: " + id);
+      const scopedBrowser = owner === "identity" ? browserSecurity.get(JSON.stringify([verb, route, id])) : undefined;
+      const ownerGrant = owner === "identity" && verb === "GET" && route === "/v1/internal/browser/owner-session" && id === "resolveBrowserOwnerGrant"
+        ? [{ BrowserOwnerGrant: [] }]
+        : ((owner === "dsh" && dshBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))) || (owner === "wlt" && wltBrowserOwnerOperations.has(JSON.stringify([verb, route, id]))))
+          ? [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
+          : undefined;
+      if (ownerGrant) {
+        const grant = main.components.securitySchemes.BrowserOwnerGrant;
+        assert.ok(grant?.type === "http" && grant.scheme === "bearer", "BrowserOwnerGrant must be HTTP bearer");
+      }
+      assert.deepEqual(operation.security, scopedBrowser ?? ownerGrant ?? (publicRoute ? [] : [{ OpaqueSession: [] }]), "Explicit owner security: " + id);
+      if (scopedBrowser) for (const requirement of scopedBrowser) for (const name of Object.keys(requirement)) {
+        const scheme = main.components.securitySchemes[name];
+        const parts = /^Browser(Customer|Merchant|Captain|Operator)(Access|Refresh)$/.exec(name);
+        assert.ok(parts && scheme?.type === "apiKey" && scheme.in === "cookie" && scheme.name === "__Host-bthwani-" + parts[1].toLowerCase() + "-" + parts[2].toLowerCase(), "Invalid browser cookie scheme: " + name);
+      }
       const responses = operation.responses;
       assert.ok(isObject(responses) && Object.keys(responses).some(code => /^2(?:[0-9]{2}|XX)$/.test(code)), "Missing successful response: " + id);
       if (!publicRoute) assert.ok(Object.hasOwn(responses, "401"), "Protected operation missing 401: " + id);
@@ -185,14 +311,53 @@ function readOwnerContract(owner, base) {
 
   const normalized = JSON.stringify(Object.fromEntries(documents), (_key, value) => isObject(value)
     ? Object.fromEntries(Object.keys(value).sort(compare).map(key => [key, value[key]])) : value);
-  return { rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
+  return { grants: owner === "identity" ? readGrantPolicy(main, documents) : [], rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
+}
+
+// Identity owns purpose metadata. Independent method/path security floors
+// remain regression protections, not a second source of role or permission.
+function readGrantPolicy(main, documents) {
+  const parameter = main.components?.parameters?.BrowserOwnerOperation;
+  assert.ok(parameter?.name === "X-Bthwani-Owner-Operation" && parameter.in === "header" && parameter.required === true, "Missing canonical owner grant parameter");
+  const reference = "../identity.openapi.yaml#/components/parameters/BrowserOwnerOperation";
+  const paths = documents.get("paths/browser-sessions.yaml").paths;
+  for (const operation of [paths["/v1/browser/sessions/owner-grant"].post, paths["/v1/internal/browser/owner-session"].get]) {
+    assert.equal(operation.parameters.filter(p => p.$ref === reference).length, 1, "Grant header must use canonical parameter");
+    assert.ok(!operation.parameters.some(p => p.name === parameter.name), "Parallel grant header");
+  }
+  assert.ok(Array.isArray(parameter.schema?.oneOf) && parameter.schema.oneOf.length > 0, "Missing grant groups");
+  const rows = [], seen = new Set();
+  const allowedRoles = ["customer", "merchant", "captain", "operator"];
+  for (const group of parameter.schema.oneOf) {
+    const destination = group["x-bthwani-destination"], roles = group["x-bthwani-roles"], permission = group["x-bthwani-operator-permission"];
+    assert.ok(group.type === "string" && ["dsh", "wlt"].includes(destination) &&
+      Array.isArray(roles) && roles.length && new Set(roles).size === roles.length && roles.every(role => allowedRoles.includes(role)) &&
+      (roles.includes("operator") ? ["operations","merchant","catalog","finance","hr","platform_policies"].includes(permission) : permission === "") &&
+      Array.isArray(group.enum) && group.enum.length, "Invalid grant group");
+    for (const id of group.enum) {
+      assert.ok(typeof id === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(id) && !seen.has(id), "Duplicate or invalid grant operation: " + id);
+      seen.add(id);
+      rows.push({id, destination, roles, permission});
+    }
+  }
+  for (const [destination, floor] of [["dsh", dshBrowserOwnerOperations], ["wlt", wltBrowserOwnerOperations]]) {
+    assert.deepEqual(rows.filter(row => row.destination === destination).map(row => row.id).sort(compare),
+      [...floor].map(row => JSON.parse(row)[2]).sort(compare), "Grant destinations differ from protected owner operation floor: " + destination);
+  }
+  return rows.sort((a,b) => compare(a.id,b.id));
+}
+
+function projectedContract(owner, base) {
+  const contract = readOwnerContract(owner, base);
+  if (owner !== "identity") contract.grants = readOwnerContract("identity", base).grants.filter(row => row.destination === owner);
+  return contract;
 }
 
 export function operationRows(owner, base = root) {
   return readOwnerContract(owner, base).rows;
 }
 
-function render(owner, { rows, digest }) {
+function render(owner, { rows, digest, grants }) {
   return [
     "// GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs",
     "// Owner contract is services/" + owner + "/contracts/openapi/" + owner + ".openapi.yaml.",
@@ -203,11 +368,17 @@ function render(owner, { rows, digest }) {
       ", path: " + JSON.stringify(row.path) + " },"),
     "} as const;",
     "",
+    "export const " + (owner === "identity" ? "browserOwnerOperations" : owner + "BrowserGrantRoles") + " = {",
+    ...grants.map(row => "  " + row.id + ": " + (owner === "identity"
+      ? JSON.stringify({ destination: row.destination, roles: row.roles, permission: row.permission })
+      : JSON.stringify(row.roles)) + ","),
+    "} as const;",
+    "",
   ].join("\n");
 }
 
 export function generatedOperationSource(owner, base = root) {
-  return render(owner, readOwnerContract(owner, base));
+  return render(owner, projectedContract(owner, base));
 }
 
 export function generatedOperationsPath(owner, base = root) {
@@ -290,17 +461,43 @@ function publishOutput(filename, bytes, output) {
     "Published generated output differs");
 }
 
+function renderGrantGo(owner, grants) {
+  const identity = owner === "identity";
+  const lines = [
+    "// Code generated by tools/dev/generate-openapi-operations.mjs; DO NOT EDIT.",
+    "// Source: Identity OpenAPI components/parameters/BrowserOwnerOperation.",
+    "", "package " + (identity ? "session" : "identityaccess"), "",
+    identity ? "func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {" :
+      "func browserGrantRoles(operation string) (customer, captain, merchant, operator bool) {",
+    "\tswitch operation {",
+  ];
+  for (const row of grants) {
+    lines.push("\tcase " + JSON.stringify(row.id) + ":");
+    lines.push(identity
+      ? "\t\treturn ownerGrantOperation{destination: " + JSON.stringify(row.destination) + ", id: operation, roles: []string{" +
+        row.roles.map(role => JSON.stringify(role)).join(", ") + "}, permission: " + JSON.stringify(row.permission) + "}, true"
+      : "\t\treturn " + ["customer","captain","merchant","operator"].map(role => String(row.roles.includes(role))).join(", "));
+  }
+  lines.push("\tdefault:", identity ? "\t\treturn ownerGrantOperation{}, false" : "\t\treturn false, false, false, false", "\t}", "}", "");
+  return lines.join("\n");
+}
+
 function runGeneratedOperations(args, base) {
   const check = args[0] === "--check";
   const selected = check ? args.slice(1) : args;
   assert.ok(selected.every(owner => owners.includes(owner)) && new Set(selected).size === selected.length,
     "Usage: node tools/dev/generate-openapi-operations.mjs [--check] [identity|dsh|wlt ...]");
   // Admit every selected contract and destination before publishing anything.
-  const candidates = (selected.length ? selected : owners).map(owner => {
-    const contract = readOwnerContract(owner, base);
+  const candidates = (selected.length ? selected : owners).flatMap(owner => {
+    const contract = projectedContract(owner, base);
     const expected = Buffer.from(render(owner, contract), "utf8");
     assert.ok(expected.length <= 4 * 1024 * 1024, "Generated output exceeds admitted bound");
-    return { owner, expected, count: contract.rows.length, filename: generatedOperationsPath(owner, base) };
+    const outputs = [{ owner, expected, count: contract.rows.length, filename: generatedOperationsPath(owner, base) }];
+    if (owner !== "wlt") outputs.push({ owner, count: contract.grants.length,
+      expected: Buffer.from(renderGrantGo(owner, contract.grants), "utf8"),
+      filename: path.join(base, "services", owner, "backend", "internal",
+        owner === "identity" ? "session/owner_grant_policy_generated.go" : "identityaccess/browser_grant_roles_generated.go") });
+    return outputs;
   });
   const outputs = check ? [] : candidates.map(({ filename }) => admitOutput(filename));
   for (const [index, { owner, expected, count, filename }] of candidates.entries()) {

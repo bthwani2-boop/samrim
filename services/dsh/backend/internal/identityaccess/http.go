@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/tls"
 	"encoding/base64"
+	"encoding/json/jsontext"
 	"encoding/json/v2"
 	"io"
 	"net"
@@ -29,9 +30,10 @@ const (
 
 // IdentitySessionHTTP reads current decisions directly from the Identity owner.
 type IdentitySessionHTTP struct {
-	endpoint       string
-	permissionBase string
-	client         *http.Client
+	endpoint           string
+	ownerGrantEndpoint string
+	permissionBase     string
+	client             *http.Client
 }
 
 func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
@@ -53,10 +55,13 @@ func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
 	}
 	root.Path = "/v1/sessions/current"
 	endpoint := root.String()
+	root.Path = "/v1/internal/browser/owner-session"
+	ownerGrantEndpoint := root.String()
 	root.Path = "/v1/operators/me/permissions/"
 	return &IdentitySessionHTTP{
-		endpoint:       endpoint,
-		permissionBase: root.String(),
+		endpoint:           endpoint,
+		ownerGrantEndpoint: ownerGrantEndpoint,
+		permissionBase:     root.String(),
 		client: &http.Client{
 			// Owner credentials never transit ambient proxies or redirects.
 			Transport: &http.Transport{
@@ -88,14 +93,16 @@ func ValidActorID(id string) bool {
 
 // Admission only checks Identity's canonical opaque 256-bit wire format.
 // The owner must still verify the live session and each explicit grant.
-func validBearer(token string) bool {
-	if len(token) != base64.RawURLEncoding.EncodedLen(bearerBytes) {
+func validTokenSize(token string, bytes int) bool {
+	if len(token) != base64.RawURLEncoding.EncodedLen(bytes) {
 		return false
 	}
 	decoded, err := base64.RawURLEncoding.Strict().DecodeString(token)
-	return err == nil && len(decoded) == bearerBytes &&
+	return err == nil && len(decoded) == bytes &&
 		base64.RawURLEncoding.EncodeToString(decoded) == token
 }
+
+func validBearer(token string) bool { return validTokenSize(token, bearerBytes) }
 
 // Bearer admits exactly one canonical Identity session credential. It does not
 // authenticate an actor or grant any authority.
@@ -111,13 +118,64 @@ func Bearer(headers http.Header) (string, bool) {
 	return token, true
 }
 
+// The resource owner selects whether a matched operation accepts this credential.
+func BrowserOwnerGrant(headers http.Header) (string, bool) {
+	values := headers.Values("Authorization")
+	if len(values) != 1 {
+		return "", false
+	}
+	token, ok := strings.CutPrefix(values[0], "Bearer ")
+	return token, ok && validTokenSize(token, 68)
+}
+
 // Zero values of every required member are invalid; no success result can
 // be produced from a missing or null member. JSON v2 rejects duplicate names,
 // malformed Unicode and unexpected fields.
 type sessionReply struct {
-	ActorID          string    `json:"actorId"`
-	Role             string    `json:"role"`
-	SessionExpiresAt time.Time `json:"sessionExpiresAt"`
+	ActorID          string         `json:"actorId"`
+	Role             string         `json:"role"`
+	SessionExpiresAt jsontext.Value `json:"sessionExpiresAt"`
+}
+
+func identityExpiry(raw jsontext.Value) (time.Time, bool) {
+	// Identity's Go producer cannot emit more than nine fractional digits.
+	// Keep the original wire value until the native strict decoder has
+	// admitted it; do not accept time.Parse's silent loss of precision.
+	var stamp string
+	var expires time.Time
+	if json.Unmarshal(raw, &stamp) != nil || json.Unmarshal(raw, &expires) != nil {
+		return time.Time{}, false
+	}
+	if _, fraction, found := strings.Cut(stamp, "."); found {
+		end := strings.IndexAny(fraction, "Z+-")
+		if end < 1 || end > 9 {
+			return time.Time{}, false
+		}
+	}
+	return expires, !expires.IsZero()
+}
+
+// Admit one principal representation for native and browser owner evidence.
+// The browser operation's role restriction is independently enforced below.
+func (reply sessionReply) actor(ctx context.Context) (VerifiedActor, error) {
+	expires, valid := identityExpiry(reply.SessionExpiresAt)
+	if !valid || !ValidActorID(reply.ActorID) || ctx.Err() != nil || !expires.After(time.Now()) {
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	var role ActorRole
+	switch reply.Role {
+	case "merchant":
+		role = MerchantRole
+	case "operator":
+		role = OperatorRole
+	case "customer":
+		role = CustomerRole
+	case "captain":
+		role = CaptainRole
+	default:
+		return VerifiedActor{}, ErrIdentityUnavailable
+	}
+	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
 }
 
 type permissionReply struct {
@@ -126,25 +184,49 @@ type permissionReply struct {
 }
 
 // The Identity contract is the authority for both successful decisions and
-// denials. An incomplete or invalid response is owner unavailability, not a
-// confirmed rejection. Admit one bounded, unencoded JSON document.
+// denials. Admit one complete, uncached, unencoded JSON representation before
+// exposing a principal, grant or refusal. HTTP field syntax uses ASCII, not
+// Unicode case folding or Unicode whitespace normalization.
 func decodeOwnerReply(ctx context.Context, response *http.Response, destination any) error {
-	cache, media := response.Header.Values("Cache-Control"), response.Header.Values("Content-Type")
+	if ctx.Err() != nil || response == nil || response.Body == nil || response.Uncompressed {
+		return ErrIdentityUnavailable
+	}
+
+	cache := response.Header.Values("Cache-Control")
+	if len(cache) != 1 {
+		return ErrIdentityUnavailable
+	}
+	directive := strings.Trim(cache[0], " \t")
+	if strings.ContainsFunc(directive, func(r rune) bool { return r < '!' || r > '~' }) ||
+		!strings.EqualFold(directive, "no-store") ||
+		!jsonwire.MediaType(response.Header.Values("Content-Type")) ||
+		len(response.Header.Values("Content-Encoding")) != 0 {
+		return ErrIdentityUnavailable
+	}
+
 	length := response.ContentLength
-	if len(cache) != 1 || !strings.EqualFold(strings.TrimSpace(cache[0]), "no-store") ||
-		!jsonwire.MediaType(media) || len(response.Header.Values("Content-Encoding")) != 0 ||
-		response.Uncompressed || length < -1 || length == 0 || length > maxIdentityReplyBytes {
+	if length < -1 || length == 0 || length > maxIdentityReplyBytes {
 		return ErrIdentityUnavailable
 	}
-	if enc := response.TransferEncoding; len(enc) != 0 &&
-		(len(enc) != 1 || enc[0] != "chunked" || length != -1) {
+	transfer := response.TransferEncoding
+	if len(transfer) != 0 && (len(transfer) != 1 || transfer[0] != "chunked" || length != -1) {
 		return ErrIdentityUnavailable
 	}
-	body, err := io.ReadAll(io.LimitReader(response.Body, maxIdentityReplyBytes+1))
-	if err != nil || len(body) == 0 || len(body) > maxIdentityReplyBytes ||
+
+	// Native net/http owns message framing. For a declared length, read no
+	// more than that representation plus one byte; otherwise use the owner cap.
+	ceiling := int64(maxIdentityReplyBytes)
+	if length >= 0 {
+		ceiling = length
+	}
+	body, err := io.ReadAll(io.LimitReader(response.Body, ceiling+1))
+	if err != nil || len(body) == 0 || int64(len(body)) > ceiling ||
 		(length >= 0 && int64(len(body)) != length) || ctx.Err() != nil {
 		return ErrIdentityUnavailable
 	}
+
+	// EOF publishes trailers. They cannot redefine representation controls or
+	// provide a late authentication challenge for either success or denial.
 	for _, name := range []string{"Cache-Control", "Content-Type", "Content-Encoding", "WWW-Authenticate"} {
 		if _, present := response.Trailer[http.CanonicalHeaderKey(name)]; present {
 			return ErrIdentityUnavailable
@@ -157,6 +239,10 @@ func decodeOwnerReply(ctx context.Context, response *http.Response, destination 
 }
 
 func (identity *IdentitySessionHTTP) read(ctx context.Context, endpoint, token string, destination any, permission bool) error {
+	return identity.readDecision(ctx, endpoint, token, "", destination, permission)
+}
+
+func (identity *IdentitySessionHTTP) readDecision(ctx context.Context, endpoint, token, cartOperation string, destination any, permission bool) error {
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
 		return ErrIdentityUnavailable
@@ -165,6 +251,9 @@ func (identity *IdentitySessionHTTP) read(ctx context.Context, endpoint, token s
 	request.Header.Set("Accept", identityJSONMediaType)
 	request.Header.Set("Accept-Encoding", "identity")
 	request.Header.Set("Cache-Control", "no-store")
+	if cartOperation != "" {
+		request.Header.Set("X-Bthwani-Owner-Operation", cartOperation)
+	}
 	response, err := identity.client.Do(request)
 	if err != nil {
 		return ErrIdentityUnavailable
@@ -211,23 +300,33 @@ func (identity *IdentitySessionHTTP) ResolveCurrentSession(ctx context.Context, 
 	if err := identity.read(ctx, identity.endpoint, token, &reply, false); err != nil {
 		return VerifiedActor{}, err
 	}
-	if !ValidActorID(reply.ActorID) || !reply.SessionExpiresAt.After(time.Now()) {
+	return reply.actor(ctx)
+}
+
+func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Context, token, operation string) (VerifiedActor, error) {
+	if identity == nil || identity.client == nil || identity.ownerGrantEndpoint == "" {
 		return VerifiedActor{}, ErrIdentityUnavailable
 	}
-	var role ActorRole
-	switch reply.Role {
-	case "merchant":
-		role = MerchantRole
-	case "operator":
-		role = OperatorRole
-	case "customer":
-		role = CustomerRole
-	case "captain":
-		role = CaptainRole
-	default:
-		return VerifiedActor{}, ErrIdentityUnavailable
+	customer, captain, merchant, operator := browserGrantRoles(operation)
+	if !customer && !captain && !merchant && !operator {
+		return VerifiedActor{}, ErrUnauthorized
 	}
-	return VerifiedActor{Subject: reply.ActorID, Role: role}, nil
+	if !validTokenSize(token, 68) {
+		return VerifiedActor{}, ErrUnauthorized
+	}
+	var reply sessionReply
+	if err := identity.readDecision(ctx, identity.ownerGrantEndpoint, token, operation, &reply, operator); err != nil {
+		return VerifiedActor{}, err
+	}
+	actor, err := reply.actor(ctx)
+	if err != nil {
+		return VerifiedActor{}, err
+	}
+	if (operator && actor.Role == OperatorRole) || (customer && actor.Role == CustomerRole) ||
+		(merchant && actor.Role == MerchantRole) || (captain && actor.Role == CaptainRole) {
+		return actor, nil
+	}
+	return VerifiedActor{}, ErrIdentityUnavailable
 }
 
 // RequireOperatorPermission asks the owner for an explicit current DSH grant

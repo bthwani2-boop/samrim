@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import { createCaptainInterestForm } from "./captain-interest-form.ts";
 
 const origin = "https://dsh.example.invalid";
@@ -7,7 +8,12 @@ const receipt = (body, status) => new Response(JSON.stringify(body), {
   status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
 });
 function filled(base = origin) {
-  const form = createCaptainInterestForm(base);
+  const owner = createCaptainInterestForm(base);
+  const visit = owner.focus(true);
+  const form = { ...owner, owner, visit,
+    setField: (key, value) => owner.setField(owner.getSnapshot().interaction, key, value),
+    submit: () => owner.submit(owner.getSnapshot()),
+  };
   form.setField("name", "  اسم تجريبي  ");
   form.setField("phone", " +٩٦٧۷۷۱۲۳۴۵۶۷ ");
   form.setField("city", "صنعاء");
@@ -127,7 +133,7 @@ test("cancel invalidates a late receipt and permits only a new visit", async t =
     return pending;
   });
   const first = form.submit();
-  form.cancel();
+  form.visit.dispose();
   assert.equal(signal.aborted, true);
   assert.equal(form.getSnapshot().kind, "unknown");
   resolve(receipt({ received: true }, 202));
@@ -137,8 +143,8 @@ test("cancel invalidates a late receipt and permits only a new visit", async t =
   assert.equal(network.mock.callCount(), 1);
   assert.equal(filled().getSnapshot().canSubmit, true);
   const idle = createCaptainInterestForm(origin);
-  idle.cancel();
-  await idle.submit();
+  idle.focus(true).dispose();
+  await idle.submit(idle.getSnapshot());
   assert.equal(idle.getSnapshot().kind, "editing");
   assert.equal(network.mock.callCount(), 1);
 });
@@ -148,7 +154,7 @@ test("confirmed receipt is irrevocable even if cleanup occurs during notificatio
   const form = filled();
   t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
   const unsubscribe = form.subscribe(() => {
-    if (form.getSnapshot().kind === "received") form.cancel();
+    if (form.getSnapshot().kind === "received") form.visit.dispose();
   });
   await form.submit();
   unsubscribe();
@@ -226,4 +232,137 @@ test("ordinary Unicode edge spaces are normalized but controls and internal spac
   await form.submit();
   assert.equal(form.getSnapshot().kind, "received");
   assert.equal(network.mock.callCount(), 1);
+});
+
+test("retired editable visit cannot dispatch a queued submission", async t => {
+  const form = filled();
+  const network = t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+  const stale = form.getSnapshot();
+  form.visit.dispose();
+  await form.owner.submit(stale);
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(form.getSnapshot().canSubmit, false);
+  assert.equal(form.getSnapshot().draft.phone, "");
+});
+
+test("temporary native blur withdraws stale actions and preserves only an unsent draft", async t => {
+  const form = filled();
+  const old = form.getSnapshot();
+  const network = t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+  form.visit.setActive(false);
+  assert.equal(form.getSnapshot().canSubmit, false);
+  assert.equal(form.getSnapshot().draft, old.draft);
+  await form.owner.submit(old);
+  form.visit.setActive(true);
+  form.owner.setField(old.interaction, "name", "Stale input");
+  await form.owner.submit(old);
+  assert.equal(form.getSnapshot().draft, old.draft);
+  assert.equal(network.mock.callCount(), 0);
+  await form.submit();
+  assert.equal(form.getSnapshot().kind, "received");
+  assert.equal(network.mock.callCount(), 1);
+});
+
+test("retirement during pending publication prevents dispatch and clears contact fields", async t => {
+  const form = filled();
+  const network = t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+  const unsubscribe = form.subscribe(() => {
+    if (form.getSnapshot().kind === "pending") form.visit.dispose();
+  });
+  await form.submit();
+  unsubscribe();
+  assert.equal(network.mock.callCount(), 0);
+  assert.equal(form.getSnapshot().canSubmit, false);
+  assert.equal(form.getSnapshot().draft.phone, "");
+});
+
+test("a dispatched attempt interrupted by native blur never replays on restoration", async t => {
+  const form = filled();
+  let resolve;
+  const network = t.mock.method(globalThis, "fetch", () => new Promise(done => { resolve = done; }));
+  const pending = form.submit();
+  form.visit.setActive(false);
+  form.visit.setActive(true);
+  resolve(receipt({ received: true }, 202));
+  await pending;
+  await form.submit();
+  assert.equal(network.mock.callCount(), 1);
+  assert.equal(form.getSnapshot().kind, "unknown");
+  assert.equal(form.getSnapshot().draft.phone, "");
+});
+
+test("browser visit withdraws stale edits and cannot replay an interrupted submission", async t => {
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  doc.hasFocus = () => true;
+  const native = { currentState: "active", addEventListener() { assert.fail("Web subscribed to native AppState"); } };
+  globalThis.window = win;
+  globalThis.document = doc;
+  const form = createCaptainInterestForm(origin);
+  let stop;
+  try {
+    stop = bindRouteFocus("web", native, form);
+    const set = (key, value) => form.setField(form.getSnapshot().interaction, key, value);
+    set("name", "اسم تجريبي");
+    set("phone", "+967771234567");
+    set("city", "صنعاء");
+    set("district", "حي تجريبي");
+    set("plate", false);
+    const before = form.getSnapshot();
+    assert.equal(before.canSubmit, true);
+    win.dispatchEvent(new Event("blur"));
+    assert.equal(form.getSnapshot().canSubmit, false);
+    assert.equal(form.getSnapshot().draft, before.draft);
+    let resolve;
+    const network = t.mock.method(globalThis, "fetch", async () => new Promise(done => { resolve = done; }));
+    await form.submit(before);
+    assert.equal(network.mock.callCount(), 0);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(form.getSnapshot().canSubmit, false);
+    win.dispatchEvent(new Event("focus"));
+    const fresh = form.getSnapshot();
+    assert.equal(fresh.canSubmit, true);
+    assert.notEqual(fresh.interaction, before.interaction);
+    form.setField(before.interaction, "name", "stale");
+    assert.equal(form.getSnapshot().draft.name, before.draft.name);
+    const pending = form.submit(fresh);
+    win.dispatchEvent(new Event("pagehide"));
+    resolve(receipt({ received: true }, 202));
+    await pending;
+    win.dispatchEvent(new Event("pageshow"));
+    assert.equal(form.getSnapshot().kind, "unknown");
+    assert.equal(form.getSnapshot().draft.phone, "");
+    await form.submit(form.getSnapshot());
+    assert.equal(network.mock.callCount(), 1);
+  } finally {
+    stop?.();
+    delete globalThis.window;
+    delete globalThis.document;
+  }
+});
+
+test("vehicle transitions derive plate visibility and submission from the DSH rule", async t => {
+  const { captainVehicleTypes, captainInterestRequiresPlate } = await import("@bthwani/dsh");
+  for (const vehicle of captainVehicleTypes) {
+    const form = filled();
+    form.setField("vehicle", "NONE");
+    form.setField("vehicle", vehicle);
+    const required = captainInterestRequiresPlate(vehicle);
+    assert.equal(form.getSnapshot().needsPlate, required);
+    assert.equal(form.getSnapshot().canSubmit, !required);
+    form.setField("plate", false);
+    assert.equal(form.getSnapshot().canSubmit, true);
+    const network = t.mock.method(globalThis, "fetch", async (_url, init) => {
+      const body = JSON.parse(init.body);
+      assert.equal(body.vehicleType, vehicle);
+      assert.equal(Object.hasOwn(body, "plateRegistered"), required);
+      if (required) assert.equal(body.plateRegistered, false);
+      return receipt({ received: true }, 202);
+    });
+    await form.submit();
+    assert.equal(form.getSnapshot().kind, "received");
+    assert.equal(network.mock.callCount(), 1);
+    network.mock.restore();
+    form.visit.dispose();
+  }
 });

@@ -10,20 +10,38 @@ agreements or settle payments.
 
 | Module | Responsibility |
 | --- | --- |
+| `wallet-read.ts` | Customer/Captain direct Native and Web reads, one operation-bound path, actor and response admission |
 | `wallet-balance.ts` | Current Customer posted and available exact-YER balance; current Captain posted personal funding, not COD coverage, earnings or payout |
-| `funding-history.ts` | Current Customer funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
+| `funding-history.ts` | Current Customer and Captain funding history, reversals and bounded UTC keyset cursor (at most ten entries per page) |
 | `order-payment-readback.ts` | Actor- and checkout-bound allocation/release or explicit absence |
 | `commercial-agreement.ts` | Operator and owned Merchant Store agreement proposal/review readback |
-| `types.ts`, `errors.ts`, `validation.ts` | Shared DTOs, bounded errors and field/native-origin validation |
-| `isolated-agreement-command.ts` | Isolated development Finance proposals and Merchant and Finance decisions with verified receipts and explicit uncertain outcomes |
-| `transport.ts` | Contract-bound reads and isolated agreement command exchange with verified response framing, one 12-second budget and cancellation |
+| `agreement-terms.ts` | Shared exact fee, collector, fulfillment and effective-instant domain for review and proposal commands |
+| `errors.ts` | Bounded owner errors; wallet and funding DTOs reside with their respective parsers |
+| `financial-domain.ts` | Exact financial identifiers, YER and PostgreSQL instants |
+| `funding-cursor.ts` | Canonical funding keyset cursor encoding and admission |
+| `native-connection.ts` | WLT-specific native host/port admission using the shared HTTP parser and Identity-owned Android connection topology |
+| `agreement-command-input.ts` | Detached exact agreement proposal and decision inputs, including pre-recovery drafts |
+| `agreement-recovery.ts` | Exact detached fingerprint generation, historical operation identity and durable claim readback |
+| `isolated-agreement-command.ts` | Isolated agreement exchange and verified receipt settlement with explicit uncertain outcomes |
+| `request-admission.ts` | One generated-operation-based route, role, native/browser connection and cursor admission boundary |
+| `browser-financial-access.ts` | One browser grant, dispatch and same-family settlement lifetime across all four roles |
+| `transport.ts` | Contract-bound read and command exchange, verified response framing, shared budget and cancellation |
 | `generated/wlt-operations.ts` | Contract-derived method/path metadata; never edit manually |
 
 ## Admission and financial meaning
 
-The shared transport admits only configured isolated HTTP origins on
-`127.0.0.1` or `10.0.2.2` with an explicit valid port. It sends the opaque
-bearer without cookies, rejects redirects and requires HTTP 200, JSON and
+Native transport admits configured isolated HTTP origins on `127.0.0.1`
+or `10.0.2.2` with an explicit valid port. Browser transport admits the exact
+role-specific isolated application origin and WLT origin `wlt.bthwani.localhost`.
+The shared financial boundary admits one detached receipt through Identity's
+canonical browser-session parser before selecting the role and actor or
+issuing any operation-scoped grant. Both read and write consumers retain that
+same immutable family; no native bearer enters browser code. Reads and commands share one 12-second browser
+lifetime across grant issuance, owner exchange and observe-only Identity
+settlement. A renewal-required or replaced session never confirms an owner
+result. A lost dispatched command remains unconfirmed. The transport sends
+the native bearer or scoped browser grant without cookies, rejects redirects
+and requires HTTP 200, JSON and
 `Cache-Control: no-store` for successful reads. The direct owner sends
 uncompressed JSON: contradictory length/transfer metadata and unsupported
 encodings are rejected. A declared positive byte length must equal the
@@ -48,12 +66,12 @@ Parsers validate scope, response shape and exact whole-YER decimal amounts. Fund
 An empty standalone cursor response may be valid. An empty continuation of an accumulated page with `hasMore: true` contradicts the owner's immutable journal lookahead; merging rejects it and preserves the caller's confirmed prefix and retry cursor.
 An absent allocation is not permission to replay an uncertain write.
 
-Native financial reads require an explicitly configured Android development
+Native financial reads and admitted Merchant consent require an explicitly configured Android development
 build before session access. The approved [ADB reverse transport](../../../infra/README.md#connected-android-development-device)
 admits only `http://127.0.0.1:3211` (Identity) and `http://127.0.0.1:3213`
 (WLT). The emulator host alias still requires positive emulator evidence
 (`isDevice === false`) and distinct configured ports on `10.0.2.2`.
-Native Merchant agreement consent retains its emulator-only restriction.
+Merchant agreement reads and consent use the same verified owner address on both the connected Android device and emulator. WLT still independently authorizes the operation and Store.
 Release builds, iOS, mismatched owners and invalid or absent configuration
 are not admitted. Web and admitted native consumers preserve current Identity
 binding before and after the read; the owner independently verifies actor/role

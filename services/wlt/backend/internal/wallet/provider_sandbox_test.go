@@ -6,12 +6,14 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 
 	_ "github.com/lib/pq"
 )
@@ -35,7 +37,7 @@ func TestSandboxProviderOriginIsLoopbackOnly(t *testing.T) {
 
 func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing.T) {
 	const reference, actor, amount = "cash-in-accepted-01", "wallet-one", int64(17)
-	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`
+	valid := `{"reference":"cash-in-accepted-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`
 	for _, tc := range []struct {
 		name, body, mediaType string
 		code                  int
@@ -57,6 +59,11 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 		{"failed", strings.Replace(valid, "SUCCEEDED", "FAILED", 1), "application/json", 200, false},
 		{"unrecognized", strings.Replace(valid, "SUCCEEDED", "REFUNDED", 1), "application/json", 200, false},
 		{"wrong-actor", strings.Replace(valid, "wallet-one", "wallet-two", 1), "application/json", 200, false},
+		{"missing purpose", strings.Replace(valid, `"purpose":"CUSTOMER_BALANCE_FUNDING",`, "", 1), "application/json", 200, false},
+		{"wrong purpose", strings.Replace(valid, "CUSTOMER_BALANCE_FUNDING", "CAPTAIN_BALANCE_FUNDING", 1), "application/json", 200, false},
+		{"empty purpose", strings.Replace(valid, "CUSTOMER_BALANCE_FUNDING", "", 1), "application/json", 200, false},
+		{"non-string purpose", strings.Replace(valid, `"CUSTOMER_BALANCE_FUNDING"`, "null", 1), "application/json", 200, false},
+		{"duplicate purpose", strings.Replace(valid, `"purpose":"CUSTOMER_BALANCE_FUNDING"`, `"purpose":"CAPTAIN_BALANCE_FUNDING","purpose":"CUSTOMER_BALANCE_FUNDING"`, 1), "application/json", 200, false},
 		{"wrong-amount", strings.Replace(valid, "\"17\"", "\"18\"", 1), "application/json", 200, false},
 		{"wrong-currency", strings.Replace(valid, "YER", "USD", 1), "application/json", 200, false},
 		{"wrong-reference", strings.Replace(valid, reference, "cash-in-other-01", 1), "application/json", 200, false},
@@ -83,7 +90,7 @@ func TestSandboxProviderEvidenceRejectsUnconfirmedOrMismatchedFunding(t *testing
 				_, _ = fmt.Fprint(w, tc.body)
 			}))
 			defer provider.Close()
-			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount)
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, actor, amount, "customer")
 			if err == nil && tc.allow {
 				want := int64(3)
 				switch tc.name {
@@ -110,48 +117,49 @@ func TestSandboxProviderNetworkAmbiguityFailsClosed(t *testing.T) {
 	defer provider.Close()
 	ctx, cancel := context.WithCancel(context.Background())
 	cancel()
-	if _, err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(ctx, provider.URL, "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("a cancelled provider query was treated as success")
 	}
-	if _, err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(context.Background(), "http://127.0.0.1:0", "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("an unavailable provider was treated as success")
 	}
 }
 
-func TestSandboxProviderFundingRejectsActorChangeBeforeDatabase(t *testing.T) {
+func TestSandboxProviderFundingRequiresDurableIntentBeforeInquiry(t *testing.T) {
 	token := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-	var reads atomic.Int32
+	var reads, inquiries atomic.Int32
 	identity := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.Header.Get("Authorization") != "Bearer "+token {
 			t.Error("unexpected session token")
 		}
-		actor := "wallet-one"
-		if reads.Add(1) > 1 {
-			actor = "wallet-two"
-		}
+		reads.Add(1)
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		_ = json.NewEncoder(w).Encode(map[string]string{
-			"actorId": actor, "role": "customer", "sessionExpiresAt": "2099-01-01T00:00:00Z",
+			"actorId": "wallet-one", "role": "customer", "sessionExpiresAt": "2099-01-01T00:00:00Z",
 		})
 	}))
 	defer identity.Close()
 	provider := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Content-Type", "application/json")
-		w.Header().Set("Cache-Control", "no-store")
-		_, _ = fmt.Fprint(w, `{"reference":"actor-change-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
+		inquiries.Add(1)
+		w.WriteHeader(http.StatusServiceUnavailable)
 	}))
 	defer provider.Close()
 	db, err := sql.Open("postgres", "postgres://127.0.0.1:1/bthwani_wlt_dev?sslmode=disable")
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = db.Close(); err != nil {
+	if err := db.Close(); err != nil {
 		t.Fatal(err)
 	}
-	state, err := VerifySandboxProviderFunding(t.Context(), db, identity.URL, provider.URL, token, "actor-change-01", 17)
-	if state != "" || err == nil || !strings.Contains(err.Error(), "provider actor changed") || reads.Load() != 2 {
-		t.Fatalf("expected actor change denial before database access: state=%q err=%v reads=%d", state, err, reads.Load())
+	for _, target := range []*sql.DB{nil, db} {
+		state, err := VerifySandboxProviderFunding(t.Context(), target, identity.URL, provider.URL, token, "intent-before-query", 17)
+		if state != "" || err == nil || !strings.Contains(err.Error(), "unconfirmed") || inquiries.Load() != 0 {
+			t.Fatalf("inquiry escaped without durable intent: state=%q err=%v calls=%d", state, err, inquiries.Load())
+		}
+	}
+	if reads.Load() != 2 {
+		t.Fatalf("identity reads=%d", reads.Load())
 	}
 }
 
@@ -186,10 +194,10 @@ func TestSandboxProviderRejectsUnrecognizedEncoding(t *testing.T) {
 		w.Header().Set("Content-Type", "application/json")
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Encoding", "unknown")
-		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
+		_, _ = fmt.Fprint(w, `{"reference":"cash-in-accepted-01","actorId":"wallet-one","purpose":"CUSTOMER_BALANCE_FUNDING","amountYer":"17","feeYer":"3","currency":"YER","status":"SUCCEEDED"}`)
 	}))
 	defer provider.Close()
-	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17); err == nil {
+	if _, err := verifySandboxProviderEvidence(t.Context(), provider.URL, "cash-in-accepted-01", "wallet-one", 17, "customer"); err == nil {
 		t.Fatal("provider admitted an unsupported content representation")
 	}
 }
@@ -199,8 +207,13 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 	for _, c := range []sandboxFundingCommand{
 		{}, {kind: sandboxSyntheticPost, role: "merchant", reference: reference, amount: 1},
 		{kind: sandboxProviderPost, role: "captain", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
+		{kind: sandboxProviderPrepare, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 0},
 		{kind: sandboxReverse, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxStatus, role: "merchant", reference: reference, amount: 1, evidenceKind: "PROVIDER"},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1},
+		{kind: sandboxStatus, role: "captain", reference: reference, amount: 0, evidenceKind: "SYNTHETIC"},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1, evidenceKind: "PROVIDER", providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxReverse, role: "customer", reference: reference, providerOrigin: "http://127.0.0.1:1"},
 		{kind: sandboxProviderPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://example.invalid"},
 		{kind: sandboxSyntheticPost, role: "customer", reference: reference, amount: 1, providerOrigin: "http://127.0.0.1:1"},
@@ -215,15 +228,34 @@ func TestSandboxCommandAdmissionAndOutcomeDomain(t *testing.T) {
 		{kind: sandboxReverse, role: "customer", reference: reference},
 		{kind: sandboxSyntheticPost, role: "captain", reference: reference, amount: 1},
 		{kind: sandboxReverse, role: "captain", reference: reference},
+		{kind: sandboxStatus, role: "customer", reference: reference, amount: 1, evidenceKind: "PROVIDER"},
+		{kind: sandboxStatus, role: "captain", reference: reference, amount: 1, evidenceKind: "SYNTHETIC"},
 	} {
 		if !c.valid() {
 			t.Fatalf("valid sandbox command denied: %+v", c)
 		}
-		for _, state := range []string{"POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "", "unexpected"} {
-			allowed := state == "REPLAYED" || (c.kind == sandboxReverse && state == "REVERSED") || (c.kind != sandboxReverse && state == "POSTED")
-			if (c.admitOutcome(state) == nil) != allowed {
+		for _, state := range []string{"PREPARED", "POSTED", "REVERSED", "REPLAYED", "CONFLICT", "UNAVAILABLE", "UNCONFIRMED", "", "unexpected"} {
+			var allowed bool
+			switch c.kind {
+			case sandboxStatus:
+				allowed = state == "POSTED" || state == "REVERSED" || state == "UNAVAILABLE" || state == "UNCONFIRMED"
+			case sandboxReverse:
+				allowed = state == "REVERSED" || state == "REPLAYED"
+			default:
+				allowed = state == "POSTED" || state == "REPLAYED"
+			}
+			if (admitSandboxOutcome(c.kind, state) == nil) != allowed {
 				t.Errorf("kind=%d state=%q allowed=%t", c.kind, state, allowed)
 			}
+		}
+	}
+}
+
+func TestSandboxPreparedOutcomeCannotBecomePostingReceipt(t *testing.T) {
+	prepare := sandboxFundingCommand{kind: sandboxProviderPrepare}
+	for _, state := range []string{"PREPARED", "POSTED", "REPLAYED", "REVERSED", "CONFLICT", "UNAVAILABLE", ""} {
+		if (admitSandboxOutcome(prepare.kind, state) == nil) != (state == "PREPARED") {
+			t.Fatalf("prepare admitted %q", state)
 		}
 	}
 }
@@ -249,12 +281,125 @@ func TestSandboxProviderRequiresCurrentUncachedEvidence(t *testing.T) {
 				for _, value := range tc.cache {
 					w.Header().Add("Cache-Control", value)
 				}
-				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
+				_, _ = fmt.Fprint(w, "{\"reference\":\"cash-in-accepted-01\",\"actorId\":\"wallet-one\",\"purpose\":\"CUSTOMER_BALANCE_FUNDING\",\"amountYer\":\"17\",\"feeYer\":\"3\",\"currency\":\"YER\",\"status\":\"SUCCEEDED\"}")
 			}))
 			defer provider.Close()
-			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17)
+			fee, err := verifySandboxProviderEvidence(t.Context(), provider.URL, reference, "wallet-one", 17, "customer")
 			if (err == nil) != tc.allow || (tc.allow && fee != 3) || (!tc.allow && fee != 0) {
 				t.Fatalf("provider cache evidence allow=%t fee=%d err=%v", tc.allow, fee, err)
+			}
+		})
+	}
+}
+
+func TestSandboxCaptainStandingRevalidatesIdentityAfterOwnerObservation(t *testing.T) {
+	auth := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	for _, mode := range []string{"current", "revoked", "replaced", "shortened", "wrong-role", "standing-changed", "expired-before-read"} {
+		t.Run(mode, func(t *testing.T) {
+			var observed atomic.Bool
+			var identityReads, standingReads atomic.Int32
+			initial := time.Now().UTC().Add(time.Minute)
+			shorter := initial.Add(-20 * time.Second)
+			identityPeer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				identityReads.Add(1)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				if r.URL.Path != sessionPath || r.Header.Get("Authorization") != auth {
+					t.Error("wrong session observation")
+				}
+				actor, role, expiry := "captain-a", "captain", initial
+				if observed.Load() {
+					switch mode {
+					case "revoked":
+						w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
+						w.WriteHeader(401)
+						fmt.Fprint(w, `{"error":"UNAUTHORIZED"}`)
+						return
+					case "replaced":
+						actor = "captain-b"
+					case "shortened":
+						expiry = shorter
+					case "wrong-role":
+						role = "customer"
+					}
+				}
+				fmt.Fprintf(w, `{"actorId":%q,"role":%q,"sessionExpiresAt":%q}`, actor, role, expiry.Format(time.RFC3339Nano))
+			}))
+			defer identityPeer.Close()
+			dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				standingReads.Add(1)
+				if r.URL.Path != "/v1/captains/me/standing" || r.Header.Get("Authorization") != auth {
+					t.Error("wrong standing observation")
+				}
+				observed.Store(true)
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				version := 7
+				if mode == "standing-changed" {
+					version++
+				}
+				fmt.Fprintf(w, `{"actorId":"captain-a","status":"APPROVED","version":%d}`, version)
+			}))
+			defer dsh.Close()
+			identity, err := newIdentityReader(identityPeer.URL, false)
+			if err != nil {
+				t.Fatal(err)
+			}
+			before := principal{ActorID: "captain-a", Role: "captain", Expires: initial}
+			if mode == "expired-before-read" {
+				before.Expires = time.Now().Add(-time.Second)
+				p, v, err := observeSandboxCaptainStanding(t.Context(), identity, auth, before, dsh.URL)
+				if err == nil || p != (principal{}) || v != 0 || standingReads.Load() != 0 || identityReads.Load() != 0 {
+					t.Fatal("expired scope escaped")
+				}
+				return
+			}
+			commands := []sandboxCommand{
+				sandboxFundingCommand{kind: sandboxProviderPost, role: "captain", dshOrigin: dsh.URL, standingVersion: 7},
+				sandboxRelationshipDecision{action: "ACCEPT", actor: "captain-a", dshOrigin: dsh.URL, standingVersion: 7},
+			}
+			for _, command := range commands {
+				observed.Store(false)
+				identityReads.Store(0)
+				standingReads.Store(0)
+				current, err := command.confirm(t.Context(), identity, auth, before)
+				allowed := mode == "current" || mode == "shortened"
+				if identityReads.Load() != 2 || standingReads.Load() != 1 || (err == nil) != allowed {
+					t.Fatalf("%T mode=%s identity=%d standing=%d error=%v", command, mode, identityReads.Load(), standingReads.Load(), err)
+				}
+				if allowed {
+					want := initial
+					if mode == "shortened" {
+						want = shorter
+					}
+					if current.ActorID != before.ActorID || !current.Expires.Equal(want) {
+						t.Fatal("session observation widened or changed authority")
+					}
+				} else if current != (principal{}) {
+					t.Fatal("denial exposed authority")
+				}
+			}
+		})
+	}
+}
+
+func TestSandboxRelationshipOutcomeRequiresExactOwnerEvidence(t *testing.T) {
+	for _, state := range []string{"", "UNKNOWN", "UNCONFIRMED", "UNAVAILABLE", "POSTED", "PREPARED", "REVERSED", "recorded", "CONFLICT ", "RECORDED", "REPLAYED", "CONFLICT"} {
+		t.Run(state, func(t *testing.T) {
+			err := admitSandboxOutcome(sandboxRelationship, state)
+			switch state {
+			case "RECORDED", "REPLAYED":
+				if err != nil {
+					t.Fatalf("valid relationship receipt denied: %v", err)
+				}
+			case "CONFLICT":
+				if err == nil || errors.Is(err, errSandboxUnconfirmed) {
+					t.Fatalf("exact conflict lost: %v", err)
+				}
+			default:
+				if !errors.Is(err, errSandboxUnconfirmed) {
+					t.Fatalf("unrecognized result classified as definitive conflict: %v", err)
+				}
 			}
 		})
 	}

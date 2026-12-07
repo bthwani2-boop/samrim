@@ -21,24 +21,61 @@ const proposal = Object.freeze({
 });
 const proposed = { storeId: store, version: 1, operationId: proposal.operationId, state: "RECORDED" };
 
-test("shared agreement recovery accepts only exact SHA256 and UUIDv4 records, never replaces an existing identity", () => {
+test("shared agreement claim admits exact SHA256 and UUIDv4, never replaces persisted identity", async () => {
   const fingerprint = "a".repeat(64), previous = "b".repeat(64);
   const id = "6408a285-10ac-4657-be4f-000000000001";
   const create = () => assert.fail("must not allocate");
+  const unconfirmed = { outcome: "UNCONFIRMED" };
+  assert.equal(Object.hasOwn(sdk, "resolveAgreementRecovery"), false);
   for (const invalid of [null, 7, "", "a".repeat(63), "a".repeat(65), "A".repeat(64), fingerprint + "\n"]) {
     assert.equal(sdk.isAgreementRecoveryFingerprint(invalid), false);
-    assert.equal(sdk.resolveAgreementRecovery(null, [invalid], create), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([invalid], create,
+      async () => assert.fail("invalid fingerprint read storage"), async () => assert.fail("wrote"), () => true), unconfirmed);
   }
-  assert.equal(sdk.resolveAgreementRecovery(null, [], create), null);
-  assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint, "bad"], create), null);
+  for (const invalid of [[], [fingerprint, "bad"]]) {
+    assert.deepEqual(await sdk.claimAgreementRecovery(invalid, create,
+      async () => assert.fail("invalid fingerprint read storage"), async () => assert.fail("wrote"), () => true), unconfirmed);
+  }
   for (const invalid of [undefined, 7, {}, "", `${fingerprint}:${id}\n`, `${"c".repeat(64)}:${id}`, `${fingerprint}:------------------------------------`]) {
-    assert.equal(sdk.resolveAgreementRecovery(invalid, [fingerprint, previous], create), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], create,
+      async () => invalid, async () => assert.fail("replaced invalid generation"), () => true), unconfirmed);
   }
-  assert.deepEqual(sdk.resolveAgreementRecovery(`${previous}:${id}`, [fingerprint, previous], create), { operationId: id, record: null });
+  const historical = `${previous}:${id}`;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], create,
+    async () => historical, async () => assert.fail("rewrote historical generation"), () => true),
+    { outcome: "CONFIRMED", operationId: id });
   for (const invalid of [null, 7, {}, id + "\n", "------------------------------------"]) {
-    assert.equal(sdk.resolveAgreementRecovery(null, [fingerprint], () => invalid), null);
+    assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => invalid,
+      async () => null, async () => assert.fail("wrote invalid ID"), () => true), unconfirmed);
   }
-  assert.deepEqual(sdk.resolveAgreementRecovery(null, [fingerprint, previous], () => id), { operationId: id, record: `${fingerprint}:${id}` });
+  let stored = null;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint, previous], () => id,
+    async () => stored, async value => { stored = value; }, () => true), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, `${fingerprint}:${id}`);
+});
+
+test("agreement claim requires readback and refuses replaced generations without changing historical records", async () => {
+  const fingerprint = "a".repeat(64), id = "6408a285-10ac-4657-be4f-000000000001";
+  const record = fingerprint + ":" + id;
+  let stored = null, writes = 0, admitted = true, silent = true, allocations = 0;
+  const claim = () => sdk.claimAgreementRecovery([fingerprint], () => { allocations++; return id; },
+    async () => stored, async value => { writes++; if (!silent) stored = value; }, () => admitted);
+  assert.deepEqual(await claim(), { outcome: "UNCONFIRMED" });
+  assert.equal(stored, null);
+  silent = false;
+  assert.deepEqual(await claim(), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, record);
+  const before = allocations;
+  assert.deepEqual(await claim(), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(allocations, before);
+  assert.equal(writes, 2);
+  let reads = 0;
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => ++reads === 1 ? record : null, async () => assert.fail("overwrote"), () => true),
+    { outcome: "UNCONFIRMED" });
+  admitted = false;
+  assert.deepEqual(await claim(), { outcome: "NOT_ADMITTED" });
+  assert.equal(stored, record);
 });
 
 test("Merchant decision draft is detached, immutable and rejects noncanonical fields before recovery", () => {
@@ -150,7 +187,7 @@ test("isolated SDK exposes both exact decision routes, never retries automatical
 
 test("configured Android host loopback admits only Merchant consent, with the same exact request and receipt", async t => {
   const bridge = "http://10.0.2.2:3203";
-  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge, true, "merchant-consent"), bridge);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", false, "http://10.0.2.2:3201", bridge, true), bridge);
   const request = t.mock.method(globalThis, "fetch", async () => reply(receipt));
   const signal = AbortSignal.timeout(2000);
   assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(bridge, token, store, input, signal), receipt);
@@ -166,6 +203,33 @@ test("configured Android host loopback admits only Merchant consent, with the sa
   await assert.rejects(sdk.recordIsolatedFinanceAgreementDecision(bridge, token, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
     { outcome: "NOT_SENT", status: 503 });
   assert.equal(request.mock.callCount(), 1);
+});
+
+test("connected Android Merchant consent uses the same admitted WLT owner as reads", async t => {
+  const hostIdentity = "http://127.0.0.1:3211";
+  const hostWallet = "http://127.0.0.1:3213";
+  const origin = sdk.isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, true);
+  assert.equal(origin, hostWallet);
+  const requests = [];
+  t.mock.method(globalThis, "fetch", async (url, options) => {
+    requests.push([String(url), options]);
+    return reply(options.method === "GET" ? { storeId: store, proposal: null } : receipt);
+  });
+  const signal = AbortSignal.timeout(2000);
+  assert.deepEqual(await sdk.readOwnedMerchantCommercialAgreementReview(origin, token, store, signal), { storeId: store, proposal: null });
+  assert.deepEqual(await sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, input, signal), receipt);
+  assert.deepEqual(requests.map(([url, options]) => [url, options.method]), [
+    [hostWallet + "/v1/merchants/stores/store-a/commercial-agreement", "GET"],
+    [hostWallet + "/v1/merchants/stores/store-a/commercial-agreement/decisions", "POST"],
+  ]);
+  for (const [, options] of requests) {
+    assert.equal(options.credentials, "omit");
+    assert.equal(options.redirect, "error");
+    assert.equal(options.headers.Authorization, "Bearer " + token);
+  }
+  assert.deepEqual(JSON.parse(requests[1][1].body), input);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", true, hostIdentity, "http://127.0.0.1:3212", true), null);
+  assert.equal(sdk.isolatedNativeWltOrigin("android", true, hostIdentity, hostWallet, false), null);
 });
 
 test("invalid local configuration, role, fields and pre-abort dispatch nothing", async t => {
@@ -350,4 +414,158 @@ test("proposal refuses non-JSON fulfillment arrays before sending financial term
   assert.equal(request.mock.callCount(), 0);
   assert.deepEqual(await sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, proposal, AbortSignal.timeout(2000)), proposed);
   assert.deepEqual(JSON.parse(request.mock.calls[0].arguments[1].body), proposal);
+});
+
+test("native agreement commands cancelled before the queued wire dispatch are NOT_SENT", async t => {
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("cancelled command dispatched"));
+  for (const run of [
+    signal => sdk.recordIsolatedMerchantAgreementDecision(origin, token, store, input, signal),
+    signal => sdk.recordIsolatedFinanceAgreementProposal(origin, token, store, proposal, signal),
+    signal => sdk.recordIsolatedFinanceAgreementDecision(origin, token, store, { ...input, decision: "FINANCE_APPROVED" }, signal),
+  ]) {
+    const controller = new AbortController();
+    const pending = run(controller.signal);
+    controller.abort();
+    await assert.rejects(pending, { outcome: "NOT_SENT" });
+  }
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("agreement recovery admits a detached exact fingerprint sequence before claiming persisted identity", async () => {
+  const fingerprint = "a".repeat(64), alias = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const saved = alias + ":" + id;
+  let invoked = 0, allocations = 0;
+  const create = () => { allocations++; return id; };
+  const sparse = [fingerprint, alias, alias];
+  delete sparse[1];
+  const accessor = [fingerprint, alias];
+  Object.defineProperty(accessor, "1", { enumerable: true, get() { invoked++; return alias; } });
+  const auxiliary = Object.assign([fingerprint, alias], { extra: true });
+  const custom = Object.assign([fingerprint, "not-a-fingerprint"], {
+    every() { invoked++; return true; },
+    includes() { invoked++; return true; },
+  });
+  const inherited = [fingerprint, alias];
+  delete inherited[1];
+  Object.setPrototypeOf(inherited, Object.assign(Object.create(Array.prototype), { 1: alias }));
+  for (const invalid of [sparse, accessor, auxiliary, custom, inherited, null, {}]) {
+    for (const stored of [saved, null]) {
+      assert.deepEqual(await sdk.claimAgreementRecovery(invalid, create,
+        async () => assert.fail("invalid sequence read storage " + stored), async () => assert.fail("wrote"), () => true),
+        { outcome: "UNCONFIRMED" });
+    }
+  }
+  assert.equal(invoked, 0);
+  assert.equal(allocations, 0);
+  assert.deepEqual(await sdk.claimAgreementRecovery(Object.freeze([fingerprint, alias]), create,
+    async () => saved, async () => assert.fail("rewrote historical record"), () => true), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(allocations, 0);
+  let stored = null;
+  assert.deepEqual(await sdk.claimAgreementRecovery(Object.freeze([fingerprint, alias]), create,
+    async () => stored, async value => { stored = value; }, () => true), { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, fingerprint + ":" + id);
+  assert.equal(allocations, 1);
+});
+
+test("agreement recovery retains the initiating fingerprint set through asynchronous storage", async () => {
+  const fingerprint = "a".repeat(64), other = "b".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const foreign = other + ":" + id;
+  const original = fingerprint + ":" + id;
+  const candidates = [fingerprint];
+  let reads = 0, writes = 0, allocations = 0, stored = foreign;
+  const claim = () => sdk.claimAgreementRecovery(candidates,
+    () => { allocations++; return id; },
+    async () => { reads++; candidates[0] = other; return stored; },
+    async value => { writes++; stored = value; }, () => true);
+  assert.deepEqual(await claim(), { outcome: "UNCONFIRMED" });
+  assert.equal(stored, foreign);
+  assert.equal(allocations, 0);
+  assert.equal(writes, 0);
+  candidates[0] = fingerprint;
+  stored = null;
+  const created = await claim();
+  assert.deepEqual(created, { outcome: "CONFIRMED", operationId: id });
+  assert.equal(stored, original);
+  assert.equal(allocations, 1);
+  assert.equal(writes, 1);
+  assert.ok(Object.isFrozen(created));
+  candidates[0] = fingerprint;
+  assert.deepEqual(await claim(), created);
+  assert.equal(allocations, 1);
+  assert.equal(writes, 1);
+  let getters = 0;
+  const invalid = [fingerprint];
+  Object.defineProperty(invalid, "0", { enumerable: true, get() { getters++; return fingerprint; } });
+  const previousReads = reads;
+  assert.deepEqual(await sdk.claimAgreementRecovery(invalid, () => assert.fail("allocated"),
+    async () => { reads++; return original; }, async () => assert.fail("wrote"), () => true),
+    { outcome: "UNCONFIRMED" });
+  assert.equal(getters, 0);
+  assert.equal(reads, previousReads);
+  assert.deepEqual(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => assert.fail("read without admission"), async () => assert.fail("wrote"), () => false),
+    { outcome: "NOT_ADMITTED" });
+  assert.ok(Object.isFrozen(await sdk.claimAgreementRecovery([fingerprint], () => assert.fail("allocated"),
+    async () => original, async () => assert.fail("wrote"), () => true)));
+});
+
+test("native agreement commands consume only the canonical request admission", async t => {
+  const admission = await import("./request-admission.ts");
+  assert.equal(Object.hasOwn(admission, "admitAgreementCommandConnection"), false);
+  const request = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid command dispatched"));
+  const signal = AbortSignal.timeout(2000);
+  for (const [host, bearer, body, status] of [
+    [origin, "invalid", input, 401],
+    ["http://10.0.2.3:3203", token, input, 503],
+    [origin, token, { ...input, version: 0 }, 400],
+    [origin, "invalid", { ...input, version: 0 }, 400],
+  ]) {
+    await assert.rejects(sdk.recordIsolatedMerchantAgreementDecision(host, bearer, store, body, signal),
+      { outcome: "NOT_SENT", status });
+  }
+  assert.equal(request.mock.callCount(), 0);
+});
+
+
+test("agreement recovery never starts a new storage effect after its admission ends", async t => {
+  const fingerprint = "a".repeat(64);
+  const id = "6408a285-10ac-4657-be4f-000000000001";
+  const record = fingerprint + ":" + id;
+  for (const [phase, expectedReads, expectedWrites, expectedAllocations] of [
+    ["initial", 0, 0, 0],
+    ["nonboolean", 0, 0, 0],
+    ["first-read", 1, 0, 0],
+    ["allocation", 1, 0, 1],
+    ["invalid-allocation", 1, 0, 1],
+    ["second-read", 2, 0, 1],
+    ["write", 2, 1, 1],
+    ["readback", 3, 1, 1],
+    ["current", 3, 1, 1],
+    ["historical", 3, 0, 0],
+  ]) {
+    await t.test(phase, async () => {
+      let admitted = phase === "initial" ? false : phase === "nonboolean" ? "yes" : true;
+      let reads = 0, writes = 0, allocations = 0, stored = phase === "historical" ? record : null;
+      const result = await sdk.claimAgreementRecovery([fingerprint], () => {
+        allocations++;
+        if (phase === "allocation" || phase === "invalid-allocation") admitted = false;
+        return phase === "invalid-allocation" ? "bad" : id;
+      }, async () => {
+        reads++;
+        if (phase === ["first-read", "second-read", "readback"][reads - 1]) admitted = false;
+        return stored;
+      }, async value => {
+        writes++;
+        stored = value;
+        if (phase === "write") admitted = false;
+      }, () => admitted);
+      assert.deepEqual(result, phase === "current" || phase === "historical"
+        ? { outcome: "CONFIRMED", operationId: id }
+        : { outcome: "NOT_ADMITTED" });
+      assert.deepEqual([reads, writes, allocations], [expectedReads, expectedWrites, expectedAllocations]);
+      assert.equal(stored, expectedWrites || phase === "historical" ? record : null);
+    });
+  }
 });

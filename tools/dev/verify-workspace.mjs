@@ -64,20 +64,41 @@ export function verifyServicePlacement(base) {
         if (area === "contracts" && section === "openapi" && domain === "path") report("OpenAPI paths/ required");
         walk(owner, full, parts);
       } else if (stat.isFile()) {
-        const ext = extname(entry).toLowerCase();
-        if (ext === ".go" && !(area === "backend" &&
-          ((section === "cmd" && domain === owner && parts.length === 4) ||
-           (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
-          report("Go source outside owner command/domain");
-        if (ext === ".sql" && !(area === "database" && parts.length === 3 &&
-          (section === "schema" ||
-            ((owner === "identity" || owner === "dsh") && section === "access" && domain === "00_runtime.sql") ||
-            (owner === "wlt" && section === "sandbox")) &&
-          /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain))) report("SQL outside numbered owner baseline, dedicated serving access or WLT sandbox");
-        if ([".yaml", ".yml"].includes(ext) && !(area === "contracts" && section === "openapi" &&
-          ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
-           (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))
-          report("OpenAPI outside owner entrypoint/flat domain fragments");
+        // Classify every supported source family at its owning service boundary.
+        // Native generators and compilers still own language/contract semantics.
+        switch (extname(entry).toLowerCase()) {
+          case ".go":
+            if (!(area === "backend" &&
+              ((section === "cmd" && domain === owner && parts.length === 4) ||
+               (section === "internal" && parts.length >= 4 && parts.slice(2, -1).every(namedDomain)))))
+              report("Go source outside owner command/domain");
+            break;
+          case ".sql":
+            if (!(area === "database" && parts.length === 3 &&
+              (section === "schema" ||
+                ((owner === "identity" || owner === "dsh") && section === "access" && domain === "00_runtime.sql") ||
+                (owner === "wlt" && section === "sandbox")) &&
+              /^\d{2}_[a-z][a-z0-9]*(?:_[a-z0-9]+)*\.sql$/.test(domain)))
+              report("SQL outside numbered owner baseline, dedicated serving access or WLT sandbox");
+            break;
+          case ".yaml":
+          case ".yml":
+            if (!(area === "contracts" && section === "openapi" &&
+              ((parts.length === 3 && domain === owner + ".openapi.yaml") ||
+               (parts.length === 4 && domain === "paths" && /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*\.yaml$/.test(file)))))
+              report("OpenAPI outside owner entrypoint/flat domain fragments");
+            break;
+          case ".ts":
+          case ".tsx":
+          case ".mts":
+          case ".cts":
+          case ".js":
+          case ".jsx":
+          case ".mjs":
+          case ".cjs":
+            if (area !== "clients" || parts.length < 2) report("Client source outside owner clients");
+            break;
+        }
       } else report("source must be a regular file or directory");
     }
   }
@@ -149,13 +170,43 @@ function nativePnpm(base, pin, args) {
   }
 }
 
+// Pre-install policy admission, not a TypeScript resolver. Keep the single
+// inherited compiler configuration and native package exports authoritative.
+// A project may select its own source roots, not another owner's inputs.
+function verifyCompilerConfiguration(config, name, shared = false) {
+  const reject = field => "Compiler configuration " + name + ": " + field;
+  assert.ok(config && typeof config === "object" && !Array.isArray(config), reject("object required"));
+  assert.ok(shared ? !Object.hasOwn(config, "extends") : config.extends === "../../tsconfig.base.json", reject("extends must select the canonical base"));
+  const options = config.compilerOptions;
+  assert.ok(options && typeof options === "object" && !Array.isArray(options), reject("compilerOptions required"));
+  for (const field of ["paths", "baseUrl", "rootDirs", "typeRoots", "moduleSuffixes"]) {
+    assert.ok(!Object.hasOwn(options, field), reject(field + " creates alternate resolution"));
+  }
+  for (const [field, value] of [["moduleResolution", "Bundler"], ["module", "ESNext"], ["resolvePackageJsonExports", true]]) {
+    if (Object.hasOwn(options, field) || (shared && field !== "resolvePackageJsonExports")) {
+      assert.equal(options[field], value, reject(field + " must preserve native package exports"));
+    }
+  }
+  function localPath(value) {
+    if (typeof value !== "string") return false;
+    const path = value.replace(/^\.\//, "");
+    return /^[a-zA-Z0-9_.*?/-]+$/.test(path) &&
+      path.split("/").every(part => part && !part.endsWith("."));
+  }
+  for (const field of ["files", "include", "exclude"]) {
+    if (Object.hasOwn(config, field)) assert.ok(!shared && Array.isArray(config[field]) && config[field].every(localPath), reject(field + " must stay within the project"));
+  }
+  // This workspace builds projects directly via their own configuration.
+  // References to additional compilation projects are not an admitted input.
+  assert.ok(!Object.hasOwn(config, "references"), reject("references create additional compilation projects"));
+}
+
 export function verifyWorkspace(base = root, { strict = false } = {}) {
   base = resolve(base);
   const source = sourceReader(base);
   const node = source.read(".node-version").trim();
   const go = source.read(".go-version").trim();
   assert.ok(stable.test(node) && stable.test(go), "Exact runtime pins required");
-  assert.equal(source.read(".nvmrc").trim(), node, "Node pin aliases differ");
   assert.equal(process.version, "v" + node, "Active Node pin mismatch");
   const manifest = source.json("package.json");
   assert.equal(manifest.private, true);
@@ -173,16 +224,17 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.ok(!manifest.dependencies?.nx, "Nx is a development tool");
   for (const name of ["knip.jsonc", ".editorconfig", ".gitattributes", "tools/mobile/define-bthwani-expo-app.cjs",
     "docs/README.md", "pnpm-workspace.yaml", "pnpm-lock.yaml"]) source.read(name);
-  for (const name of ["docs/journeys", "docs/reference/README.md", "contracts", "go.work",
+  for (const name of [".nvmrc", "docs/journeys", "docs/reference/README.md", "contracts", "go.work",
     "apps/app-client", "apps/app-partner", "apps/app-captain", "tools/mobile/create-bthwani-metro-config.cjs"])
     assert.ok(!lstatSync(join(base, name), { throwIfNoEntry: false }), "Retired path: " + name);
   const ts = source.json("tsconfig.base.json");
+  verifyCompilerConfiguration(ts, "tsconfig.base.json", true);
   assert.ok(ts.compilerOptions.strict === true && ts.compilerOptions.noEmit === true, "Strict TypeScript source required");
   const biome = source.json("biome.json");
   assert.ok(biome.linter.enabled === true && biome.formatter.enabled === false, "Biome policy mismatch");
   const nx = source.json("nx.json");
   assert.equal(nx.defaultBase, "main");
-  for (const target of ["typecheck", "theme:check", "theme:verify"])
+  for (const target of ["typecheck", "theme:check"])
     assert.ok(nx.targetDefaults[target].cache === true && nx.targetDefaults[target].inputs.includes("nodeToolchain"), "Nx target input: " + target);
   for (const input of ["pnpm-lock.yaml", "pnpm-workspace.yaml", "tsconfig.base.json", ".node-version"])
     assert.ok(nx.namedInputs.nodeToolchain.includes("{workspaceRoot}/" + input), "Nx input: " + input);
@@ -206,6 +258,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
       assert.equal(pkg.name, "@bthwani/" + entry.name);
       assert.match(pkg.devDependencies.typescript, /^7\.\d+\.\d+$/, "Native compiler pin: " + project);
       compilerPins.add(pkg.devDependencies.typescript);
+      verifyCompilerConfiguration(source.json(project + "/tsconfig.json"), project + "/tsconfig.json");
       expected.set(project, pkg.name);
     }
     if (scope !== "packages")

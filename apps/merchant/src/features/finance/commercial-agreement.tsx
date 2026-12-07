@@ -1,46 +1,9 @@
-import { DshPublicError, isPublicId } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type CommercialAgreementReview, isolatedNativeWltOrigin, parseCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview, WltReadError } from "@bthwani/wlt";
-import { isDevice } from "expo-device";
 import { useLayoutEffect, useMemo, useState, useSyncExternalStore } from "react";
-import { Platform, Pressable, Text, TextInput, View } from "react-native";
-import MerchantCapabilityScreen from "../../components/merchant-capability-screen";
-import { withNativeMerchantSession } from "../access/admission-transport";
+import { Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { requestMerchantOwnerDocument } from "../access/merchant-owner-web.ts";
 import { createCommercialAgreementController } from "./commercial-agreement-controller";
-import { submitMerchantAgreementDecision } from "./commercial-agreement-decision";
-
-/** WLT is the only agreement owner; use the current Merchant session and
- * never project a proposal as activation or as a financial grant. */
-async function readMerchantCommercialAgreement(actorId: string, storeId: string, signal: AbortSignal): Promise<CommercialAgreementReview> {
-  if (!actorId || !isPublicId(storeId)) throw new WltReadError(400);
-  signal.throwIfAborted();
-  if (Platform.OS !== "web") {
-    const origin = isolatedNativeWltOrigin(Platform.OS, isDevice,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_IDENTITY_ORIGIN,
-      process.env.EXPO_PUBLIC_BTHWANI_ISOLATED_WLT_ORIGIN, __DEV__, "read");
-    if (!origin) throw new WltReadError(503);
-    return withNativeMerchantSession(signal, bearer =>
-      readOwnedMerchantCommercialAgreementReview(origin, bearer, storeId, signal), actorId);
-  }
-  let document: Record<string, unknown>;
-  try {
-    ({ document } = await requestMerchantOwnerDocument({
-      query: new URLSearchParams({ agreement: storeId }), actorId, method: "GET", signal, byteLimit: 8192,
-    }));
-  } catch (error) {
-    signal.throwIfAborted();
-    throw new WltReadError(error instanceof DshPublicError ? error.status || 503 : 503);
-  }
-  const agreement = document.agreement;
-  if (Object.keys(document).length !== 1 || !agreement || typeof agreement !== "object" || Array.isArray(agreement) ||
-    Object.keys(agreement).length !== 2 || !("actorId" in agreement) || agreement.actorId !== actorId || !("review" in agreement)) {
-    throw new WltReadError(502);
-  }
-  signal.throwIfAborted();
-  return parseCommercialAgreementReview(agreement.review, storeId);
-}
+import { readMerchantCommercialAgreement, submitMerchantAgreementDecision } from "./commercial-agreement-transport";
 
 const stateLabels = {
   AWAITING_MERCHANT_CONSENT: "بانتظار موافقة التاجر",
@@ -119,7 +82,6 @@ function AgreementDetails({ access, actorId, storeId }: { access: MerchantWorksp
   );
 }
 
-export default function CommercialAgreement({ access, actorId = "", storeId = "" }: { access?: MerchantWorkspaceAccess; actorId?: string; storeId?: string } = {}) {
-  if (!access || !actorId || !storeId) return <MerchantCapabilityScreen title="الاتفاقية المالية" message="اختر متجرًا من مساحة التاجر للتحقق من صلاحيتك." />;
-  return <AgreementDetails key={JSON.stringify([actorId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
+export default function CommercialAgreement({ access, actorId, storeId }: Readonly<{ access: MerchantWorkspaceAccess; actorId: string; storeId: string }>) {
+  return <AgreementDetails key={JSON.stringify([actorId, access.getSnapshot().session?.familyId, storeId])} access={access} actorId={actorId} storeId={storeId} />;
 }

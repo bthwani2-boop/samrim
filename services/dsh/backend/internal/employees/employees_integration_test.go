@@ -19,8 +19,10 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 // Deterministic synthetic credentials match Identity's wire format but grant no real authority.
@@ -37,32 +39,18 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		os.Getenv("REF_POSTGRES_USER") != "bthwani_dsh_regression_owner" || !regexp.MustCompile("^[a-f0-9]{64}$").MatchString(os.Getenv("REF_POSTGRES_PASSWORD")) {
 		t.Fatal("requires the isolated loopback DSH database")
 	}
-	db, err := discovery.OpenFromEnvironment()
+	db, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer db.Close()
-	var admitted bool
-	if err := db.QueryRowContext(t.Context(), `SELECT current_database()='bthwani_dsh_regression_test'
-		AND current_user='bthwani_dsh_regression_owner' AND session_user=current_user
-		AND pg_catalog.inet_server_addr()='127.0.0.1'::inet
-		AND d.datdba=r.oid AND r.rolcanlogin
-		AND NOT (r.rolsuper OR r.rolcreatedb OR r.rolcreaterole OR r.rolreplication OR r.rolbypassrls)
-		AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_auth_members m WHERE m.member=r.oid OR m.roleid=r.oid)
-		FROM pg_catalog.pg_roles r JOIN pg_catalog.pg_database d ON d.datname=current_database()
-		WHERE r.rolname=current_user`).Scan(&admitted); err != nil || !admitted {
-		t.Fatal("requires the disposable non-elevated CI database owner")
-	}
+	testfixture.RequireRegressionPrincipal(t, t.Context(), db)
 	suffix := make([]byte, 5)
 	if _, err := rand.Read(suffix); err != nil {
 		t.Fatal(err)
 	}
 	schema := "dsh_test_employees_" + hex.EncodeToString(suffix)
-	owner, err := discovery.New(db, schema)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if err := owner.BootstrapFresh(t.Context(), filepath.Join("..", "..", "..", "database", "schema")); err != nil {
+	if err := ownerbootstrap.BootstrapFresh(t.Context(), db, schema, filepath.Join("..", "..", "..", "database", "schema")); err != nil {
 		t.Fatal(err)
 	}
 	var revoked atomic.Bool
@@ -103,7 +91,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	handler, err := NewHandler(t.Context(), db, schema, identity)
+	handler, err := MountRoutes(http.NewServeMux(), t.Context(), db, schema, identity)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -114,7 +102,9 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		if token != "" {
 			r.Header.Set("Authorization", "Bearer "+employeeTestBearer(token))
 		}
-		r.Header.Set("Content-Type", "application/json")
+		if method != "GET" {
+			r.Header.Set("Content-Type", "application/json")
+		}
 		w := httptest.NewRecorder()
 		handler.ServeHTTP(w, r)
 		return w
@@ -169,7 +159,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("POST", root, "hr-current", strings.Replace(data, "منسق", "مشرف", 1), 409)
 
 	// Independent readback and two additional employer scopes in the disposable schema.
-	readback, err := discovery.OpenFromEnvironment()
+	readback, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -248,7 +238,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			transition := &employeeReadTransition{grantRevoked: tc.grantRevoked}
-			protected, err := NewHandler(t.Context(), db, schema, transition)
+			protected, err := MountRoutes(http.NewServeMux(), t.Context(), db, schema, transition)
 			if err != nil {
 				t.Fatal(err)
 			}
@@ -335,7 +325,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	// employment record and immutable registration audit.
 	revokedData := strings.Replace(merchantPost, "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000099", 1)
 	revokedWrite := &merchantEmployeeWriteTransition{}
-	revokedHandler, e := NewHandler(t.Context(), db, schema, revokedWrite)
+	revokedHandler, e := MountRoutes(http.NewServeMux(), t.Context(), db, schema, revokedWrite)
 	if e != nil {
 		t.Fatal(e)
 	}
@@ -361,7 +351,7 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 			return e
 		},
 	}
-	transitionHandler, e := NewHandler(t.Context(), db, schema, transition)
+	transitionHandler, e := MountRoutes(http.NewServeMux(), t.Context(), db, schema, transition)
 	if e != nil {
 		t.Fatal(e)
 	}

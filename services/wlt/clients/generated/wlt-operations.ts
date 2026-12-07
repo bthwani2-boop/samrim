@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: 683a124c0d90a3505b4130b091a281c7527dca6313e8150157b94067ab42bc05
+// Normalized OpenAPI SHA-256: 129d166da1a7be74d554aeba494377ed9039fcfa74653e12370da11cdb5aa8aa
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCaptainPersonalFundingBalance: { method: "GET", path: "/v1/captains/me/personal-funding" },
@@ -9,8 +9,22 @@ export const wltOperations = {
   getOperatorCommercialAgreementReview: { method: "GET", path: "/v1/operators/stores/{storeID}/commercial-agreement" },
   getOwnedMerchantCommercialAgreementReview: { method: "GET", path: "/v1/merchants/stores/{storeID}/commercial-agreement" },
   getWltDevelopmentHealth: { method: "GET", path: "/health" },
+  listCurrentCaptainPersonalFundingTransactions: { method: "GET", path: "/v1/captains/me/personal-funding/transactions" },
   listCurrentCustomerWalletTransactions: { method: "GET", path: "/v1/wallets/me/transactions" },
   recordIsolatedFinanceAgreementDecision: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/decisions" },
   recordIsolatedFinanceAgreementProposal: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/proposals" },
   recordIsolatedMerchantAgreementDecision: { method: "POST", path: "/v1/merchants/stores/{storeID}/commercial-agreement/decisions" },
+} as const;
+
+export const wltBrowserGrantRoles = {
+  getCurrentCaptainPersonalFundingBalance: ["captain"],
+  getCurrentCustomerOrderPaymentAllocation: ["customer"],
+  getCurrentCustomerWalletBalance: ["customer"],
+  getOperatorCommercialAgreementReview: ["operator"],
+  getOwnedMerchantCommercialAgreementReview: ["merchant"],
+  listCurrentCaptainPersonalFundingTransactions: ["captain"],
+  listCurrentCustomerWalletTransactions: ["customer"],
+  recordIsolatedFinanceAgreementDecision: ["operator"],
+  recordIsolatedFinanceAgreementProposal: ["operator"],
+  recordIsolatedMerchantAgreementDecision: ["merchant"],
 } as const;

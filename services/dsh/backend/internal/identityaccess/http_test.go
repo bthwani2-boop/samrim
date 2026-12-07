@@ -14,6 +14,40 @@ import (
 
 func fixtureBearer() string { return base64.RawURLEncoding.EncodeToString(make([]byte, 32)) }
 
+func TestCustomerGrantUsesOnlyItsOwnerDecision(t *testing.T) {
+	for _, operation := range []string{"listCurrentCustomerCarts", "listCurrentCustomerOrders", "readOrderPreparation", "listCurrentCustomerAddresses", "getCurrentCustomerAddress", "saveCurrentCustomerAddress", "evaluateCurrentCustomerDeliveryAddress", "reviewCurrentCustomerCheckout", "readCurrentCustomerCheckoutComposition", "recordCurrentCustomerCheckoutComposition", "listCurrentCustomerFavoriteStores", "getCurrentCustomerFavoriteStore", "setCurrentCustomerFavoriteStore"} {
+		t.Run(operation, func(t *testing.T) {
+			grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+			var calls atomic.Int64
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "Bearer "+grant ||
+					r.Header.Get("Origin") != "" || r.Header.Get("Cookie") != "" || r.Header.Get("X-Bthwani-Owner-Operation") != operation {
+					t.Error("unexpected owner grant transport")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				fmt.Fprint(w, `{"actorId":"cart-customer","role":"customer","sessionExpiresAt":"2099-01-01T00:00:00Z"}`)
+			}))
+			defer server.Close()
+			resolver, err := NewIdentitySessionHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err := resolver.ResolveCurrentSession(t.Context(), grant); err != ErrUnauthorized {
+				t.Fatal("native resolver accepted the owner grant")
+			}
+			if _, err := resolver.ResolveBrowserOwnerGrant(t.Context(), fixtureBearer(), operation); err != ErrUnauthorized {
+				t.Fatal("owner resolver accepted a native bearer")
+			}
+			actor, err := resolver.ResolveBrowserOwnerGrant(t.Context(), grant, operation)
+			if err != nil || actor.Subject != "cart-customer" || actor.Role != CustomerRole || calls.Load() != 1 {
+				t.Fatal("owner grant did not resolve exactly its Customer")
+			}
+		})
+	}
+}
+
 func TestOriginAdmission(t *testing.T) {
 	for _, origin := range []string{"https://identity:3343", "https://identity.example", "http://localhost:3302", "http://127.0.0.1:3302/"} {
 		t.Run(origin, func(t *testing.T) {
@@ -95,6 +129,14 @@ func TestOwnerWireAdmission(t *testing.T) {
 			{"missing cache", 200, nil, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
 			{"duplicate cache", 200, []string{"no-store", "no-store"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
 			{"wrong cache", 200, []string{"public"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"ASCII case-insensitive cache", 200, []string{"NO-STORE"}, []string{"application/json"}, "", good, "", nil},
+			{"Unicode cache case fold", 200, []string{"no-\u017ftore"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"Unicode cache leading whitespace", 200, []string{"\u00a0no-store"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"Unicode cache trailing whitespace", 200, []string{"no-store\u2003"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"Unicode cache denial", 401, []string{"no-\u017ftore"}, []string{"application/json"}, "", `{"error":"UNAUTHORIZED"}`, "", ErrIdentityUnavailable},
+			{"Unicode cache forbidden", 403, []string{"no-store\u00a0"}, []string{"application/json"}, "", `{"error":"FORBIDDEN"}`, "", ErrIdentityUnavailable},
+			{"cache directive list outside owner profile", 200, []string{"no-store, public"}, []string{"application/json"}, "", good, "", ErrIdentityUnavailable},
+			{"Unicode media whitespace", 200, []string{"no-store"}, []string{"application/json;\u00a0charset=utf-8"}, "", good, "", ErrIdentityUnavailable},
 			{"duplicate media", 200, []string{"no-store"}, []string{"application/json", "application/json"}, "", good, "", ErrIdentityUnavailable},
 			{"wrong media", 200, []string{"no-store"}, []string{"text/plain"}, "", good, "", ErrIdentityUnavailable},
 			{"wrong charset", 200, []string{"no-store"}, []string{"application/json; charset=latin1"}, "", good, "", ErrIdentityUnavailable},
@@ -373,6 +415,110 @@ func TestAuthorizationHeaderAdmission(t *testing.T) {
 			got, ok := Bearer(h)
 			if ok != tc.want || (ok && got != canonical) || (!ok && got != "") {
 				t.Fatalf("admission=%t token returned=%t", ok, got != "")
+			}
+		})
+	}
+}
+
+func TestOperatorBrowserGrantsUseExactOwnerDecision(t *testing.T) {
+	for _, op := range []string{"listOperatorStorePublicationReview", "listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
+		t.Run(op, func(t *testing.T) {
+			grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+			var status, calls atomic.Int64
+			var foreign atomic.Bool
+			status.Store(200)
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != op || r.Header.Get("Authorization") != "Bearer "+grant || r.Header.Get("Cookie") != "" {
+					t.Error("grant escaped exact owner operation")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				code := int(status.Load())
+				w.WriteHeader(code)
+				if code == 403 {
+					fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
+					return
+				}
+				role := "operator"
+				if foreign.Load() {
+					role = "merchant"
+				}
+				fmt.Fprintf(w, `{"actorId":"operator-a","role":%q,"sessionExpiresAt":"2099-01-01T00:00:00Z"}`, role)
+			}))
+			defer server.Close()
+			identity, err := NewIdentitySessionHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), fixtureBearer(), op); err != ErrUnauthorized || calls.Load() != 0 {
+				t.Fatal("native bearer crossed browser boundary", err)
+			}
+			principal, err := identity.ResolveBrowserOwnerGrant(t.Context(), grant, op)
+			if err != nil || principal.Subject != "operator-a" || principal.Role != OperatorRole {
+				t.Fatal("wrong principal", principal, err)
+			}
+			status.Store(403)
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), grant, op); err != ErrForbidden {
+				t.Fatal("Operator revocation not preserved", err)
+			}
+			status.Store(200)
+			foreign.Store(true)
+			if _, err = identity.ResolveBrowserOwnerGrant(t.Context(), grant, op); err != ErrIdentityUnavailable {
+				t.Fatal("cross-role response admitted", err)
+			}
+			if calls.Load() != 3 {
+				t.Fatal("unexpected owner dispatch count", calls.Load())
+			}
+		})
+	}
+}
+
+func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
+	for _, tc := range []struct {
+		stamp string
+		valid bool
+	}{
+		{"2099-01-01T00:00:00.123456789Z", true},
+		{"2099-01-01T03:00:00.123456789+03:00", true},
+		{"2099-01-01T00:00:00.1234567891Z", false},
+		{"2099-01-01T00:00:00.1234567890Z", false},
+		{"2099-01-01T00:00:00,1234567891Z", false},
+		{"2099-01-01T00:00:00,1Z", false},
+		{"2099-01-01T0:00:00Z", false},
+		{"2099-01-01T00:00:00+24:00", false},
+		{"2099-01-01T00:00:00+00:60", false},
+		{"2099-02-29T00:00:00Z", false},
+		{"2099-01-01T24:00:00Z", false},
+		{"2099-01-01T00:00:60Z", false},
+		{"2099-01-01T00:00:00.1-03:30", true},
+		{"2099-01-01T00:00:00Z", true},
+	} {
+		t.Run(tc.stamp, func(t *testing.T) {
+			server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				fmt.Fprintf(w, `{"actorId":"actor-a","role":"customer","sessionExpiresAt":%q}`, tc.stamp)
+			}))
+			defer server.Close()
+			client, err := NewIdentitySessionHTTP(server.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			for _, browser := range []bool{false, true} {
+				var actor VerifiedActor
+				if browser {
+					actor, err = client.ResolveBrowserOwnerGrant(t.Context(), base64.RawURLEncoding.EncodeToString(make([]byte, 68)), "listCurrentCustomerCarts")
+				} else {
+					actor, err = client.ResolveCurrentSession(t.Context(), fixtureBearer())
+				}
+				if tc.valid {
+					if err != nil || actor.Subject != "actor-a" {
+						t.Fatalf("valid expiry rejected browser=%t: %+v %v", browser, actor, err)
+					}
+				} else if err != ErrIdentityUnavailable || actor != (VerifiedActor{}) {
+					t.Errorf("unrepresentable owner expiry admitted browser=%t: %+v %v", browser, actor, err)
+				}
 			}
 		})
 	}

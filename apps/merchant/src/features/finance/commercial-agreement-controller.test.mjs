@@ -11,7 +11,7 @@ test("both agreement consumers pass verified workspace admission; the renderer h
   assert.match(source("./commercial-agreement.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./commercial-agreement.tsx"), /new AbortController|setTimeout\(/);
   assert.match(source("./wallet-screen.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
+  assert.match(source("../stores/merchant-store-directory.tsx"), /<CommercialAgreement[^>]*access=\{access\}/);
   assert.match(source("../navigation/merchant-workspace.tsx"), /<WalletScreen[^>]*access=\{access\}/);
 });
 
@@ -25,9 +25,9 @@ const proposal = {
     reviewState: "REVIEW_APPROVED_PENDING_ACTIVATION" },
 };
 const turn = () => new Promise(resolve => setImmediate(resolve));
-function fixture(t, submit) {
+function fixture(t, submit, familyId) {
   t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: Date.parse("2026-12-01T00:00:00Z") });
-  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
+  const session = { actorId, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString(), ...(familyId === undefined ? {} : {familyId}) };
   const admitted = { foreground: true, enabled: true, busy: false, session,
     standing: { session, value: { actorId, stores: [{ id: storeId }] } } };
   let parent = { ...admitted, foreground: false };
@@ -35,7 +35,9 @@ function fixture(t, submit) {
   const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
   const owner = createCommercialAgreementController(actorId, storeId,
-    (actor, id, signal) => new Promise((resolve, reject) => reads.push({ actor, id, signal, resolve, reject })), submit);
+    (actor, id, signal, initiating) => new Promise((resolve, reject) => reads.push({
+      actor, id, signal, reject, resolve(value, expiresAt = Date.parse(initiating.sessionExpiresAt)) { resolve({ value, expiresAt }); },
+    })), submit);
   const stop = owner.bindWorkspace(source);
   t.after(stop);
   return { admitted, listeners, reads, source, owner, stop, publish, setParent(next) { parent = next; }, view: owner.getSnapshot,
@@ -97,7 +99,7 @@ test("decision recovery persists the operation before dispatch and refuses chang
     write: async (key, value) => { stored.set(key, value); },
     lock: (_key, run) => run(),
     digest: async value => createHash("sha256").update(value).digest("hex"),
-    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+    randomUUID: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
   };
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "DECLINED", reason: "السبب الأصلي" };
   const original = await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => authorized, async command => {
@@ -137,7 +139,7 @@ test("recovery rejects corrupted stored identity and invalid new identity before
       write: async () => { writes++; },
       lock: (_key, run) => run(),
       digest: async value => hash(value),
-      operationId: () => { allocations++; return generated; },
+      randomUUID: () => { allocations++; return generated; },
     };
     await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async () => { sends++; }));
     assert.equal(writes, 0);
@@ -146,25 +148,63 @@ test("recovery rejects corrupted stored identity and invalid new identity before
   }
 });
 
-test("recovery refuses invalid scope and revocation during digest, read and persistence without dispatch", async () => {
+test("recovery refuses invalid scope and revocation at actual storage boundaries without dispatch", async () => {
   const draft = { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" };
-  for (const [actor, store, revokedAt] of [
-    ["", storeId, 0], [actorId, "invalid/store", 0],
-    [actorId, storeId, 1], [actorId, storeId, 2], [actorId, storeId, 3], [actorId, storeId, 4],
-  ]) {
-    let checks = 0, writes = 0, sends = 0;
+  const operationId = "6408a285-10ac-4657-be4f-000000000001";
+  for (const scenario of ["invalid-actor", "invalid-store", "initial", "fingerprint", "scope-digest",
+    "lock", "first-read", "second-read", "write", "readback"]) {
+    const actor = scenario === "invalid-actor" ? "" : actorId;
+    const store = scenario === "invalid-store" ? "invalid/store" : storeId;
+    let authorized = scenario !== "initial", writes = 0, sends = 0, stored = null, reads = 0, digests = 0;
+    let reached = scenario === "initial" || scenario.startsWith("invalid-");
+    function revoke(point) {
+      if (scenario === point) { authorized = false; reached = true; }
+    }
     const port = {
-      read: async () => null,
-      write: async () => { writes++; },
-      lock: (_key, run) => run(),
-      digest: async value => createHash("sha256").update(value).digest("hex"),
-      operationId: () => "6408a285-10ac-4657-be4f-000000000001",
+      read: async () => {
+        reads++;
+        const value = stored;
+        revoke(reads === 1 ? "first-read" : reads === 2 ? "second-read" : "readback");
+        return value;
+      },
+      write: async (_key, record) => { writes++; stored = record; revoke("write"); },
+      lock: (_key, run) => { revoke("lock"); return run(); },
+      digest: async value => {
+        digests++;
+        revoke(digests === 1 ? "fingerprint" : "scope-digest");
+        return createHash("sha256").update(value).digest("hex");
+      },
+      randomUUID: () => operationId,
     };
-    await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => ++checks < revokedAt,
+    await assert.rejects(submitAgreementDecision(port, actor, store, draft, () => authorized,
       async () => { sends++; }), { outcome: "NOT_SENT", status: 403 });
-    assert.equal(writes, revokedAt === 4 ? 1 : 0);
-    assert.equal(sends, 0);
+    assert.equal(reached, true, scenario);
+    const afterPersistence = scenario === "write" || scenario === "readback";
+    assert.equal(writes, afterPersistence ? 1 : 0, scenario);
+    assert.equal(sends, 0, scenario);
+    assert.equal(stored, afterPersistence
+      ? createHash("sha256").update(JSON.stringify([draft.decision, draft.reason])).digest("hex") + ":" + operationId
+      : null, scenario);
+    if (scenario.startsWith("invalid-") || scenario === "initial") {
+      assert.equal(digests, 0, scenario);
+      assert.equal(reads, 0, scenario);
+    }
   }
+});
+
+test("Merchant agreement does not dispatch from a silent storage acknowledgement", async () => {
+  let writes = 0;
+  const port = {
+    read: async () => null,
+    write: async () => { writes++; },
+    lock: (_key, run) => run(),
+    digest: async value => createHash("sha256").update(value).digest("hex"),
+    randomUUID: () => "6408a285-10ac-4657-be4f-000000000001",
+  };
+  await assert.rejects(submitAgreementDecision(port, actorId, storeId,
+    { version: 3, proposalOperationId: "agreement-3", decision: "ACCEPTED", reason: "exact terms" },
+    () => true, async () => assert.fail("unconfirmed command dispatched")), { outcome: "UNCONFIRMED" });
+  assert.equal(writes, 1);
 });
 
 test("recovery binds scope, fingerprint and dispatch to the same immutable draft across async storage", async () => {
@@ -184,7 +224,7 @@ test("recovery binds scope, fingerprint and dispatch to the same immutable draft
       if (digests === 1) draft.reason = "changed after digest";
       return createHash("sha256").update(value).digest("hex");
     },
-    operationId: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
+    randomUUID: () => `6408a285-10ac-4657-be4f-${String(++ids).padStart(12, "0")}`,
   };
   await assert.rejects(submitAgreementDecision(port, actorId, storeId, draft, () => true, async command => {
     sent.push(command);
@@ -414,4 +454,145 @@ test("a rendered snapshot cannot expose a revoked Store or expired session befor
   assert.equal(f.view(), f.owner.getServerSnapshot());
   f.owner.refresh(ready);
   assert.equal(f.reads.length, 2);
+});
+
+test("a replacement family of the same Merchant cannot publish an in-flight financial decision", async t => {
+  const family = "11111111-1111-4111-a111-111111111111", replacement = "22222222-2222-4222-a222-222222222222";
+  let write;
+  const f = fixture(t, (_actor,_store,_draft,signal,admitted,session) =>
+    new Promise(resolve => { write={signal,admitted,session,resolve}; }), family);
+  const pending = {...proposal,proposal:{...proposal.proposal,reviewState:"AWAITING_MERCHANT_CONSENT"}};
+  await f.open(pending);
+  const previous = f.view();
+  const writing = f.owner.decide(previous,"ACCEPTED","سبب الموافقة");
+  assert.equal(write.session.familyId,family);
+  assert.equal(write.admitted(),true);
+  const session={...f.admitted.session,familyId:replacement};
+  f.publish({...f.admitted,session,standing:{...f.admitted.standing,session}});
+  assert.deepEqual(f.view(),{state:"hidden"});
+  assert.equal(write.admitted(),false);
+  assert.equal(write.signal.aborted,true);
+  write.resolve();
+  await writing;
+  assert.deepEqual(f.view(),{state:"hidden"});
+  assert.equal(f.reads.length,1);
+});
+
+test("agreement receipt expiry cannot be extended by same-family renewal or admit a stale decision", async t => {
+  let writes = 0;
+  const f = fixture(t, async () => { writes++; }, "11111111-1111-4111-a111-111111111111");
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  f.publish(f.admitted);
+  const expiresAt = Date.now() + 5000;
+  f.reads[0].resolve(pending, expiresAt);
+  await turn();
+  const old = f.view();
+  assert.equal(old.state, "ready");
+  const session = { ...f.admitted.session, sessionExpiresAt: new Date(Date.now() + 240000).toISOString() };
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  t.mock.timers.setTime(expiresAt);
+  assert.equal(f.view().state, "hidden", "delayed timer cannot expose expired financial evidence");
+  await f.owner.decide(old, "ACCEPTED", "expired");
+  assert.equal(writes, 0);
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  assert.equal(f.view().state, "loading");
+  assert.equal(f.reads.length, 2);
+  f.reads[1].resolve(pending, Date.now() - 1);
+  await turn();
+  assert.equal(f.view().state, "error");
+  f.owner.refresh(f.view());
+  f.reads[2].resolve(pending, Date.now() + 2000);
+  await turn();
+  assert.equal(f.view().state, "ready");
+  t.mock.timers.tick(2000);
+  assert.equal(f.view().state, "loading");
+  assert.equal(f.reads.length, 4);
+  f.reads[3].resolve(pending);
+  await turn();
+  assert.equal(f.view().state, "ready");
+});
+
+test("expiry during decision conceals old terms, aborts the request and ignores late acknowledgement", async t => {
+  let write;
+  const f = fixture(t, (_actor, _store, _draft, signal, admitted) => new Promise(resolve => { write = { signal, admitted, resolve }; }));
+  f.publish(f.admitted);
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  f.reads[0].resolve(pending, Date.now() + 2000);
+  await turn();
+  const result = f.owner.decide(f.view(), "ACCEPTED", "exact");
+  assert.equal(write.admitted(), true);
+  t.mock.timers.tick(2000);
+  assert.equal(write.signal.aborted, true);
+  assert.equal(write.admitted(), false);
+  assert.equal(f.view().state, "loading");
+  write.resolve();
+  await result;
+  assert.equal(f.view().state, "loading");
+  await f.answer(pending);
+  assert.equal(f.view().state, "ready");
+});
+
+// The transport owner is exercised by the WLT SDK and Merchant browser tests.
+// This source assertion prevents reintroducing the retired relay in either consumer.
+test("Merchant financial read and decision use owner SDKs without an application relay", () => {
+  const source = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
+  assert.doesNotMatch(source, /requestMerchantOwnerDocument|usesDirectMerchantSession|\/api\/admission/);
+  assert.doesNotMatch(source, /\bfetch\s*\(/);
+  assert.match(source, /createBrowserMerchantAgreement\(identity, wlt, requireMerchantBrowserSession\(actorId, session, \(\) => new WltReadError\(401\)\)\)/);
+  assert.match(source, /owner\.browser\.review\(storeId, signal\)/);
+  assert.match(source, /readOwnedMerchantCommercialAgreementReview\(origin, bearer, storeId, signal\)/);
+  assert.match(source, /owner\.browser\.decide\(storeId, command, signal, current\)/);
+  assert.match(source, /recordIsolatedMerchantAgreementDecision\(origin, bearer, storeId, command, signal\)/);
+  assert.match(source, /submitAgreementDecision\(port, actorId, storeId, draft, current,/);
+  assert.match(source, /const current = \(\) => !signal\.aborted && admitted\(\) && merchantSessionRemaining\(owner\.session\) > 0/);
+});
+
+test("elapsed financial evidence cannot authorize consent after wall-clock rollback", async t => {
+  let mono = 0, writes = 0;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(t, async () => { writes++; });
+  const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+  const start = Date.now();
+  f.publish(f.admitted);
+  f.reads[0].resolve(pending, start + 1000);
+  await turn();
+  const old = f.view();
+  assert.equal(old.state, "ready");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(f.view().state, "hidden");
+  await f.owner.decide(old, "ACCEPTED", "السبب");
+  assert.equal(writes, 0);
+});
+
+test("same-family replacement workspace visit conceals previous financial terms before notification",async t=>{
+  const f=fixture(t);
+  const first={...f.admitted,visit:{}};
+  f.publish(first);
+  await f.answer(proposal);
+  assert.equal(f.view().state,"ready");
+  const replacement={...first,visit:{}};
+  f.setParent(replacement);
+  assert.equal(f.view().state,"hidden");
+  f.publish(replacement);
+  assert.equal(f.reads.length,2);
+  await f.answer(absent);
+  assert.equal(f.view().review.proposal,null);
+});
+
+test("agreement UI has no owner transport and the feature has exactly one read/write admission selector", () => {
+  const ui = readFileSync(new URL("./commercial-agreement.tsx", import.meta.url), "utf8");
+  assert.doesNotMatch(ui, /createBrowserMerchantAgreement|withNativeMerchantSession|resolveIdentityBrowserOrigin|resolveWltBrowserOrigin|merchantOwnerConfiguration/);
+  const transport = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
+  assert.equal([...transport.matchAll(/createBrowserMerchantAgreement\(/g)].length, 1);
+  assert.equal([...transport.matchAll(/Platform\.OS === "web"/g)].length, 1);
+});
+
+test("agreement review rejects a corrupt initial elapsed window before WLT dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const f = fixture(t);
+  f.publish(f.admitted);
+  await turn();
+  assert.equal(f.reads.length, 0);
+  assert.notEqual(f.view().state, "ready");
 });

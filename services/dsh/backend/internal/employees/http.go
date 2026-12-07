@@ -3,7 +3,6 @@ package employees
 import (
 	"context"
 	"database/sql"
-	json "encoding/json/v2"
 	"errors"
 	"net/http"
 	"net/url"
@@ -12,28 +11,24 @@ import (
 	"unicode"
 	"unicode/utf8"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
 )
-
-type identitySessions interface {
-	ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error)
-	RequireOperatorPermission(context.Context, string, string, string) error
-}
 
 const registrationBodyLimit = 4096
 
 // The verified actor and employer are bound to a single request, never
 // supplied by its query or registration body.
 type employeeAccess struct {
-	identity identitySessions
-	token    string
-	actor    string
-	merchant bool
-	owner    directory
+	identity  identityaccess.Sessions
+	token     string
+	operation string // exact browser grant; empty for native bearer
+	actor     string
+	merchant  bool
+	owner     directory
 }
 
 func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.VerifiedActor) error {
@@ -49,7 +44,25 @@ func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.
 	if current.Role != identityaccess.OperatorRole {
 		return identityaccess.ErrForbidden
 	}
+	// Identity rechecks the exact company operation permission on grant resolution.
+	// Native sessions still require a separate current HR permission read.
+	if a.operation != "" {
+		return nil
+	}
 	return a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
+}
+
+func (a employeeAccess) resolve(ctx context.Context) (identityaccess.VerifiedActor, error) {
+	if a.operation == "" {
+		return a.identity.ResolveCurrentSession(ctx, a.token)
+	}
+	verifier, ok := a.identity.(interface {
+		ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+	})
+	if !ok {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+	}
+	return verifier.ResolveBrowserOwnerGrant(ctx, a.token, a.operation)
 }
 
 // Recheck the same actor and current grant before disclosure or transaction
@@ -58,7 +71,7 @@ func (a employeeAccess) confirm(ctx context.Context) error {
 	if !identityaccess.ValidActorID(a.actor) {
 		return identityaccess.ErrIdentityUnavailable
 	}
-	current, err := a.identity.ResolveCurrentSession(ctx, a.token)
+	current, err := a.resolve(ctx)
 	if err != nil {
 		return err
 	}
@@ -73,35 +86,55 @@ func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool
 	return true
 }
 
-func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identitySessions) (http.Handler, error) {
-	if db == nil || !ownerschema.Isolated(schema) || identity == nil {
+func MountRoutes(mux *http.ServeMux, ctx context.Context, db *sql.DB, schema string, identity identityaccess.Sessions) (http.Handler, error) {
+	if mux == nil || db == nil || !ownerschema.Isolated(schema) || identity == nil {
 		return nil, errors.New("employee directory requires an isolated DSH schema and Identity")
 	}
-	var ready bool
-	err := db.QueryRowContext(ctx, `SELECT ((pg_catalog.current_database()=$3 AND current_user=$5) OR
-		(pg_catalog.current_database()=$6 AND current_user=$7)) AND session_user=current_user
-		AND pg_catalog.to_regclass($1) IS NOT NULL AND pg_catalog.to_regclass($2) IS NOT NULL
-		AND pg_catalog.to_regclass($4) IS NOT NULL AND EXISTS (SELECT 1 FROM pg_catalog.pg_attribute
-			WHERE attrelid=pg_catalog.to_regclass($1) AND attname='profile_version' AND NOT attisdropped)`,
-		schema+".employees", schema+".employee_registration_audit", storeavailability.DevelopmentDatabase, schema+".employee_profile_changes",
-		storeavailability.DevelopmentRuntimeRole, storeavailability.RegressionDatabase, storeavailability.RegressionOwnerRole).Scan(&ready)
-	if err != nil || !ready {
-		return nil, errors.New("isolated employee directory migration unavailable")
+	if err := VerifyRuntime(ctx, db, schema); err != nil {
+		return nil, err
 	}
-	mux := http.NewServeMux()
-	authorize := func(merchant bool, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
+	mountEmployeeRoutes(mux, db, schema, identity)
+	return mux, nil
+}
+
+func mountEmployeeRoutes(mux *http.ServeMux, db *sql.DB, schema string, identity identityaccess.Sessions) {
+	authorize := func(method, allowed string, merchant bool, operation string, handle func(employeeAccess, http.ResponseWriter, *http.Request)) http.HandlerFunc {
 		return func(w http.ResponseWriter, r *http.Request) {
-			token, ok := identityaccess.Bearer(r.Header)
+			w.Header().Set("Cache-Control", "no-store")
+			w.Header().Set("X-Content-Type-Options", "nosniff")
+			if r.Method != method {
+				w.Header().Set("Allow", allowed)
+				jsonwire.WriteJSON(w, http.StatusMethodNotAllowed, map[string]string{"code": "METHOD_NOT_ALLOWED"}, jsonwire.EmployeeResponse)
+				return
+			}
+			// Employee record IDs and Store IDs are restricted ASCII. Reject
+			// encoded aliases before resolving any employee authority.
+			if r.URL.RawPath != "" {
+				failure(w, queryInvalid)
+				return
+			}
+			if !browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Cookie")) != 0 {
+				failure(w, scopeForbidden)
+				return
+			}
+			access := employeeAccess{identity: identity, merchant: merchant}
+			var ok bool
+			if len(r.Header.Values("Origin")) != 0 {
+				access.token, ok = identityaccess.BrowserOwnerGrant(r.Header)
+				access.operation = operation
+			} else {
+				access.token, ok = identityaccess.Bearer(r.Header)
+			}
 			if !ok {
 				failure(w, unauthenticated)
 				return
 			}
-			actor, err := identity.ResolveCurrentSession(r.Context(), token)
+			actor, err := access.resolve(r.Context())
 			if err != nil {
 				identityFailure(w, err)
 				return
 			}
-			access := employeeAccess{identity: identity, token: token, actor: actor.Subject, merchant: merchant}
+			access.actor = actor.Subject
 			if err := access.verifyActor(r.Context(), actor); err != nil {
 				identityFailure(w, err)
 				return
@@ -119,39 +152,47 @@ func NewHandler(ctx context.Context, db *sql.DB, schema string, identity identit
 			handle(access, w, r)
 		}
 	}
+	// The matched route determines the exact grant purpose, never a caller selector.
 	for _, route := range []struct {
-		root     string
-		merchant bool
+		root                                            string
+		merchant                                        bool
+		list, detail, audit, history, correct, register string
 	}{
-		{"/v1/operators/employees", false},
-		{"/v1/stores/{storeID}/employees", true},
+		{"/v1/operators/employees", false, "listCompanyEmployees", "getCompanyEmployee", "getCompanyEmployeeRegistrationAudit", "listCompanyEmployeeProfileChanges", "changeCompanyEmployeeProfile", "registerCompanyEmployee"},
+		{"/v1/stores/{storeID}/employees", true, "listMerchantEmployees", "getMerchantEmployee", "getMerchantEmployeeRegistrationAudit", "listMerchantEmployeeProfileChanges", "changeMerchantEmployeeProfile", "registerMerchantEmployee"},
 	} {
-		mux.HandleFunc("GET "+route.root, authorize(route.merchant, employeeAccess.list))
-		mux.HandleFunc("GET "+route.root+"/{id}", authorize(route.merchant, employeeAccess.detail))
-		mux.HandleFunc("GET "+route.root+"/{id}/registration-audit", authorize(route.merchant, employeeAccess.audit))
-		mux.HandleFunc("GET "+route.root+"/{id}/profile-changes", authorize(route.merchant, employeeAccess.history))
-		mux.HandleFunc("PATCH "+route.root+"/{id}", authorize(route.merchant, employeeAccess.changeProfile))
-		mux.HandleFunc("POST "+route.root, authorize(route.merchant, employeeAccess.register))
+		for _, endpoint := range []struct {
+			method, suffix, operation string
+			handle                    func(employeeAccess, http.ResponseWriter, *http.Request)
+		}{
+			{http.MethodGet, "", route.list, employeeAccess.list},
+			{http.MethodGet, "/{id}", route.detail, employeeAccess.detail},
+			{http.MethodGet, "/{id}/registration-audit", route.audit, employeeAccess.audit},
+			{http.MethodGet, "/{id}/profile-changes", route.history, employeeAccess.history},
+			{http.MethodPatch, "/{id}", route.correct, employeeAccess.changeProfile},
+			{http.MethodPost, "", route.register, employeeAccess.register},
+		} {
+			// Each exact path advertises its contracted method set, never
+			// the implicit HEAD added by the native HTTP router.
+			allowed := http.MethodGet
+			switch endpoint.suffix {
+			case "":
+				allowed = "GET, POST"
+			case "/{id}":
+				allowed = "GET, PATCH"
+			}
+			mux.HandleFunc(endpoint.method+" "+route.root+endpoint.suffix, authorize(endpoint.method, allowed, route.merchant, endpoint.operation, endpoint.handle))
+		}
 	}
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		mux.ServeHTTP(w, r)
-	}), nil
 }
 
 // All directory reads reject content. Only list admits query selectors.
-func bodylessRead(r *http.Request) bool {
-	return r.ContentLength == 0 && len(r.TransferEncoding) == 0 &&
-		len(r.Header.Values("Content-Encoding")) == 0 && !r.URL.ForceQuery
-}
-
 func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
-	if !bodylessRead(r) {
+	if !jsonwire.ReadEmpty(r) {
 		return "", "", false
 	}
 	q, err := url.ParseQuery(r.URL.RawQuery)
-	if err != nil || (r.URL.RawQuery != "" && strings.Count(r.URL.RawQuery, "&")+1 != len(q)) {
+	if err != nil {
 		return "", "", false
 	}
 	for key, values := range q {
@@ -178,7 +219,7 @@ func listSelectors(r *http.Request) (cursor, endState string, valid bool) {
 
 func recordSelector(r *http.Request) (string, bool) {
 	id := r.PathValue("id")
-	return id, bodylessRead(r) && r.URL.RawQuery == "" && recordID.MatchString(id)
+	return id, jsonwire.ReadEmpty(r) && r.URL.RawQuery == "" && recordID.MatchString(id)
 }
 
 func (a employeeAccess) list(w http.ResponseWriter, r *http.Request) {
@@ -229,7 +270,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 		failure(w, employeeNotFound)
 		return
 	}
-	reply(w, http.StatusOK, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.EmployeeResponse)
 }
 
 // Native JSON v2 rejects duplicate and case-variant names, unknown members,
@@ -237,8 +278,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 // and the separate persisted request hash representation unchanged.
 func registrationInput(w http.ResponseWriter, r *http.Request) (registration, bool) {
 	var input registration
-	body, ok := jsonwire.ReadCommand(w, r, registrationBodyLimit)
-	if !ok || json.Unmarshal(body, &input, json.RejectUnknownMembers(true)) != nil || !input.valid() {
+	if jsonwire.DecodeObject(w, r, registrationBodyLimit, &input) != nil || !input.valid() {
 		return registration{}, false
 	}
 	return input, true
@@ -264,7 +304,11 @@ func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 	case err != nil:
 		failure(w, registrationUnconfirmed)
 	default:
-		reply(w, http.StatusOK, map[string]string{"id": id})
+		if a.confirm(r.Context()) != nil || a.owner.verifyScope(r.Context()) != nil {
+			failure(w, registrationUnconfirmed)
+			return
+		}
+		jsonwire.WriteJSON(w, http.StatusOK, map[string]string{"id": id}, jsonwire.EmployeeResponse)
 	}
 }
 
@@ -335,21 +379,5 @@ func failure(w http.ResponseWriter, code failureCode) {
 	default:
 		code = ownerUnavailable
 	}
-	reply(w, status, map[string]failureCode{"code": code})
-}
-
-func reply(w http.ResponseWriter, status int, body any) {
-	data, err := json.Marshal(body)
-	if err != nil {
-		status = http.StatusServiceUnavailable
-		data = []byte("{\"code\":\"EMPLOYEE_OWNER_UNAVAILABLE\"}")
-	}
-	w.Header().Set("Cache-Control", "no-store")
-	w.Header().Set("X-Content-Type-Options", "nosniff")
-	w.Header().Set("Content-Type", "application/json")
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", "Bearer realm=\"dsh\"")
-	}
-	w.WriteHeader(status)
-	_, _ = w.Write(data)
+	jsonwire.WriteJSON(w, status, map[string]failureCode{"code": code}, jsonwire.EmployeeResponse)
 }

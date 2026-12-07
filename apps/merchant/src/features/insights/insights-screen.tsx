@@ -1,31 +1,29 @@
 import type { MerchantCatalogStatus, MerchantOwnedStore } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
+import MerchantStoreView from "../access/store-view";
 import CatalogExport from "../catalog/catalog-export";
-import CatalogVisitBoundary from "../catalog/catalog-visit-boundary";
 import InventorySummary from "../catalog/inventory-summary";
 
 type Selection = Readonly<{ actorId: string; storeId: string; revision: number }>;
 
-export default function InsightsScreen({ access, actorId = "", stores = [], initialStoreId, onOpenCatalog }: Readonly<{
-  access?: MerchantWorkspaceAccess;
-  actorId?: string;
-  stores?: readonly MerchantOwnedStore[];
-  initialStoreId?: string | undefined;
-  onOpenCatalog?: (storeId: string, status: MerchantCatalogStatus | undefined) => void;
-}> = {}) {
+export default function InsightsScreen({ access, actorId, stores, storeId, onSelectStore, onOpenCatalog }: Readonly<{
+  access: MerchantWorkspaceAccess;
+  actorId: string;
+  stores: readonly MerchantOwnedStore[];
+  storeId: string | undefined;
+  onSelectStore: (storeId: string) => void;
+  onOpenCatalog: (storeId: string, status: MerchantCatalogStatus | undefined) => void;
+}>) {
   const { theme } = useMobileAppearance();
-  const [selection, setSelection] = useState<Selection | null>(
-    actorId && initialStoreId && stores.some(store => store.id === initialStoreId)
-      ? { actorId, storeId: initialStoreId, revision: 0 } : null,
-  );
-  const selected = selection?.actorId === actorId
-    ? stores.find(store => store.id === selection.storeId) : undefined;
+  const [revision, setRevision] = useState(0);
+  const selected = stores.find(store => store.id === storeId);
+  const selection = useMemo<Selection | null>(() => actorId && storeId ? { actorId, storeId, revision } : null, [actorId, storeId, revision]);
   const activeSelection = useRef<Selection | null>(null);
-  useEffect(() => {
+  useLayoutEffect(() => {
     activeSelection.current = selected ? selection : null;
     return () => { activeSelection.current = null; };
   }, [selected, selection]);
@@ -35,8 +33,7 @@ export default function InsightsScreen({ access, actorId = "", stores = [], init
   };
 
   const radio = createRadioGroup({ values: stores.map(store => store.id), selected: selected?.id ?? null,
-    web: Platform.OS === "web", onSelect: storeId => setSelection(previous =>
-      previous?.actorId === actorId && previous.storeId === storeId ? previous : { actorId, storeId, revision: 0 }) });
+    web: Platform.OS === "web", onSelect: next => { if (next !== storeId) onSelectStore(next); } });
 
   if (!actorId) return <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
     افتح التقارير من مساحة التاجر الموثقة.
@@ -65,21 +62,20 @@ export default function InsightsScreen({ access, actorId = "", stores = [], init
         })}
       </View>
     </>}
-    {selected && selection && access ? <CatalogVisitBoundary access={access} actorId={actorId} storeId={selected.id}>{visit => <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
+    {selected && selection ? <MerchantStoreView access={access} actorId={actorId} storeId={selected.id}>{visit => <View key={JSON.stringify([actorId, selected.id])} style={{ gap: 12 }}>
       <View style={{ flexDirection: "row", justifyContent: "space-between", alignItems: "center", flexWrap: "wrap", gap: 8 }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontWeight: "700" }}>{selected.name}</Text>
         <Pressable accessibilityRole="button" accessibilityLabel="تحديث تقرير المخزون" style={button}
-          onPress={() => setSelection(previous => previous === selection
-            ? { ...selection, revision: selection.revision + 1 } : previous)}>
+          onPress={() => { if (visit.current() && activeSelection.current === selection) setRevision(previous => previous + 1); }}>
           <Text style={{ color: theme.interactiveText }}>تحديث التقرير</Text>
         </Pressable>
       </View>
       <InventorySummary visit={visit} key={JSON.stringify([actorId, selected.id, selection.revision])}
         actorId={actorId} storeId={selected.id}
-        {...(onOpenCatalog ? { onShowStatus: (status: MerchantCatalogStatus | undefined) => {
+        onShowStatus={status => {
           if (visit.current() && activeSelection.current === selection) onOpenCatalog(selected.id, status);
-        } } : {})} />
+        }} />
       <CatalogExport visit={visit} actorId={actorId} storeId={selected.id} />
-    </View>}</CatalogVisitBoundary> : null}
+    </View>}</MerchantStoreView> : null}
   </View>;
 }

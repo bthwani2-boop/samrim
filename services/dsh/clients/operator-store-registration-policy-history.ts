@@ -1,8 +1,12 @@
+import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId, isIdentityCredential } from "@bthwani/identity";
-import { DshPublicError, isDateTime, isPublicId, onlyKeys } from "./client-core.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
-import type { StoreRegistrationRelation } from "./operator-store-registration-policy.ts";
+import { DshPublicError } from "./owner-error.ts";
+import { isPolicyReason } from "./policy-reason.ts";
 import { privateOwnerRequest } from "./private-owner-request.ts";
+import { isRegistrationRevision, isRegistrationTermsVersion, isRegistrationTimestamp } from "./registration-policy-evidence.ts";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+import { isDshInt64VersionCursor, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 export type OperatorStoreRegistrationPolicyHistoryEntry = {
   version: number;
@@ -14,6 +18,8 @@ export type OperatorStoreRegistrationPolicyHistoryEntry = {
 };
 
 export type OperatorStoreRegistrationPolicyHistoryPage = {
+  cityId: string;
+  relation: StoreRelation;
   entries: OperatorStoreRegistrationPolicyHistoryEntry[];
   nextBeforeVersion?: string;
 };
@@ -22,76 +28,63 @@ const entryKeys = ["version", "enabled", "termsVersion", "changedByActor", "chan
 const maxOwnerVersion = 9223372036854775807n;
 const pageLimit = 50;
 
-function record(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null && !Array.isArray(value);
-}
-
 function validLimit(value: unknown): value is number {
   return typeof value === "number" && Number.isSafeInteger(value) && value >= 1 && value <= pageLimit;
 }
 
-function validCursor(value: unknown): value is string {
-  return typeof value === "string" && /^[1-9][0-9]{0,18}$/u.test(value) && BigInt(value) <= maxOwnerVersion;
+
+function historyEntry(input: unknown): OperatorStoreRegistrationPolicyHistoryEntry | undefined {
+  const value = captureJsonRecord(input, entryKeys);
+  if (!value || typeof value.enabled !== "boolean" || !isRegistrationRevision(value.version, value.enabled) ||
+    !isRegistrationTermsVersion(value.termsVersion) || !isIdentityActorId(value.changedByActor) ||
+    !isPolicyReason(value.changeReason, true) || trimOwnerWhitespace(value.changeReason) !== value.changeReason ||
+    !isRegistrationTimestamp(value.updatedAt)) return undefined;
+  return {version:value.version,enabled:value.enabled,termsVersion:value.termsVersion,changedByActor:value.changedByActor,changeReason:value.changeReason,updatedAt:value.updatedAt};
 }
-
-// The immutable command stores the Go-trimmed reason, not the submitted text.
-function validReason(value: unknown): value is string {
-  return typeof value === "string" && value.length > 0 && [...value].length <= 300
-    && !/^\p{White_Space}|\p{White_Space}$/u.test(value)
-    && !/[\p{Cc}\p{Cs}]/u.test(value);
-}
-
-function validEntry(value: unknown): value is OperatorStoreRegistrationPolicyHistoryEntry {
-  return record(value) && onlyKeys(value, entryKeys) && Object.keys(value).length === entryKeys.length
-    && typeof value.version === "number" && Number.isSafeInteger(value.version) && value.version >= 1
-    && typeof value.enabled === "boolean" && (!value.enabled || value.version < Number.MAX_SAFE_INTEGER)
-    && typeof value.termsVersion === "string" && /^[a-z0-9._-]{3,80}$/u.test(value.termsVersion)
-    && isIdentityActorId(value.changedByActor) && validReason(value.changeReason)
-    && isDateTime(value.updatedAt);
-}
-
-export function isStoreRegistrationPolicyHistoryPage(
-  value: unknown, limit = 20, beforeVersion?: string,
-): value is OperatorStoreRegistrationPolicyHistoryPage {
-  if (!validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))
-    || !record(value) || !onlyKeys(value, ["entries", "nextBeforeVersion"])
-    || !Array.isArray(value.entries) || value.entries.length > limit) return false;
-
+function historyPage(input: unknown, cityId: string, relation: StoreRelation, limit: number, beforeVersion?: string): OperatorStoreRegistrationPolicyHistoryPage | undefined {
+  if (!isPublicId(cityId) || !isStoreRelation(relation) ||
+    !validLimit(limit) || (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion))) return undefined;
+  const value = captureJsonRecord(input, ["cityId", "relation", "entries"], ["nextBeforeVersion"]);
+  const rows = captureJsonArray(value?.entries, limit);
+  if (!value || !rows || value.cityId !== cityId || value.relation !== relation) return undefined;
   let previous = beforeVersion === undefined ? maxOwnerVersion + 1n : BigInt(beforeVersion);
-  for (const entry of value.entries) {
-    if (!validEntry(entry) || BigInt(entry.version) >= previous) return false;
+  const entries: OperatorStoreRegistrationPolicyHistoryEntry[] = [];
+  for (const row of rows) {
+    const entry=historyEntry(row);
+    if (!entry || BigInt(entry.version) >= previous) return undefined;
     previous = BigInt(entry.version);
+    entries.push(entry);
   }
-  return value.nextBeforeVersion === undefined
-    || (value.entries.length === limit && previous > 1n && value.nextBeforeVersion === String(previous));
+  const next = value.nextBeforeVersion;
+  if (next !== undefined && (entries.length !== limit || previous <= 1n || next !== String(previous))) return undefined;
+  return {cityId,relation,entries,...(typeof next === "string" ? {nextBeforeVersion:next} : {})};
 }
-
-export async function listOperatorStoreRegistrationPolicyHistory(
-  origin: string, cityId: string, relation: StoreRegistrationRelation, bearer: string,
-  limit = 20, beforeVersion?: string, signal?: AbortSignal,
-): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
-  if (!isPublicId(cityId)
-    || (relation !== "DIRECT" && relation !== "MARKETPLACE")
-    || !validLimit(limit) || (beforeVersion !== undefined && !validCursor(beforeVersion))) {
+export function isStoreRegistrationPolicyHistoryPage(input: unknown, cityId: string, relation: StoreRelation, limit = 20, beforeVersion?: string): input is OperatorStoreRegistrationPolicyHistoryPage {
+  return historyPage(input,cityId,relation,limit,beforeVersion) !== undefined;
+}
+export function prepareRegistrationPolicyHistory(cityId: string, relation: StoreRelation,
+  limit = 20, beforeVersion?: string) {
+  if (!isPublicId(cityId) || !isStoreRelation(relation) ||
+      !validLimit(limit) || (beforeVersion !== undefined && !isDshInt64VersionCursor(beforeVersion))) {
     throw new DshPublicError(400, "INVALID_STORE_REGISTRATION");
   }
-  if (!isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
-
-  const path = dshOperations.listOperatorStoreRegistrationPolicyHistory.path
-    .replace("{cityID}", cityId).replace("{relation}", relation);
+  const operation = "listOperatorStoreRegistrationPolicyHistory" as const;
+  const root = dshOperations[operation].path.replace("{cityID}", cityId).replace("{relation}", relation);
   const query = new URLSearchParams({ limit: String(limit) });
   if (beforeVersion !== undefined) query.set("beforeVersion", beforeVersion);
-
-  // Per row: 300 reason scalars and 128 actor bytes may each require six
-  // JSON escape bytes; 80 terms-version bytes and metadata fit in 3 KiB.
-  // Scale with the actual requested page, with room for its envelope.
-  const replyBytes = 128 + 3072 * limit;
-  const result = await privateOwnerRequest(origin, path + "?" + query.toString(),
-    bearer, "GET", undefined, signal, [200], replyBytes);
-  if (!isStoreRegistrationPolicyHistoryPage(result, limit, beforeVersion)) {
-    throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-  }
-  return result;
+  // Bound the full escaped row and the requested number of rows.
+  return { operation, path: root + "?" + query.toString(), limit: 256 + 3072 * limit,
+    admit(result: unknown, signal?: AbortSignal): OperatorStoreRegistrationPolicyHistoryPage {
+      const page = signal?.aborted ? undefined : historyPage(result, cityId, relation, limit, beforeVersion);
+      if (signal?.aborted || !page) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      return page;
+    } };
+}
+export async function listOperatorStoreRegistrationPolicyHistory(
+  origin: string, cityId: string, relation: StoreRelation, bearer: string,
+  limit = 20, beforeVersion?: string, signal?: AbortSignal,
+): Promise<OperatorStoreRegistrationPolicyHistoryPage> {
+  const request = prepareRegistrationPolicyHistory(cityId, relation, limit, beforeVersion);
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  return request.admit(await privateOwnerRequest(origin, request.path, bearer, "GET", undefined, signal, [200], request.limit), signal);
 }

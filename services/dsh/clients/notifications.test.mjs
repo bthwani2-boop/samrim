@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  isNotificationId, listActorNotifications, markActorNotificationRead,
+  createBrowserActorNotifications, isNotificationId, listActorNotifications, markActorNotificationRead,
   parseNotificationPage, parseNotificationReadReceipt,
 } from "./index.ts";
 
@@ -17,6 +17,19 @@ const last = item(2);
 const page = { actorId: actor, items: [first, last], unreadCount: 2 };
 const receipt = { actorId: actor, id: last.id, read: true };
 const reply = (value, status = 200) => Response.json(value, { status, headers: { "Cache-Control": "no-store" } });
+
+test("Order readiness admits its exact event family without changing the inbox or receipt shape", () => {
+  const event = { ...first, id: "order-ready-" + "a".repeat(32), kind: "ORDER_READY" };
+  const mixed = { ...page, items: [event, last] };
+  assert.deepEqual(parseNotificationPage(mixed, actor), mixed);
+  assert.deepEqual(parseNotificationReadReceipt({ ...receipt, id: event.id }, actor, event.id), { ...receipt, id: event.id });
+  for (const invalid of [{ ...event, id: first.id }, { ...first, id: event.id }]) {
+    assert.throws(() => parseNotificationPage({ ...mixed, items: [invalid, last] }, actor), { status: 502 });
+  }
+  for (const id of [event.id + "a", event.id + "\n", event.id.toUpperCase(), event.id.slice(0, -1)]) {
+    assert.equal(isNotificationId(id), false);
+  }
+});
 
 test("exact signed int64 notification identity and opaque recipient admission", () => {
   for (const value of [null, 2, "captain-standing-1", "captain-standing-02", "captain-standing-9223372036854775808", "captain-standing-2\n", "captain-standing-2/../read"])
@@ -138,4 +151,48 @@ test("contradictory complete notification readback fails closed at the SDK trans
   await assert.rejects(listActorNotifications(origin, bearer, actor), { status: 502, code: "OWNER_RESPONSE_INVALID" });
   assert.deepEqual(await listActorNotifications(origin, bearer, actor, last.id), bad);
   assert.deepEqual(calls, [[origin + path, "GET"], [origin + path + "?after=" + last.id, "GET"]]);
+});
+
+test("browser notification SDK binds both operations to the originating role and family", async t => {
+  const identity = "http://identity.bthwani.localhost:3211";
+  const dsh = "http://dsh.bthwani.localhost:3212";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const replacement = "12345678-1234-4234-8234-123456789abd";
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  for (const role of ["captain", "customer"]) {
+    Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://" + role + ".bthwani.localhost:" + (role === "captain" ? "8083" : "8081") } });
+    const session = { actorId: actor, role, sessionExpiresAt: new Date(Date.now()+60000).toISOString() };
+    let current = familyId, replaceAfter = false;
+    const operations = [];
+    const calls = [];
+    const mock = t.mock.method(globalThis, "fetch", async (url, init) => {
+      if (url === identity + "/v1/browser/sessions/current") return reply({ enabled: true, renewalRequired: false, session, familyId: current });
+      if (url === identity + "/v1/browser/sessions/owner-grant") {
+        operations.push(init.headers["X-Bthwani-Owner-Operation"]);
+        assert.equal(init.headers["X-Session-Context"], role + ":" + actor + ":" + familyId);
+        return reply({ grant, expiresAt: new Date(Date.now()+15000).toISOString() });
+      }
+      assert.equal(init.credentials, "omit");
+      assert.equal(init.headers.Authorization, "Bearer " + grant);
+      assert.equal(init.body, undefined);
+      calls.push([url, init.method]);
+      if (replaceAfter) current = replacement;
+      return reply(init.method === "GET" ? page : receipt);
+    });
+    const inbox = createBrowserActorNotifications(identity,dsh,{...session,familyId});
+    const signal = new AbortController().signal;
+    assert.deepEqual((await inbox.list(signal)).value,page);
+    assert.deepEqual((await inbox.acknowledge(signal,last.id)).value,receipt);
+    assert.deepEqual(operations,["listCurrentActorNotifications","markCurrentActorNotificationRead"]);
+    assert.deepEqual(calls,[[dsh+path,"GET"],[dsh+path+"/"+last.id+"/read","POST"]]);
+    assert.throws(()=>inbox.acknowledge(signal,"captain-standing-02"),{status:400});
+    if(role==="captain") assert.throws(()=>inbox.list(signal,undefined,true),{status:400});
+    replaceAfter = true;
+    await assert.rejects(inbox.acknowledge(signal,last.id),{code:"OPERATION_RESULT_UNKNOWN"});
+    await assert.rejects(inbox.list(signal),{code:"SESSION_CONTEXT_CHANGED"});
+    assert.equal(calls.length,3);
+    mock.mock.restore();
+  }
 });

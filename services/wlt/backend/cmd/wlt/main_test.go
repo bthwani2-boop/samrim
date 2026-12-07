@@ -83,7 +83,7 @@ func TestServingConfigurationAndPeerAdmission(t *testing.T) {
 				}
 				db := sql.OpenDB(healthConnector{failure: errors.New("unexpected database connection")})
 				defer db.Close()
-				_, err = config.handler(db)
+				_, err = wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 			}
 			if (err == nil) != tc.admit {
 				t.Fatalf("admitted=%t want=%t err=%v", err == nil, tc.admit, err)
@@ -114,7 +114,7 @@ func TestInvalidStartupDoesNotConnect(t *testing.T) {
 					"WLT_DATABASE_URL":    "postgres://bthwani_wlt_runtime:synthetic-only@" + listener.Addr().String() + "/bthwani_wlt_dev?sslmode=disable",
 					"WLT_IDENTITY_ORIGIN": tc.identity, "WLT_DSH_ORIGIN": tc.dsh,
 				}[key]
-			})
+			}, false)
 			if err == nil || ctx.Err() != nil || strings.Contains(err.Error(), "complete owner baseline") {
 				t.Fatalf("startup not denied before database admission: %v", err)
 			}
@@ -158,6 +158,9 @@ func TestSandboxRejectsBeforeSessionOrDatabase(t *testing.T) {
 		{"noncanonical amount", "true", dsn, "verify-sandbox-provider-funding", []string{"fixture-reference", "09"}, "positive whole YER"},
 		{"missing reversal reference", "true", dsn, "reverse-sandbox-funding", nil, "usage:"},
 		{"unknown command", "true", dsn, "unknown", nil, "unknown WLT command"},
+		{"status missing source", "true", dsn, "read-sandbox-funding-status", []string{"fixture-reference", "9"}, "usage:"},
+		{"status invalid source", "true", dsn, "read-sandbox-funding-status", []string{"fixture-reference", "9", "unknown"}, "invalid funding evidence kind"},
+		{"captain status invalid amount", "true", dsn, "read-sandbox-captain-funding-status", []string{"fixture-reference", "0", "PROVIDER"}, "positive whole YER"},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			var output strings.Builder
@@ -252,12 +255,15 @@ func TestHealthRejectsRevokedDatabaseAdmission(t *testing.T) {
 	admitted := true
 	db := sql.OpenDB(healthConnector{admitted: &admitted})
 	defer db.Close()
-	if err := checkDatabase(t.Context(), db); err != nil {
+	if err := wallet.VerifyRuntimeAdmission(t.Context(), db); err != nil {
 		t.Fatalf("initial database admission: %v", err)
 	}
 	identity := healthyDependency(t, "{\"status\":\"ok\"}")
 	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
-	handler := developmentHealth(db, identity.URL, dsh.URL)
+	handler, err := wallet.NewHandler(db, identity.URL, dsh.URL, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
 	for _, step := range []struct {
 		admit bool
 		want  int
@@ -332,7 +338,11 @@ func TestHealthDependencyAdmission(t *testing.T) {
 						dshOrigin = peer.URL
 					}
 					response := httptest.NewRecorder()
-					developmentHealth(db, identityOrigin, dshOrigin).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+					handler, err := wallet.NewHandler(db, identityOrigin, dshOrigin, false, "", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 					if response.Code != tc.want || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
 						t.Fatalf("unexpected readiness response: %d", response.Code)
 					}
@@ -354,6 +364,16 @@ func TestHealthDependencyAdmission(t *testing.T) {
 		})
 	}
 }
+
+type cancelledHealthProbeBody struct {
+	cancel context.CancelFunc
+}
+
+func (b cancelledHealthProbeBody) Read([]byte) (int, error) {
+	b.cancel()
+	return 0, io.EOF
+}
+func (cancelledHealthProbeBody) Close() error { return nil }
 
 func TestHealthShortCircuitAndRecovery(t *testing.T) {
 	failed := sql.OpenDB(healthConnector{failure: errors.New("fixture failure")})
@@ -391,12 +411,30 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 		{"nil database", nil, t.Context(), identity.URL},
 		{"wrong origin", healthy, t.Context(), strings.Replace(identity.URL, "127.0.0.1", "localhost", 1)},
 		{"cancelled", healthy, cancelled, identity.URL},
+		{"cancelled at EOF", healthy, t.Context(), identity.URL},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			response := httptest.NewRecorder()
-			developmentHealth(tc.db, tc.origin, dsh.URL).ServeHTTP(response, httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil))
-			if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("readiness=%d want=503", response.Code)
+			handler, err := wallet.NewHandler(tc.db, tc.origin, dsh.URL, false, "", "")
+			if tc.name == "nil database" || tc.name == "wrong origin" {
+				if err == nil || handler != nil {
+					t.Fatal("invalid serving configuration admitted")
+				}
+			} else {
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequestWithContext(tc.ctx, http.MethodGet, "/health", nil)
+				if tc.name == "cancelled at EOF" {
+					ctx, cancel := context.WithCancel(req.Context())
+					defer cancel()
+					req = req.WithContext(ctx)
+					req.Body = cancelledHealthProbeBody{cancel: cancel}
+				}
+				handler.ServeHTTP(response, req)
+				if response.Code != 503 || response.Body.Len() != 0 || response.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("readiness=%d want=503", response.Code)
+				}
 			}
 			select {
 			case <-identityCalls:
@@ -411,7 +449,11 @@ func TestHealthShortCircuitAndRecovery(t *testing.T) {
 		})
 	}
 	response := httptest.NewRecorder()
-	developmentHealth(healthy, identity.URL, dsh.URL).ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
+	handler, err := wallet.NewHandler(healthy, identity.URL, dsh.URL, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	handler.ServeHTTP(response, httptest.NewRequest(http.MethodGet, "/health", nil))
 	if response.Code != 200 {
 		t.Fatalf("recovery status=%d", response.Code)
 	}
@@ -575,7 +617,7 @@ func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
 	identity := healthyDependency(t, "{\"status\":\"ok\"}")
 	dsh := healthyDependency(t, "{\"service\":\"dsh\",\"status\":\"ok\"}")
 	config := servingConfiguration{identityOrigin: identity.URL, dshOrigin: dsh.URL}
-	handler, err := config.handler(db)
+	handler, err := wallet.NewHandler(db, config.identityOrigin, config.dshOrigin, config.containerMode, config.browserOrigins, config.grantCA)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -645,5 +687,40 @@ func TestDevelopmentIngressRejectsAlternateTargets(t *testing.T) {
 				})
 			}
 		})
+	}
+}
+
+func TestSandboxInvocationSelectsExactlyOneOperation(t *testing.T) {
+	for _, tc := range []struct {
+		command string
+		args    []string
+		want    sandboxInvocation
+	}{
+		{"post-sandbox-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxPost, "customer"}, amount: 17}},
+		{"post-sandbox-captain-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxPost, "captain"}, amount: 17}},
+		{"reverse-sandbox-funding", []string{"reference"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxReverse, "customer"}}},
+		{"reverse-sandbox-captain-funding", []string{"reference"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxReverse, "captain"}}},
+		{"verify-sandbox-provider-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxProvider, "customer"}, amount: 17}},
+		{"verify-sandbox-captain-provider-funding", []string{"reference", "17"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxProvider, "captain"}, amount: 17}},
+		{"read-sandbox-funding-status", []string{"reference", "17", "PROVIDER"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxStatus, "customer"}, amount: 17, evidenceKind: "PROVIDER"}},
+		{"read-sandbox-captain-funding-status", []string{"reference", "17", "SYNTHETIC"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxStatus, "captain"}, amount: 17, evidenceKind: "SYNTHETIC"}},
+		{"record-sandbox-captain-financial-relationship", []string{"actor", "0", "terms", "operation", "PROPOSE"}, sandboxInvocation{sandboxOperation: sandboxOperation{sandboxRelationship, "captain"}}},
+	} {
+		t.Run(tc.command, func(t *testing.T) {
+			got, err := admitSandboxInvocation(tc.command, tc.args)
+			if err != nil || got != tc.want {
+				t.Fatalf("invocation=%+v err=%v", got, err)
+			}
+			for _, args := range [][]string{tc.args[:len(tc.args)-1], append(append([]string(nil), tc.args...), "extra")} {
+				if got, err := admitSandboxInvocation(tc.command, args); err == nil || got != (sandboxInvocation{}) {
+					t.Fatalf("admitted malformed args: %+v", got)
+				}
+			}
+		})
+	}
+	for _, name := range []string{"", "post-sandbox-funding ", "POST-SANDBOX-FUNDING", "prepare-sandbox-provider-funding", "post-sandbox-merchant-funding"} {
+		if got, err := admitSandboxInvocation(name, []string{"reference", "17"}); err == nil || got != (sandboxInvocation{}) {
+			t.Fatalf("admitted unknown command: %q", name)
+		}
 	}
 }

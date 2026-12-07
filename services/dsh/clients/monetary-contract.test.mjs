@@ -3,11 +3,12 @@ import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
 import { isCityDeliveryPolicyPreview } from "./city-policies.ts";
-import { isAdvisoryDistanceFee } from "./client-core.ts";
 import { parseDeliveryServiceability } from "./customer-addresses.ts";
 import { parseCustomerCart, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
-import { validMerchantCatalogDraft } from "./merchant-catalog.ts";
+import { isAdvisoryDistanceFee } from "./delivery-fee.ts";
+import { parseMerchantCatalogDraftHistory, parseMerchantCatalogPage, validMerchantCatalogDraft } from "./merchant-catalog.ts";
 import { isPublicOfferPriceYer } from "./public-discovery.ts";
+import { isDshInt64Yer } from "./wire-values.ts";
 
 const root = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
 const catalog = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/catalog.yaml", import.meta.url), "utf8"));
@@ -70,6 +71,28 @@ test("positive price schema agrees with native SDK and exact int64 at every deci
     lines: [{ offerId: "offer", variantId: "variant", name: "item", quantity: 1, previewUnitYer: price, previewAvailable: false }] });
   assert.equal(parseCustomerCart(cart("0"), "store", "actor").lines[0].previewUnitYer, "0");
   assert.throws(() => parseCustomerCart(cart(String(max + 1n)), "store", "actor"));
+  const merchantOffer = { id: "offer", storeId: "store", productId: "product", name: "item",
+    variantId: "variant", stockUnits: 0, draftVersion: 1, draftEditable: true, productActive: false,
+    variantSellable: false, requiredAttributesValid: false, published: false, available: false };
+  const page = priceYer => ({actorId:"actor",storeId:"store",items:[{...merchantOffer,priceYer}]});
+  const history = (previousPriceYer, priceYer) => ({actorId:"actor",storeId:"store",offerId:"offer",
+    entries:[{version:2,previousPriceYer,priceYer,previousStockUnits:0,stockUnits:1,committedAt:"2026-01-01T00:00:00Z"}]});
+  function verify(operation, valid, label) {
+    if (valid) assert.doesNotThrow(operation, label);
+    else assert.throws(operation, {code:"OWNER_RESPONSE_INVALID"}, label);
+  }
+  for (const value of [...new Set(values), null, undefined, 1, {}, "1\r", "1\u2028", "1\u2029", "0\n", "\u00001"]) {
+    const pos = typeof value === "string" && rule.test(value);
+    const nonneg = value === "0" || pos;
+    assert.equal(isDshInt64Yer(value),pos);
+    assert.equal(isDshInt64Yer(value,true),nonneg);
+    verify(()=>parseCustomerCart(cart(value),"store","actor"),nonneg,"cart");
+    verify(()=>parseCustomerCartMerchandiseEstimate(estimate(value),"store","actor",1),pos,"estimate");
+    verify(()=>parseMerchantCatalogPage(page(value),"actor","store"),nonneg,"catalog");
+    verify(()=>parseMerchantCatalogDraftHistory(history(value,"1"),"actor","store","offer"),nonneg,"previous price");
+    verify(()=>parseMerchantCatalogDraftHistory(history("0",value),"actor","store","offer"),pos,"new price");
+    assert.equal(isPublicOfferPriceYer(value), typeof value === "number" ? Number.isSafeInteger(value) && value > 0 : pos && BigInt(value) > safe);
+  }
 });
 
 test("public price keeps canonical numeric versus string split and wider estimate and fee bounds", () => {

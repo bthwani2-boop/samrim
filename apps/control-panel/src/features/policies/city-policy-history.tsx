@@ -1,12 +1,14 @@
 "use client";
 
+
 import type { CityStoreOperationalPolicy, CityStoreOperationalPolicyHistoryPage } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Space, Typography } from "antd";
-import { useEffect, useRef, useState } from "react";
+import { useLayoutEffect, useRef, useState } from "react";
 import { readCityPolicyHistory } from "./city-policy-command";
 
-export default function CityPolicyHistory({ actorId, city, endpoint, current, onDraft }: Readonly<{
-  actorId: string; city: string; endpoint: string;
+export default function CityPolicyHistory({ session, city, current, onDraft }: Readonly<{
+  session: BrowserIdentitySession; city: string;
   current: CityStoreOperationalPolicy | null;
   onDraft: ((entry: CityStoreOperationalPolicy) => void) | undefined;
 }>) {
@@ -15,7 +17,7 @@ export default function CityPolicyHistory({ actorId, city, endpoint, current, on
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState(false);
   const active = useRef<AbortController | null>(null);
-  useEffect(() => () => { active.current?.abort(); active.current = null; }, []);
+  useLayoutEffect(() => () => { active.current?.abort(); active.current = null; }, []);
 
   async function read(target: readonly string[] = []) {
     if (active.current) return;
@@ -26,7 +28,7 @@ export default function CityPolicyHistory({ actorId, city, endpoint, current, on
     setPage(null);
     setError(false);
     try {
-      const result = await readCityPolicyHistory(endpoint, city, actorId, target.at(-1), controller.signal);
+      const result = await readCityPolicyHistory(city, session, target.at(-1), controller.signal);
       if (!controller.signal.aborted && active.current === controller) setPage(result);
     } catch {
       if (!controller.signal.aborted && active.current === controller) setError(true);
@@ -48,7 +50,7 @@ export default function CityPolicyHistory({ actorId, city, endpoint, current, on
       {olderCursor && <Button disabled={busy}
         onClick={() => void read([...cursors, olderCursor])}>الإصدارات الأقدم</Button>}
     </Space>
-    {error && <Alert showIcon type="error" role="alert" message="تعذرت قراءة السجل من DSH أو لم تعد الصلاحية متاحة."
+    {error && <Alert showIcon type="error" role="alert" title="تعذرت قراءة السجل من DSH أو لم تعد الصلاحية متاحة."
       action={<Button onClick={() => void read(cursors)}>إعادة قراءة الصفحة</Button>} />}
     {page && (page.entries.length === 0 ? <p role="status">لا توجد إصدارات موثقة في هذه الصفحة.</p> :
       <ol aria-label="الإصدارات التاريخية">

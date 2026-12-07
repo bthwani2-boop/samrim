@@ -5,7 +5,7 @@ import { csvPreviewByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogIm
 const header = "name,price_yer,stock_units\n";
 const catalogOffer = (id, name, extra = {}) => ({
   id, name, storeId: "store-a", productId: "p-"+id, variantId: "v-"+id,
-  priceYer: "20", stockUnits: 1, draftVersion: 1, published: false, available: false,
+  priceYer: "20", stockUnits: 1, draftVersion: 1, draftEditable: true, published: false, available: false,
   productActive: false, variantSellable: false, requiredAttributesValid: false, ...extra,
 });
 test("CSV preview preserves exact integer YER, UTF-8 BOM, quoted commas and zero stock", () => {
@@ -120,7 +120,7 @@ test("owner review rejects incomplete, foreign, repeated and aborted pagination 
 
 test("conflict detail preserves exact owner price and stock only for a unique matching offer", async () => {
   const rows = previewCatalogCsv(header + "قهوة,100,2\nشاي,200,3\nماء,300,4");
-  const offer = (id, name, priceYer, stockUnits, published) => catalogOffer(id,name,{priceYer,stockUnits,published});
+  const offer = (id, name, priceYer, stockUnits, published) => catalogOffer(id,name,{priceYer,stockUnits,published,draftEditable:!published});
   const result = await reviewCatalogImportRows(rows,"merchant-a","store-a",new AbortController().signal,
     async () => ({actorId:"merchant-a",storeId:"store-a",items:[
       offer("of-a","قهوة","9223372036854775807",0,true),
@@ -138,7 +138,7 @@ test("only one inactive versioned draft can be selected; duplicate and active id
   const rows = previewCatalogCsv(header + "قهوة,100,2\nشاي,200,3\nماء,300,4\nسكر,400,5\nملح,500,6\nدقيق,600,7");
   const offer = (id,name,change={}) => ({
     id, name, storeId:"store-a", productId:"pr-"+id, variantId:"va-"+id,
-    priceYer:"20", stockUnits:1, draftVersion:7,
+    priceYer:"20", stockUnits:1, draftVersion:7, draftEditable:true,
     published:false, available:false, productActive:false, variantSellable:false,
     requiredAttributesValid:false, ...change,
   });
@@ -146,13 +146,23 @@ test("only one inactive versioned draft can be selected; duplicate and active id
   const result = await reviewCatalogImportRows(rows,"merchant-a","store-a",new AbortController().signal,
     async () => ({actorId:"merchant-a",storeId:"store-a",items:[
       selected, offer("of-b","شاي"), offer("of-c","شاي"),
-      offer("of-d","ماء",{published:true}), offer("of-e","سكر",{productActive:true}),
-      offer("of-f","ملح",{draftVersion:Number.MAX_SAFE_INTEGER}), offer("of-g","دقيق",{productScope:"SHARED"}),
+      offer("of-d","ماء",{published:true,draftEditable:false}), offer("of-e","سكر",{productActive:true,draftEditable:false}),
+      offer("of-f","ملح",{draftVersion:Number.MAX_SAFE_INTEGER,draftEditable:false}), offer("of-g","دقيق",{productScope:"SHARED",draftEditable:false}),
     ]}));
   assert.deepEqual(result[0].editableDraft,selected);
   assert.deepEqual(result.slice(1).map(row=>row.editableDraft),[undefined,undefined,undefined,undefined,undefined]);
   assert.equal(result[1].match.count,2);
   assert.equal(rows[0].editableDraft,undefined);
+});
+
+test("inactive offers without DSH creation provenance cannot become import edit targets", async () => {
+  const rows = previewCatalogCsv(header + "legacy,100,2\noriginal,200,3");
+  const result = await reviewCatalogImportRows(rows, "merchant-a", "store-a", new AbortController().signal,
+    async () => ({ actorId: "merchant-a", storeId: "store-a", items: [
+      catalogOffer("of-a", "legacy", { draftEditable: false }), catalogOffer("of-b", "original"),
+    ] }));
+  assert.equal(result[0].editableDraft, undefined);
+  assert.equal(result[1].editableDraft?.id, "of-b");
 });
 
 test("CSV cancellation does not await uncooperative local file cleanup", async () => {
@@ -263,7 +273,7 @@ test("re-review retains the exact local source and re-resolves all owner observa
   assert.ok(source.rows.every(Object.isFrozen));
   const offer = (id, name, draftVersion, extra = {}) => ({
     id, name, storeId:"store-a", productId:"p-"+id, variantId:"v-"+id, priceYer:"20",
-    stockUnits:1, draftVersion, published:false, available:false, productActive:false,
+    stockUnits:1, draftVersion, draftEditable:true, published:false, available:false, productActive:false,
     variantSellable:false, requiredAttributesValid:false, ...extra,
   });
   const signal = new AbortController().signal;
@@ -275,7 +285,7 @@ test("re-review retains the exact local source and re-resolves all owner observa
   await assert.rejects(reviewCatalogImportRows(source.rows,"merchant-a","store-a",signal,
     async () => { throw new Error("revoked"); }), /revoked/);
   const second = await reviewCatalogImportRows(source.rows,"merchant-a","store-a",signal,
-    read([offer("of-a","قهوة",8,{published:true}),offer("of-b","شاي",2)]));
+    read([offer("of-a","قهوة",8,{published:true,draftEditable:false}),offer("of-b","شاي",2)]));
   assert.equal(second[0].editableDraft,undefined);
   assert.equal(second[0].match.published,true);
   assert.equal(second[1].editableDraft.draftVersion,2);
@@ -303,7 +313,7 @@ test("import preview rejects a vanished advertised continuation rather than appr
 });
 
 test("CSV preflight stops before a further file read once the catalog deadline has elapsed", async (t) => {
-  const { runCatalogRead } = await import("./catalog-pages.ts");
+  const { runCatalogRead } = await import("./catalog-read.ts");
   let now = 0;
   let pulls = 0;
   let cancelled = 0;

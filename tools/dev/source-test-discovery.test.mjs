@@ -53,6 +53,31 @@ test("test.tsx, test.ts and spec.tsx cannot silently escape CI coverage", () => 
   }
 });
 
+test("native default test names cannot silently escape the canonical test format", () => {
+  for (const name of ["test.mjs", "orders-test.mjs", "orders_test.mjs", "test-orders.mjs", "test/orders.mjs", "orders-test.mts"]) {
+    fixture(({ root, folder, add }) => {
+      add(name, 'import test from "node:test"; test("native discovery sentinel", () => { throw new Error("NATIVE_DISCOVERY_SENTINEL"); });');
+      const env = { ...process.env };
+      delete env.NODE_TEST_CONTEXT;
+      const native = spawnSync(process.execPath, ["--test", "--test-reporter=tap"], {
+        cwd: root, env, encoding: "utf8", timeout: 15000,
+      });
+      assert.equal(native.status, 1, native.stdout + native.stderr);
+      assert.match(native.stdout, /NATIVE_DISCOVERY_SENTINEL/);
+      assert.throws(() => discoverNodeSourceTests(root, folder),
+        error => error.message.includes("UNSUPPORTED_SOURCE_TEST_FORMAT") && error.message.includes(name));
+    });
+  }
+});
+
+test("native default tests outside owner roots cannot escape source admission", () => coverageFixture(({ add, run }) => {
+  add("test.mjs", 'import test from "node:test"; test("must not be omitted", () => {});');
+  const result = run("--check-discovery");
+  assert.equal(result.status, 1, result.stdout + result.stderr);
+  assert.match(result.stderr, /SOURCE_TEST_NOT_DISCOVERED test\.mjs/);
+  assert.doesNotMatch(result.stdout, /SOURCE_TEST_DISCOVERY_PASS/);
+}));
+
 test("a newly discovered failing Node test fails the underlying test process", () => fixture(({ root, folder, add }) => {
   const file = add("orders/failure.test.mjs",
     'import test from "node:test"; import assert from "node:assert/strict"; test("bad", () => assert.equal(1, 2));');
@@ -162,7 +187,7 @@ function coverageFixture(callback) {
     }
     add("tools/security/verify-secrets.mjs",readFileSync(new URL("../security/verify-secrets.mjs",import.meta.url),"utf8"));
     add(".gitignore", "coverage/\ntools/dev/ignored.test.mjs\n");
-    add("packages/design-system/tools/ts-resolver.mjs", "export {};\n");
+    add("tools/dev/ts-resolver.mjs", "export {};\n");
     add("sonar-project.properties", readFileSync(new URL("../../sonar-project.properties", import.meta.url), "utf8"));
     add("tools/mobile/verify-app-identity.mjs", "export const measured = 1;\n");
     add("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = 1;\n");
@@ -345,19 +370,23 @@ test("external measured modules never enter the owner LCOV report", () => covera
 test("Sonar scope is the single report boundary; generated and test files are not published", () => coverageFixture(({ add, report, run }) => {
   add("services/dsh/clients/generated/operations.mjs", "export const generated = 42;");
   add("services/dsh/clients/owner.mjs", "export const owner = 42;");
+  add("apps/customer/src/features/cart/cart-recovery-fixture.mjs", "export function testStorage() { return 42; }");
   add("tools/dev/scope.test.mjs", [
     'import { generated } from "../../services/dsh/clients/generated/operations.mjs";',
     'import { owner } from "../../services/dsh/clients/owner.mjs";',
+    'import { testStorage } from "../../apps/customer/src/features/cart/cart-recovery-fixture.mjs";',
     'import test from "node:test";',
     'import assert from "node:assert/strict";',
-    'test("actual owner and generated code execute", () => assert.equal(owner, generated));',
+    'test("actual owner, generated and fixture code execute", () => { assert.equal(owner, generated); assert.equal(owner, testStorage()); });',
   ].join("\n"));
   const result = run();
   assert.equal(result.status, 0, result.stdout + result.stderr);
+  assert.match(result.stdout, /^NATIVE_NODE_TEST_EXECUTION_PASS files=2$/m);
   const lcov = readFileSync(report, "utf8");
   assert.match(lcov, /SF:services\/dsh\/clients\/owner\.mjs/);
   assert.doesNotMatch(lcov, /SF:[^\r\n]*\/generated\//);
   assert.doesNotMatch(lcov, /SF:[^\r\n]*\.test\.mjs/);
+  assert.doesNotMatch(lcov, /SF:[^\r\n]*cart-recovery-fixture\.mjs/);
 }));
 
 test("the effective whole-project scanner scope admits measured owner source outside obsolete roots", () => coverageFixture(({ add, report, run }) => {
@@ -379,7 +408,11 @@ test("the effective whole-project scanner scope admits measured owner source out
 }));
 
 test("missing or ambiguous scanner scope cannot publish stale or partial evidence", () => coverageFixture(({ add, report, run }) => {
-  for (const properties of ["sonar.projectKey=fixture\n", "sonar.exclusions=**/*.test.*\nsonar.exclusions=**/generated/**\n"]) {
+  for (const properties of [
+    "sonar.projectKey=fixture\n",
+    "sonar.exclusions=**/*.test.*\nsonar.exclusions=**/generated/**\n",
+    "sonar.exclusions=**/*.test.*\nsonar.coverage.exclusions=first.mjs\nsonar.coverage.exclusions=second.mjs\n",
+  ]) {
     add("sonar-project.properties", properties);
     const result = run();
     assert.equal(result.status, 1, result.stdout + result.stderr);

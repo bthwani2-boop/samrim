@@ -1,47 +1,19 @@
-import {
-  type CustomerCartChange, DshCartError, isDefinitiveCustomerCartRejection, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult,
-} from "@bthwani/dsh";
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
-import { createCartTransport } from "./cart-transport-core.ts";
+import { createBrowserCustomerCommerce, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
+import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
+import { createCartTransport } from "./cart-operations.ts";
 
-export type { CartReadState, MerchandiseEstimateReadState } from "./cart-transport-core.ts";
-
-const unavailable = () => new DshCartError(503, "OWNER_UNAVAILABLE");
-
-async function request<T>(path: string, actor: string, signal: AbortSignal,
-  parse: (body: unknown) => T, change?: CustomerCartChange, dispatch?: () => void): Promise<T> {
-  signal.throwIfAborted();
-  if (change) dispatch?.();
-  const reply = await fetch(path, {
-    method: change ? "PUT" : "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
-    headers: { "X-Customer-Context": encodeURIComponent(actor), ...(change ? { "Content-Type": "application/json" } : {}) },
-    ...(change ? { body: JSON.stringify(change) } : {}),
-  });
-  try {
-    signal.throwIfAborted();
-    if (reply.headers.get("Cache-Control")?.toLowerCase() !== "no-store") throw unavailable();
-    // Read failures are revalidated by the admission boundary, not interpreted
-    // as Identity errors. Only exact mutation receipts can resolve a command.
-    if (reply.status !== 200 && !change) throw unavailable();
-    const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: reply.status === 200 ? 65536 : 4096, timeoutMs: 2000 });
-    signal.throwIfAborted();
-    if (reply.status === 200) return parse(body);
-    if (!body || typeof body !== "object" || Array.isArray(body) || Object.keys(body).length !== 1 ||
-        !("error" in body) || typeof body.error !== "string") throw unavailable();
-    const error = new DshCartError(reply.status, body.error);
-    if (isDefinitiveCustomerCartRejection(error)) throw error;
-    throw unavailable();
-  } finally { discardResponse(reply); }
+function owner(session: BrowserIdentitySession) {
+  const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+  const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_DSH_ORIGIN);
+  return createBrowserCustomerCommerce(identityOrigin, dshOrigin, session);
 }
-const path = (store: string) => "/api/customer-auth/cart?storeId=" + encodeURIComponent(store);
 
 export const { readVerifiedCart, readVerifiedCartMerchandiseEstimate, replaceVerifiedCart } = createCartTransport({
-  admit: readCustomerAdmission,
-  cart: (store, actor, signal) => request(path(store), actor, signal, value => parseCustomerCart(value, store, actor)),
-  estimate: (store, actor, version, signal) => request("/api/customer-auth/cart-estimate?storeId=" +
-    encodeURIComponent(store) + "&expectedVersion=" + version, actor, signal,
-    value => parseCustomerCartMerchandiseEstimate(value, store, actor, version)),
-  replace: (store, actor, change, signal, dispatch) => request(path(store), actor, signal,
-    value => parseCustomerCartResult(value, store, actor, change), change, dispatch),
-});
+  admit: (signal, expected, now) => readCustomerBrowserAdmission(signal, expected?.actorId, expected?.familyId, true, now),
+  cart: (store, _actor, signal, session) => owner(session).readCart(signal, store),
+  estimate: (store, _actor, version, signal, session) => owner(session).estimateCart(signal, store, version),
+  replace: (store, _actor, change, signal, dispatch, session) => owner(session).replaceCart(signal, store, change, dispatch),
+}, customerRecoveryStorage);

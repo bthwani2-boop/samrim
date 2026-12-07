@@ -1,11 +1,12 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
 import { isolatedSsrEnvironment, requestSsr } from "./ssr-document.mjs";
-import { assertOperatorDocument, assertOperatorPolicy, freePort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
+import { assertOperatorDocument, assertOperatorPolicy, availableLoopbackPort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
 
 const nonce = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
 const route = "/";
@@ -14,7 +15,8 @@ const policy = development => [
   "default-src 'self'",
   "script-src 'self' 'nonce-" + nonce + "' 'strict-dynamic'" + (development ? " 'unsafe-eval'" : ""),
   "style-src 'self' 'unsafe-inline'", "img-src 'self' data: blob:", "font-src 'self' data:",
-  "connect-src 'self'" + (development ? " ws:" : ""), "object-src 'none'", "base-uri 'self'",
+  "connect-src 'self'" + (development ? " ws: http://identity.bthwani.localhost:3211 http://dsh.bthwani.localhost:3212 http://wlt.bthwani.localhost:3213" : ""),
+  "object-src 'none'", "base-uri 'self'",
   "form-action 'self'", "frame-ancestors 'none'", "frame-src 'none'",
   ...(!development ? ["upgrade-insecure-requests"] : []),
 ].join("; ");
@@ -27,6 +29,25 @@ test("exact independent production and development policy admits one canonical n
     assert.equal(assertOperatorPolicy(response(policy(development)), route, development), nonce);
   }
   assert.equal(assertOperatorPolicy(response(policy(false).split("; ").reverse().join("; ")), route, false), nonce);
+});
+
+test("development admits exactly the three documented owner destinations and never extends production", () => {
+  const good = policy(true);
+  for (const owner of ["http://identity.bthwani.localhost:3211",
+    "http://dsh.bthwani.localhost:3212", "http://wlt.bthwani.localhost:3213"]) {
+    for (const invalid of [
+      good.replace(" " + owner, ""),
+      good.replace(owner, owner.replace(/:\d+$/, ":*")),
+      good.replace(owner, owner.replace(".localhost", ".localhost.invalid")),
+      good.replace(owner, "http://*.bthwani.localhost:*"),
+      good.replace(owner, "http:"),
+      good.replace(owner, owner + " " + owner),
+    ]) assert.throws(() => assertOperatorPolicy(response(invalid), route, true), /CSP directive connect-src/);
+    assert.throws(() => assertOperatorPolicy(response(policy(false).replace("connect-src 'self'",
+      "connect-src 'self' " + owner)), route, false), /CSP directive connect-src/);
+  }
+  assert.throws(() => assertOperatorPolicy(response(good.replace("connect-src 'self'",
+    "connect-src 'self' http://foreign.invalid")), route, true), /CSP directive connect-src/);
 });
 
 test("rejects weakened, duplicate, overriding and multiple CSP policies", () => {
@@ -175,7 +196,7 @@ test("native invocation admits only isolated development and production inputs",
 });
 
 test("real child startup failure is rejected and closed", async () => {
-  const base = "http://127.0.0.1:1";
+  const base = "http://127.0.0.1:" + await availableLoopbackPort(0);
   const options = { cwd: process.cwd(), env: isolatedSsrEnvironment() };
   const verify = () => assert.fail("failed child must never enter verification");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", "console.error('fixture startup rejected');process.exit(7)"],
@@ -185,7 +206,7 @@ test("real child startup failure is rejected and closed", async () => {
 });
 
 test("an Operator host that exits during verification cannot pass", { timeout: 15000 }, async () => {
-  const port = await freePort();
+  const port = await availableLoopbackPort(0);
   const base = "http://127.0.0.1:" + port;
   const fixture = [
     "const http = require('node:http');",
@@ -217,7 +238,7 @@ test("an Operator host that exits during verification cannot pass", { timeout: 1
 const healthyHostFixture = "require('node:http').createServer((req,res)=>res.end('healthy')).listen(Number(process.argv[1]),'127.0.0.1',()=>console.log('Ready in 1ms'))";
 
 test("live child verification succeeds only after its owned host closes", { timeout: 15000 }, async () => {
-  const port = await freePort();
+  const port = await availableLoopbackPort(0);
   const base = "http://127.0.0.1:" + port;
   const fixture = healthyHostFixture;
   const receipt = await withOperatorHost(process.execPath, ["-e", fixture, String(port)],
@@ -230,7 +251,7 @@ test("live child verification succeeds only after its owned host closes", { time
 });
 
 test("callback failure remains the original failure after clean host closure", { timeout: 15000 }, async () => {
-  const port = await freePort();
+  const port = await availableLoopbackPort(0);
   const base = "http://127.0.0.1:" + port;
   const fixture = healthyHostFixture;
   const original = new Error("fixture verification failed");
@@ -242,7 +263,7 @@ test("callback failure remains the original failure after clean host closure", {
 
 test("native shutdown retains verification failure and confirms owned child closure",
   { timeout: 15000 }, async () => {
-    const port = await freePort();
+    const port = await availableLoopbackPort(0);
     const base = "http://127.0.0.1:" + port;
     const fixture = "process.on('SIGTERM',()=>{});" + healthyHostFixture;
     const original = new Error("fixture verification failed");
@@ -253,3 +274,29 @@ test("native shutdown retains verification failure and confirms owned child clos
         /forced cleanup confirmed/.test(error.errors[1].message));
     await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
   });
+
+test("occupied loopback endpoint cannot admit a disposable Operator host", { timeout: 15000 }, async () => {
+  const foreign = createServer((_request,response) => response.end("foreign"));
+  await new Promise((resolve,reject) => { foreign.once("error",reject); foreign.listen(0,"127.0.0.1",resolve); });
+  const base = "http://127.0.0.1:" + foreign.address().port;
+  const fixture = "console.log(\"Ready in 1ms\");setInterval(()=>{},1000)";
+  let verified = false;
+  try {
+    await assert.rejects(() => withOperatorHost(process.execPath, ["-e",fixture],
+      {cwd:process.cwd(),env:isolatedSsrEnvironment()},base,async()=>{verified=true;return "foreign receipt";}), /loopback endpoint already in use/);
+    assert.equal(verified,false);
+    assert.equal(await (await requestSsr(base)).text(),"foreign");
+  } finally { await new Promise(resolve=>foreign.close(resolve)); }
+});
+
+test("host admission rejects ambiguous or nonlocal endpoint before spawn", async () => {
+  const verify = () => assert.fail("invalid endpoint must never enter verification");
+  const options = {cwd:process.cwd(),env:isolatedSsrEnvironment()};
+  for (const base of ["http://localhost:13000","http://127.0.0.1","http://127.0.0.1:13000/","http://127.0.0.1:13000?other","https://127.0.0.1:13000","http://user@127.0.0.1:13000"]) {
+    await assert.rejects(() => withOperatorHost(process.execPath,["-e","process.exit(7)"],options,base,verify), /canonical explicit loopback/);
+  }
+  const base = "http://127.0.0.1:" + await availableLoopbackPort(0);
+  for (const readinessPath of ["//foreign","/\\foreign","/path#fragment","outside"]) {
+    await assert.rejects(() => withOperatorHost(process.execPath,["-e","process.exit(7)"],{...options,readinessPath},base,verify), /local request path/);
+  }
+});

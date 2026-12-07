@@ -1,40 +1,34 @@
+import { captureJsonRecord } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
-import { wltOperations } from "./generated/wlt-operations.ts";
-import { readOwner } from "./transport.ts";
-import type { CaptainPersonalFundingBalance, CustomerWalletBalance } from "./types.ts";
-import { aggregateYerValid, exactRecord } from "./validation.ts";
+import { aggregateYerValid } from "./financial-domain.ts";
+export type CustomerWalletBalance = Readonly<{
+  actorId: string;
+  currency: "YER";
+  balanceYer: string;
+  availableYer: string;
+}>;
+export type CaptainPersonalFundingBalance = Readonly<{
+  actorId: string;
+  currency: "YER";
+  postedPersonalFundingYer: string;
+}>;
 
 export function parseCustomerWalletBalance(value: unknown): CustomerWalletBalance {
-  const { actorId, currency, balanceYer, availableYer } =
-    exactRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);
+  const fields = captureJsonRecord(value, ["actorId", "currency", "balanceYer", "availableYer"]);
+  if (!fields) throw new WltReadError(502);
+  const { actorId, currency, balanceYer, availableYer } = fields;
   if (!isIdentityActorId(actorId) || currency !== "YER" ||
       !aggregateYerValid(balanceYer) || !aggregateYerValid(availableYer) ||
       BigInt(availableYer) > BigInt(balanceYer)) throw new WltReadError(502);
-  return { actorId, currency, balanceYer, availableYer };
+  return Object.freeze({ actorId, currency, balanceYer, availableYer });
 }
 
 export function parseCaptainPersonalFundingBalance(value: unknown): CaptainPersonalFundingBalance {
-  const { actorId, currency, postedPersonalFundingYer } =
-    exactRecord(value, ["actorId", "currency", "postedPersonalFundingYer"]);
+  const fields = captureJsonRecord(value, ["actorId", "currency", "postedPersonalFundingYer"]);
+  if (!fields) throw new WltReadError(502);
+  const { actorId, currency, postedPersonalFundingYer } = fields;
   if (!isIdentityActorId(actorId) || currency !== "YER" ||
       !aggregateYerValid(postedPersonalFundingYer)) throw new WltReadError(502);
-  return { actorId, currency, postedPersonalFundingYer };
-}
-
-export async function readCurrentCaptainPersonalFunding(
-  origin: string, bearer: string, expectedActorId: string, signal: AbortSignal,
-): Promise<CaptainPersonalFundingBalance> {
-  if (!isIdentityActorId(expectedActorId)) throw new WltReadError(400);
-  const operation = wltOperations.getCurrentCaptainPersonalFundingBalance;
-  const balance = parseCaptainPersonalFundingBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
-  if (balance.actorId !== expectedActorId) throw new WltReadError(502);
-  return balance;
-}
-
-export async function readCurrentCustomerWallet(
-  origin: string, bearer: string, signal: AbortSignal,
-): Promise<CustomerWalletBalance> {
-  const operation = wltOperations.getCurrentCustomerWalletBalance;
-  return parseCustomerWalletBalance(await readOwner(origin, bearer, operation.method, operation.path, signal));
+  return Object.freeze({ actorId, currency, postedPersonalFundingYer });
 }

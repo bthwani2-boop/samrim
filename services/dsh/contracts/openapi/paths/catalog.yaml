@@ -10,6 +10,7 @@ paths:
         A revoked session, foreign Store and invalid selector fail closed.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -40,7 +41,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogPage' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -58,6 +59,7 @@ paths:
         price authorization for checkout, inventory reservation or WLT effect.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -80,7 +82,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -99,13 +101,16 @@ paths:
         and eligible Variants in the Store's active vertical. The existing Offer identity
         is Store-local. This is not publication, orderability, or mutation authorization.
         Bounded literal case-insensitive name search and exclusive Variant ID keyset.
+        Optional Offer existence filters apply before pagination and include unpublished Offers.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: limit, in: query, schema: { type: integer, minimum: 1, maximum: 50, default: 20 } }
         - { name: cursor, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: q, in: query, schema: { type: string, maxLength: 80 } }
+        - { name: status, in: query, schema: { type: string, enum: [offered, not-offered] } }
       responses:
         '200':
           description: Current actor and Store-bound shared Variant page
@@ -114,7 +119,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantSharedCatalogPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
@@ -131,6 +136,7 @@ paths:
         A different operation cannot create another Offer for the same Store and Variant.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
       requestBody:
@@ -149,7 +155,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftResult' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409':
@@ -175,6 +181,7 @@ paths:
         cannot publish the Product or Offer or create an Order/WLT effect.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -196,7 +203,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogDraftEditResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -218,6 +225,7 @@ paths:
         page uses nextBeforeVersion. Times are the DSH commit timestamps in UTC.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -266,7 +274,7 @@ paths:
                         stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
                         committedAt: { type: string, format: date-time, description: Actual recorded UTC commit timestamp. }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -286,6 +294,7 @@ paths:
         orderability, checkout, or inventory reservation. No query selectors.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: storeID
           in: path
@@ -301,7 +310,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantInventorySummary' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -324,6 +333,7 @@ paths:
       summary: Read durable scoped import results up to 25 rows
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: offset
           in: query
@@ -335,7 +345,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -358,6 +368,7 @@ paths:
       summary: Record the confirmed immutable draft-edit manifest
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       requestBody:
         required: true
         content:
@@ -370,7 +381,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -393,6 +404,7 @@ paths:
       summary: Process the next bounded group with the existing draft writer
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       responses:
         '200':
           description: Manifest identity and bounded durable outcomes
@@ -400,7 +412,7 @@ paths:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' }
         '400':
-          $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
+          $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange'
         '401':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized'
         '403':
@@ -423,9 +435,10 @@ paths:
     get:
       operationId: listOperatorCatalogVerticals
       summary: Read canonical commerce verticals for catalog administration
-      description: Current catalog grant required. Bounded 20-row ID-ordered page including inactive verticals and verticals without published stores.
+      description: Current catalog grant required. Bounded 20-row ID-ordered page including inactive verticals and verticals without published stores. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
       responses:
@@ -436,7 +449,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
@@ -444,9 +457,10 @@ paths:
     put:
       operationId: changeOperatorCatalogVertical
       summary: Create a commerce vertical or change its active state
-      description: Current catalog grant required. Version zero creates a canonical ID; later commands match the exact current version. Deactivation withdraws prospective eligibility without deleting Stores or categories. Exact actor-scoped operation replay returns the original committed receipt.
+      description: Current catalog grant required. Version zero creates a canonical ID; later commands match the exact current version. Deactivation withdraws prospective eligibility without deleting Stores or categories. Exact actor-scoped operation replay returns the original committed receipt. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
       requestBody:
@@ -462,7 +476,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogVerticalReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
@@ -471,9 +485,10 @@ paths:
     get:
       operationId: listOperatorSharedCatalogProducts
       summary: Read canonical shared Products within one commerce vertical
-      description: Requires a current catalog grant. Returns an ID-ordered page of up to 20 shared Products, including inactive records. Price, stock and Store offers are separate Store facts.
+      description: Requires a current catalog grant. Returns an ID-ordered page of up to 20 shared Products, including inactive records. Price, stock and Store offers are separate Store facts. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
@@ -485,7 +500,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/SharedCatalogProductPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':
@@ -502,9 +517,10 @@ paths:
     post:
       operationId: createOperatorSharedCatalogDraft
       summary: Create an inactive shared Product and default Variant atomically
-      description: Requires a current catalog grant and an active vertical for new drafts. Exact replay returns the original Product and Variant identities. Creates no Store offer or publication effect.
+      description: Requires a current catalog grant and an active vertical for new drafts. Exact replay returns the original Product and Variant identities. Creates no Store offer or publication effect. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
       requestBody:
@@ -520,7 +536,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/SharedCatalogDraftReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409':
@@ -538,9 +554,10 @@ paths:
     get:
       operationId: listOperatorCatalogCategories
       summary: Read the canonical DSH category tree nodes for one vertical
-      description: Current catalog grant required. Bounded 20-row ID-ordered page, including inactive nodes. Not a Store or public marketplace projection.
+      description: Current catalog grant required. Bounded 20-row ID-ordered page, including inactive nodes. Not a Store or public marketplace projection. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: after, in: query, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
@@ -552,7 +569,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryPage' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':
@@ -563,9 +580,10 @@ paths:
     put:
       operationId: changeOperatorCatalogCategory
       summary: Create a category or change its name and active state
-      description: Current catalog grant required. Version zero creates a node with an existing same-vertical parent (or root). Later changes preserve identity and parent. Active children prevent parent deactivation. Exact actor-scoped operation replay returns the original committed result.
+      description: Current catalog grant required. Version zero creates a node with an existing same-vertical parent (or root). Later changes preserve identity and parent. Active children prevent parent deactivation. Exact actor-scoped operation replay returns the original committed result. Browser access requires the exact Operator operation grant with current Catalog permission.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - { name: verticalID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
         - { name: categoryID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }
@@ -582,7 +600,7 @@ paths:
           content:
             application/json:
               schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CatalogCategoryReceipt' }
-        '400': { $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }
         '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '404':

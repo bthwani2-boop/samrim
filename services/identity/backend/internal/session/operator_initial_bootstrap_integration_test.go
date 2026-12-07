@@ -11,6 +11,8 @@ import (
 	"encoding/binary"
 	"encoding/json"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"sync"
 	"sync/atomic"
@@ -88,10 +90,11 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if _, err = auth.BeginInitialOperatorRegistration(ctx, invalidProof); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("wrong offline proof accepted: %v", err)
 	}
-	options, err := auth.BeginInitialOperatorRegistration(ctx, ticket)
-	if err != nil {
-		t.Fatal(err)
-	}
+	enrollmentHTTP := newBrowserEnrollmentFixture(t, auth, BrowserOperatorEnrollment{Bootstrap: true})
+	enrollmentHTTP.rejectMalformed(t, BrowserBootstrapOptionsPath, BrowserBootstrapFinishPath, ticket)
+	enrollmentHTTP.expect(t, BrowserBootstrapOptionsPath, enrollmentDocument(t, invalidProof, "", nil), http.StatusUnauthorized, "UNAUTHORIZED")
+	enrollmentHTTP.expect(t, BrowserRecoveryOptionsPath, enrollmentDocument(t, ticket, "", nil), http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	options := enrollmentHTTP.begin(t, BrowserBootstrapOptionsPath, ticket)
 	if options.Options == nil || options.Options.Response.RelyingParty.ID != "localhost" ||
 		options.Options.Response.AuthenticatorSelection.UserVerification != "required" ||
 		options.Options.Response.AuthenticatorSelection.ResidentKey != "required" {
@@ -232,6 +235,7 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 
 	// Competing submissions race for a single Owner marker.
 	const contenders = 6
+	document := enrollmentDocument(t, ticket, options.CeremonyID, proof)
 	var succeeded atomic.Int32
 	var failed atomic.Int32
 	var wg sync.WaitGroup
@@ -239,11 +243,13 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 		wg.Add(1)
 		go func() {
 			defer wg.Done()
-			e := auth.FinishInitialOperatorRegistration(ctx, ticket, options.CeremonyID, proof)
-			if e == nil {
+			status, body, e := enrollmentHTTP.post(BrowserBootstrapFinishPath, document)
+			if e == nil && status == http.StatusCreated && exactEnrollmentReceipt(body, "registered") {
 				succeeded.Add(1)
-			} else {
+			} else if e == nil && status == http.StatusUnauthorized && exactEnrollmentFailure(body, "UNAUTHORIZED") {
 				failed.Add(1)
+			} else {
+				t.Errorf("unexpected concurrent enrollment receipt: status=%d err=%v", status, e)
 			}
 		}()
 	}
@@ -251,6 +257,7 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if succeeded.Load() != 1 || failed.Load() != contenders-1 {
 		t.Fatalf("concurrent registration: successful=%d rejected=%d", succeeded.Load(), failed.Load())
 	}
+	enrollmentHTTP.expect(t, BrowserBootstrapFinishPath, document, http.StatusUnauthorized, "UNAUTHORIZED")
 	if _, err = auth.IssueInitialOperatorTicket(ctx); !errors.Is(err, ErrInitialOperatorBootstrapUnavailable) {
 		t.Fatalf("second original Owner created: %v", err)
 	}
@@ -299,40 +306,44 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	clientData, err := json.Marshal(map[string]any{
-		"type": "webauthn.get", "challenge": login.Options.Response.Challenge,
-		"origin": origin, "crossOrigin": false,
-	})
-	if err != nil {
-		t.Fatal(err)
+	signAssertion := func(ceremony OperatorPasskeyAssertionOptions, counter uint32) []byte {
+		clientData, err := json.Marshal(map[string]any{
+			"type": "webauthn.get", "challenge": ceremony.Options.Response.Challenge,
+			"origin": origin, "crossOrigin": false,
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertionData := make([]byte, 37)
+		copy(assertionData[:32], rpHash[:])
+		assertionData[32] = 0x05 // UP+UV
+		binary.BigEndian.PutUint32(assertionData[33:], counter)
+		clientHash := sha256.Sum256(clientData)
+		signed := append(append([]byte{}, assertionData...), clientHash[:]...)
+		normalized := sha256.Sum256(signed)
+		signature, err := ecdsa.SignASN1(rand.Reader, privateKey, normalized[:])
+		if err != nil {
+			t.Fatal(err)
+		}
+		var handle []byte
+		if err = independent.QueryRowContext(ctx, "SELECT user_handle FROM "+q("operator_passkey_users")+
+			" WHERE actor_id=$1", rootID).Scan(&handle); err != nil {
+			t.Fatal(err)
+		}
+		assertion, err := json.Marshal(map[string]any{
+			"id": encode(credID), "rawId": encode(credID), "type": "public-key",
+			"response": map[string]string{
+				"clientDataJSON":    encode(clientData),
+				"authenticatorData": encode(assertionData),
+				"signature":         encode(signature), "userHandle": encode(handle),
+			},
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		return assertion
 	}
-	assertionData := make([]byte, 37)
-	copy(assertionData[:32], rpHash[:])
-	assertionData[32] = 0x05 // UP+UV
-	binary.BigEndian.PutUint32(assertionData[33:], 1)
-	clientHash := sha256.Sum256(clientData)
-	signed := append(append([]byte{}, assertionData...), clientHash[:]...)
-	normalized := sha256.Sum256(signed)
-	signature, err := ecdsa.SignASN1(rand.Reader, privateKey, normalized[:])
-	if err != nil {
-		t.Fatal(err)
-	}
-	var handle []byte
-	if err = independent.QueryRowContext(ctx, "SELECT user_handle FROM "+q("operator_passkey_users")+
-		" WHERE actor_id=$1", rootID).Scan(&handle); err != nil {
-		t.Fatal(err)
-	}
-	assertion, err := json.Marshal(map[string]any{
-		"id": encode(credID), "rawId": encode(credID), "type": "public-key",
-		"response": map[string]string{
-			"clientDataJSON":    encode(clientData),
-			"authenticatorData": encode(assertionData),
-			"signature":         encode(signature), "userHandle": encode(handle),
-		},
-	})
-	if err != nil {
-		t.Fatal(err)
-	}
+	assertion := signAssertion(login, 1)
 	issued, err := auth.Finish(ctx, login.CeremonyID, assertion)
 	if err != nil {
 		t.Fatalf("registration did not permit real signed login: %v", err)
@@ -377,4 +388,113 @@ func TestInitialOperatorBootstrapRealPostgresAndWebAuthn(t *testing.T) {
 	if err = owner.Revoke(ctx, issuedDigest); !errors.Is(err, ErrUnauthorized) {
 		t.Fatalf("revoked Operator session accepted a replay: %v", err)
 	}
+
+	// Use the actually enrolled original Owner, not an arbitrary Operator
+	// fixture or a manually granted original marker, to prove positive access.
+	scope, err := newBrowserSessionScope(origin, browserTestOwner, "operator")
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserLogin, err := auth.begin(ctx, &scope)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotation, err := auth.finishBrowser(ctx, scope, browserLogin.CeremonyID, signAssertion(browserLogin, 2))
+	if err != nil {
+		t.Fatalf("original browser login: %v", err)
+	}
+	browserCredentials, err := scope.credentials(rotation.AccessToken, rotation.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	browserPrincipal, family, err := owner.observeBrowserSession(ctx, scope, browserCredentials)
+	if err != nil || browserPrincipal.ActorID != rootID || family == "" {
+		t.Fatalf("original browser family: %v", err)
+	}
+	expected := &SessionContext{ActorID: rootID, Role: "operator", FamilyID: family}
+	access, err := owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected)
+	if err != nil || !access.OriginalOperator || access.Session.ActorID != rootID || access.FamilyID != family || len(access.Grants) != 7 {
+		t.Fatalf("original Owner access projection: %v", err)
+	}
+	for _, grant := range access.Grants {
+		if _, err = owner.LookupPermission(ctx, *browserCredentials.access, grant); err != nil {
+			t.Fatalf("projected grant %s not authorized: %v", grant, err)
+		}
+	}
+	// Exercise actual browser HTTP on the canonical permission writer with
+	// this enrolled original actor. Never modify the original actor's rights.
+	target := "operator-browser-admin-fixture"
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actors")+" (id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp())", target); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "INSERT INTO "+q("actor_roles")+" (actor_id,role,status) VALUES($1,'operator','ACTIVE')", target); err != nil {
+		t.Fatal(err)
+	}
+	browserHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, true, BrowserOperatorEnrollment{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	disabledHandler, err := NewBrowserSessionHandler(nil, nil, auth, browserTestOwner, false, BrowserOperatorEnrollment{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	request := func(handler http.Handler, method, path, body, contextFamily string, want int) *httptest.ResponseRecorder {
+		t.Helper()
+		r := browserTestRequest(method, path, origin, body)
+		r.Header.Set("Sec-Fetch-Site", "cross-site")
+		r.Header.Set("X-Session-Context", "operator:"+rootID+":"+contextFamily)
+		r.AddCookie(&http.Cookie{Name: scope.cookieName(browserAccessPurpose), Value: rotation.AccessToken})
+		r.AddCookie(&http.Cookie{Name: scope.cookieName(browserRefreshPurpose), Value: rotation.RefreshToken})
+		w := httptest.NewRecorder()
+		handler.ServeHTTP(w, r)
+		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
+			t.Fatalf("browser permission %s status=%d want=%d", method, w.Code, want)
+		}
+		return w
+	}
+	reviewPath := "/v1/browser/operators/" + target + "/permissions"
+	changePath := reviewPath + "/finance"
+	command := "{\"state\":\"ACTIVE\",\"expectedVersion\":0,\"operationId\":\"browser-admin-grant-01\",\"reason\":\"Synthetic original permission grant\"}"
+	request(disabledHandler, "GET", reviewPath, "", family, 403)
+	request(disabledHandler, "PATCH", changePath, command, family, 403)
+	request(browserHandler, "GET", reviewPath, "", family, 200)
+	request(browserHandler, "PATCH", changePath, command, "00000000-0000-0000-0000-000000000001", 409)
+	request(browserHandler, "PATCH", "/v1/browser/operators/"+rootID+"/permissions/finance", command, family, 403)
+	w := request(browserHandler, "PATCH", changePath, command, family, 200)
+	replay := request(browserHandler, "PATCH", changePath, command, family, 200)
+	if !bytes.Equal(w.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("browser replay changed receipt")
+	}
+	w = request(browserHandler, "GET", reviewPath, "", family, 200)
+	var revision OperatorPermissionReview
+	if json.Unmarshal(w.Body.Bytes(), &revision) != nil || revision.TargetActorID != target || len(revision.Permissions) != 1 || revision.Permissions[0] != (OperatorPermissionRevision{"finance", "ACTIVE", 1}) {
+		t.Fatal("browser readback missing")
+	}
+	var auditCount int
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_permission_commands")+" WHERE target_actor_id=$1 AND operation_id='browser-admin-grant-01'", target).Scan(&auditCount); err != nil || auditCount != 1 {
+		t.Fatal("browser command audit not exactly once", err)
+	}
+	// The same operation ID cannot record another permission effect, and
+	// the independently read journal must retain both distinct revisions.
+	revokeCommand := "{\"state\":\"REVOKED\",\"expectedVersion\":1,\"operationId\":\"browser-admin-revoke-01\",\"reason\":\"Synthetic original permission revocation\"}"
+	w = request(browserHandler, "PATCH", changePath, revokeCommand, family, 200)
+	replay = request(browserHandler, "PATCH", changePath, revokeCommand, family, 200)
+	if !bytes.Equal(w.Body.Bytes(), replay.Body.Bytes()) {
+		t.Fatal("browser revoke replay changed receipt")
+	}
+	w = request(browserHandler, "GET", reviewPath, "", family, 200)
+	if json.Unmarshal(w.Body.Bytes(), &revision) != nil || revision.TargetActorID != target ||
+		len(revision.Permissions) != 1 || revision.Permissions[0] != (OperatorPermissionRevision{"finance", "REVOKED", 2}) {
+		t.Fatal("browser revocation readback missing")
+	}
+	if err = independent.QueryRowContext(ctx, "SELECT count(*) FROM "+q("operator_permission_commands")+" WHERE target_actor_id=$1", target).Scan(&auditCount); err != nil || auditCount != 2 {
+		t.Fatal("browser grant/revoke audit not exactly once", err)
+	}
+	if err = owner.retireBrowserSession(ctx, scope, browserCredentials, expected); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = owner.readBrowserOperatorAccess(ctx, scope, browserCredentials, expected); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("retired original family retained projection", err)
+	}
+	request(browserHandler, "PATCH", changePath, command, family, 401)
 }

@@ -1,20 +1,21 @@
 "use client";
 
 import { type CatalogCategory, type CatalogCategoryPage, prepareCatalogCategoryChange } from "@bthwani/dsh";
+import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useMemo, useState } from "react";
 import { categoryCommands, useCatalogCommand } from "./catalog-command";
 import styles from "./published-offers.module.css";
 
-export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategoryPage }>) {
-  const { actorId, verticalId } = page;
+export default function CategoryEditor({ page, session }: Readonly<{ session: BrowserIdentitySession; page: CatalogCategoryPage }>) {
+  const { verticalId } = page;
   const [editing, setEditing] = useState<CatalogCategory | null>(null);
   const [id, setId] = useState("");
   const [parent, setParent] = useState("");
   const [name, setName] = useState("");
   const [enabled, setEnabled] = useState(true);
   const [reason, setReason] = useState("");
-  const commands = useMemo(() => categoryCommands(actorId, verticalId), [actorId, verticalId]);
+  const commands = useMemo(() => categoryCommands(session, verticalId), [session, verticalId]);
   const { pending, ready, busy, needsRead, message, failure, locked, clearMessages, save: submit } = useCatalogCommand(commands);
 
   function select(item: CatalogCategory | null) {
@@ -53,14 +54,14 @@ export default function CategoryEditor({ page }: Readonly<{ page: CatalogCategor
         <Button type="primary" disabled={locked || !draft} onClick={() => void save()}>حفظ التصنيف لدى DSH</Button>
       </>}
       {pending && <>
-        <Alert type="warning" message="عملية تصنيف تنتظر تأكيد المالك" />
+        <Alert type="warning" title="عملية تصنيف تنتظر تأكيد المالك" />
         <Typography.Paragraph>{pending.change.name} — <bdi>{pending.id}</bdi> — {pending.change.active ? "مفعّل" : "غير مفعّل"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.change.reason}</Typography.Paragraph>
         <Button disabled={!ready || busy} loading={busy} onClick={() => void save()}>إعادة نفس العملية للتحقق</Button>
       </>}
       {needsRead && <a href={`/catalog/categories?vertical=${verticalId}`}>إعادة قراءة التصنيفات</a>}
-      {message && <Alert type="success" role="status" message={message} />}
-      {failure && <Alert type="error" role="alert" message={failure} />}
+      {message && <Alert type="success" role="status" title={message} />}
+      {failure && <Alert type="error" role="alert" title={failure} />}
     </Space>
   </Card>;
 }

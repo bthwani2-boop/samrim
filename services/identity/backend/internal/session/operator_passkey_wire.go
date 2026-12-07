@@ -59,10 +59,33 @@ func validatePasskeyExtensionWire(raw jsontext.Value) error {
 	return err
 }
 
+// WebAuthn JSON byte fields must use the same canonical native decoder.
+// The library still owns binary parsing, credential consistency, signature
+// verification and ceremony semantics. Unknown future members remain intact.
+func passkeyWireBytes(raw jsontext.Value, required bool) ([]byte, error) {
+	if !required && (len(raw) == 0 || raw.Kind() == 'n') {
+		return nil, nil
+	}
+	var encoded string
+	if raw.Kind() != '"' || jsonv2.Unmarshal(raw, &encoded) != nil {
+		return nil, ErrUnauthorized
+	}
+	decoded, err := decodeCanonicalBase64URL(encoded)
+	if err != nil || (required && len(decoded) == 0) {
+		return nil, ErrUnauthorized
+	}
+	return decoded, nil
+}
+
 func validateOperatorPasskeyWire(raw []byte, registration bool) error {
 	fields, err := passkeyWireObject(raw, "id", "rawId", "type", "response", "authenticatorAttachment", "clientExtensionResults")
 	if err != nil {
 		return err
+	}
+	for _, name := range []string{"id", "rawId"} {
+		if _, err = passkeyWireBytes(fields[name], true); err != nil {
+			return err
+		}
 	}
 	if err = validatePasskeyExtensionWire(fields["clientExtensionResults"]); err != nil {
 		return err
@@ -77,9 +100,23 @@ func validateOperatorPasskeyWire(raw []byte, registration bool) error {
 	if err != nil {
 		return err
 	}
-	var signed protocol.URLEncodedBase64
-	if response["clientDataJSON"].Kind() != '"' || jsonv2.Unmarshal(response["clientDataJSON"], &signed) != nil {
-		return ErrUnauthorized
+	signed, err := passkeyWireBytes(response["clientDataJSON"], true)
+	if err != nil {
+		return err
+	}
+	required, optional := []string{"authenticatorData", "signature"}, []string{"userHandle"}
+	if registration {
+		required, optional = []string{"attestationObject"}, []string{"authenticatorData", "publicKey"}
+	}
+	for _, name := range required {
+		if _, err = passkeyWireBytes(response[name], true); err != nil {
+			return err
+		}
+	}
+	for _, name := range optional {
+		if _, err = passkeyWireBytes(response[name], false); err != nil {
+			return err
+		}
 	}
 	client, err := passkeyWireObject(jsontext.Value(signed), "type", "challenge", "origin", "crossOrigin", "topOrigin", "tokenBinding", "new_keys_may_be_added_here")
 	if err != nil {

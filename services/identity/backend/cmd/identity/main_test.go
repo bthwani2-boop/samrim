@@ -7,11 +7,111 @@ import (
 	"net"
 	"net/http"
 	"net/http/httptest"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/identity/backend/internal/session"
 )
+
+func TestPrivateVerifierMountsOnlyCartGrantResolution(t *testing.T) {
+	verifier := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusNoContent) })
+	grant := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { w.WriteHeader(http.StatusAccepted) })
+	for _, tt := range []struct {
+		method, path string
+		grant        http.Handler
+		want         int
+	}{
+		{http.MethodGet, session.OwnerGrantReadPath, grant, 202},
+		{http.MethodGet, session.OwnerGrantReadPath, nil, 404},
+		{http.MethodPost, session.OwnerGrantReadPath, grant, 405},
+		{http.MethodPost, session.BrowserOwnerGrantPath, grant, 404},
+		{http.MethodGet, "/v1/sessions/current", grant, 204},
+	} {
+		reply := httptest.NewRecorder()
+		isolatedVerifierRoutes(verifier, tt.grant).ServeHTTP(reply, httptest.NewRequest(tt.method, tt.path, nil))
+		if reply.Code != tt.want {
+			t.Fatalf("%s %s: status %d, want %d", tt.method, tt.path, reply.Code, tt.want)
+		}
+	}
+}
+
+func TestPrivateVerifierRejectsAlternateTargetsBeforeDispatch(t *testing.T) {
+	calls := 0
+	owner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls++; w.WriteHeader(204) })
+	h := isolatedVerifierRoutes(owner, owner)
+	for _, target := range []string{
+		"/v1//sessions/current", "/v1/./sessions/current", "/v1/unused/../sessions/current",
+		"/v1/sess%69ons/current", "/v1/operators/me/permissions/%66inance",
+		"/v1/operators/me/permissions/finance/",
+	} {
+		t.Run(target, func(t *testing.T) {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest("GET", target, nil))
+			if w.Code != 400 || w.Header().Get("Location") != "" || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != "{\"error\":\"INVALID_REQUEST\"}\n" || calls != 0 {
+				t.Errorf("status=%d calls=%d headers=%v body=%s", w.Code, calls, w.Header(), w.Body.String())
+			}
+		})
+	}
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest("GET", "/v1/sessions/current", nil))
+	if w.Code != 204 || calls != 1 {
+		t.Fatalf("canonical control status=%d calls=%d", w.Code, calls)
+	}
+}
+
+// Exercise native HTTP parsing and routing, not just an in-memory URL.
+func TestIdentityListenersRejectNoncanonicalWireTargets(t *testing.T) {
+	for _, listener := range []string{"public", "private"} {
+		t.Run(listener, func(t *testing.T) {
+			var calls atomic.Int32
+			owner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { calls.Add(1); w.WriteHeader(204) })
+			var handler http.Handler
+			if listener == "private" {
+				handler = isolatedVerifierRoutes(owner, owner)
+			} else {
+				mux := http.NewServeMux()
+				mux.Handle("/health", owner)
+				mux.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}", owner)
+				mux.Handle(session.BrowserOwnerGrantPath, owner)
+				mux.Handle("/", owner)
+				handler = session.AdmitRequestTargets(mux)
+			}
+			server := httptest.NewServer(handler)
+			defer server.Close()
+			client := server.Client()
+			client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+			for _, tc := range []struct{ method, path string }{
+				{"GET", "/v1//sessions/current"}, {"GET", "/v1/sess%69ons/current"},
+				{"DELETE", "/v1/./sessions/current"}, {"POST", "/v1/unused/../sessions/current"},
+				{"PATCH", "/v1/operators/me/permissions/%66inance"},
+				{"OPTIONS", "/v1//browser/owner-grants"}, {"GET", "/health/"},
+			} {
+				req, err := http.NewRequest(tc.method, server.URL+tc.path, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				resp, err := client.Do(req)
+				if err != nil {
+					t.Fatal(err)
+				}
+				body, err := io.ReadAll(resp.Body)
+				resp.Body.Close()
+				if err != nil || resp.StatusCode != 400 || resp.Header.Get("Location") != "" || resp.Header.Get("Cache-Control") != "no-store" || string(body) != "{\"error\":\"INVALID_REQUEST\"}\n" || calls.Load() != 0 {
+					t.Errorf("%s %s: status=%d calls=%d body=%s err=%v", tc.method, tc.path, resp.StatusCode, calls.Load(), body, err)
+				}
+			}
+			resp, err := client.Get(server.URL + "/v1/sessions/current")
+			if err != nil {
+				t.Fatal(err)
+			}
+			resp.Body.Close()
+			if resp.StatusCode != 204 || calls.Load() != 1 {
+				t.Fatalf("canonical target: status=%d calls=%d", resp.StatusCode, calls.Load())
+			}
+		})
+	}
+}
 
 func TestIsolatedVerifierTLSRequiresExplicitFilesAndScope(t *testing.T) {
 	if cfg, err := isolatedVerifierTLS("", "", "", "", ""); err != nil || cfg != nil {

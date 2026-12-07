@@ -10,6 +10,23 @@ import (
 )
 
 const operatorPermissionManagementPrefix = "/v1/operators/"
+const BrowserPermissionReviewPath = "/v1/browser/operators/{actorId}/permissions"
+const BrowserPermissionChangePath = "/v1/browser/operators/{actorId}/permissions/{permission}"
+
+func permissionRoute(path, prefix string) (target, permission string, ok bool) {
+	remainder, valid := strings.CutPrefix(path, prefix)
+	parts := strings.Split(remainder, "/")
+	if !valid || (len(parts) != 2 && len(parts) != 3) || parts[1] != "permissions" || !operatorAdminID.MatchString(parts[0]) {
+		return "", "", false
+	}
+	if len(parts) == 2 {
+		return parts[0], "", true
+	}
+	if !isOperatorPermission(parts[2]) {
+		return "", "", false
+	}
+	return parts[0], parts[2], true
+}
 
 // OperatorPermissionManager is implemented only by the canonical Identity
 // owner. A transport cannot mint a principal or select the bootstrap actor.
@@ -45,7 +62,9 @@ func decodeOperatorPermissionPayload(body []byte, target, permission string) (Op
 	return command, nil
 }
 func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	noStore(w)
+	if !admitNativeTransport(w, r) {
+		return
+	}
 	// A valid 500-character Unicode reason can be JSON-escaped as 12 bytes
 	// per code point (surrogate pairs); the decoded 10–500-char limit remains
 	// enforced by the canonical command validator.
@@ -59,10 +78,8 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	remainder, valid := strings.CutPrefix(r.URL.Path, operatorPermissionManagementPrefix)
-	parts := strings.Split(remainder, "/")
-	if !valid || len(parts) != 3 || parts[1] != "permissions" ||
-		!operatorAdminID.MatchString(parts[0]) || !isOperatorPermission(parts[2]) {
+	target, permission, valid := permissionRoute(r.URL.Path, operatorPermissionManagementPrefix)
+	if !valid || permission == "" {
 		respond(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
 		return
 	}
@@ -79,7 +96,7 @@ func (h *OperatorPermissionManagementHandler) ServeHTTP(w http.ResponseWriter, r
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return
 	}
-	cmd, err := decodeOperatorPermissionPayload(raw, parts[0], parts[2])
+	cmd, err := decodeOperatorPermissionPayload(raw, target, permission)
 	if err != nil {
 		respond(w, http.StatusBadRequest, map[string]string{"error": "INVALID_REQUEST"})
 		return

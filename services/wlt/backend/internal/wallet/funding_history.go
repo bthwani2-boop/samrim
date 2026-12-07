@@ -5,18 +5,11 @@ import (
 	"database/sql"
 	"encoding/base64"
 	"errors"
-	"regexp"
 	"strings"
 	"time"
 )
 
 const historyPageSize = 10
-
-const historySQL = `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id
-    FROM wlt.customer_funding_history
-    WHERE actor_id = $1 AND ($2::timestamptz IS NULL OR
-        (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
-    ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`
 
 type fundingTransaction struct {
 	FundingID         string    `json:"fundingId"`
@@ -38,15 +31,13 @@ type historyCursor struct {
 	fundingID string
 }
 
-var fundingIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-
 // The immutable key is the exact PostgreSQL UTC instant and ASCII funding ID.
 func (entry fundingTransaction) valid() bool {
 	amount, ok := parseInt64YER(entry.AmountYER)
-	return ok && amount > 0 && fundingIDPattern.MatchString(entry.FundingID) &&
+	return ok && amount > 0 && financialIDPattern.MatchString(entry.FundingID) &&
 		validFinancialInstant(entry.PostedAt) && entry.PostedAt.Location() == time.UTC &&
 		(entry.ReversesFundingID == nil ||
-			(fundingIDPattern.MatchString(*entry.ReversesFundingID) && *entry.ReversesFundingID != entry.FundingID))
+			(financialIDPattern.MatchString(*entry.ReversesFundingID) && *entry.ReversesFundingID != entry.FundingID))
 }
 
 func (entry fundingTransaction) olderThan(cursor historyCursor) bool {
@@ -125,7 +116,7 @@ func parseHistoryCursor(raw string) (*historyCursor, error) {
 		return nil, errors.New("invalid cursor encoding")
 	}
 	stamp, id, ok := strings.Cut(string(decoded), "|")
-	if !ok || !fundingIDPattern.MatchString(id) || !strings.HasSuffix(stamp, "Z") {
+	if !ok || !financialIDPattern.MatchString(id) || !strings.HasSuffix(stamp, "Z") {
 		return nil, errors.New("invalid cursor data")
 	}
 	posted, err := time.Parse(time.RFC3339Nano, stamp)
@@ -141,14 +132,29 @@ func makeHistoryCursor(entry fundingTransaction) string {
 
 // SQL provides one actor-scoped snapshot with a single lookahead row.
 // Only the actual eleventh valid older row can establish continuation.
-func readFundingHistory(ctx context.Context, db *sql.Tx, actor string, boundary *historyCursor) (fundingHistory, error) {
+func readFundingHistory(ctx context.Context, db *sql.Tx, actor, role string, boundary *historyCursor) (fundingHistory, error) {
 	page := fundingHistory{ActorID: actor, Currency: "YER", Items: make([]fundingTransaction, 0, historyPageSize)}
 	var dateArg any
 	var idArg string
 	if boundary != nil {
 		dateArg, idArg = boundary.postedAt, boundary.fundingID
 	}
-	rows, err := db.QueryContext(ctx, historySQL, actor, dateArg, idArg)
+	// The admitted role selects only its owner projection. Both branches bind
+	// the same actor and the database applies the same cursor and limit.
+	if role != "customer" && role != "captain" {
+		return page, errors.New("invalid funding history role")
+	}
+	rows, err := db.QueryContext(ctx, `SELECT funding_id, amount_yer::text, posted_at, reverses_funding_id
+FROM (
+    SELECT funding_id, amount_yer, posted_at, reverses_funding_id
+    FROM wlt.customer_funding_history WHERE $4::text='customer' AND actor_id=$1
+    UNION ALL
+    SELECT funding_id, amount_yer, posted_at, reverses_funding_id
+    FROM wlt.captain_funding_history WHERE $4::text='captain' AND actor_id=$1
+) AS history
+WHERE ($2::timestamptz IS NULL OR
+    (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
+ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`, actor, dateArg, idArg, role)
 	if err != nil {
 		return page, err
 	}

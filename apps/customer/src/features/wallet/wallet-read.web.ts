@@ -1,84 +1,50 @@
-import { discardResponse, readBoundedJSON } from "@bthwani/http-json";
-import type { VerifiedIdentitySession } from "@bthwani/identity";
-import { parseCustomerFundingHistory, parseCustomerOrderPaymentReadback, parseCustomerWalletBalance } from "@bthwani/wlt";
-import { readCustomerAdmission } from "../access/customer-session-transport.web.ts";
-import { orderPaymentQuery } from "./order-payment-selector.ts";
-import { runWalletRead, type WalletReadResult } from "./wallet-read-lifetime.ts";
+import { isCustomerCheckoutId, isPublicId } from "@bthwani/dsh";
+import { isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
+import { createBrowserWallet, decodeFundingHistoryCursor, resolveWltBrowserOrigin } from "@bthwani/wlt";
+import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
+import { runWalletRead, type WalletReadResult } from "./wallet-read-operations.ts";
 
-type Admission = (signal: AbortSignal) => Promise<{ enabled: boolean; session: VerifiedIdentitySession | null }>;
-function expiry(session: VerifiedIdentitySession | null, actor?: string) {
-  return session?.role === "customer" && (actor === undefined || session.actorId === actor)
-    ? Date.parse(session.sessionExpiresAt) : 0;
-}
+type BrowserWallet = ReturnType<typeof createBrowserWallet>;
+type Read<T> = (wallet: BrowserWallet, signal: AbortSignal) => Promise<{ value: T; expiresAt: number }>;
 
-// One verified actor and one monotonic budget own the entire read, including
-// the same-origin request. Identity, not financial refusal, establishes loss.
-async function verifiedRead<T extends { actorId: string }>(
-  admission: Admission, caller: AbortSignal, actor: string | undefined,
-  path: string, limit: number, parse: (value: unknown) => T,
-): Promise<WalletReadResult<T>> {
+function verifiedRead<T extends { actorId: string }>(caller: AbortSignal, actor: string | undefined, familyId: string | undefined, read: Read<T>): Promise<WalletReadResult<T>> {
   return runWalletRead(caller, async (signal, check) => {
     check();
-    const before = await admission(signal);
-    check();
-    if (!before.enabled) return { kind: "unavailable" };
-    const session = before.session;
-    const initial = expiry(session, actor);
-    if (!session || !(initial > Date.now())) return { kind: "signed-out" };
-
-    const expected = session.actorId;
-    let value: T | null = null;
     try {
+      const before = await readCustomerBrowserAdmission(signal, actor, familyId, true);
       check();
-      const reply = await fetch(path, {
-        method: "GET", credentials: "same-origin", redirect: "error", cache: "no-store", signal,
-        headers: { "X-Customer-Context": encodeURIComponent(expected) },
-      });
-      try {
-        check();
-        if (reply.status === 200 && reply.headers.get("Cache-Control")?.toLowerCase() === "no-store") {
-          const body = await readBoundedJSON(reply, { direction: "response", signal, maxBytes: limit, timeoutMs: 2000 });
-          check();
-          value = parse(body);
-        }
-      } finally { discardResponse(reply); }
-    } catch {
-      value = null;
+      const session = before.session;
+      const identityOrigin = resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN);
+      const wlt = resolveWltBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_WLT_ORIGIN);
+      const receipt = await read(createBrowserWallet(identityOrigin, wlt, session), signal);
+      check();
+      return { kind: "ready", value: receipt.value, expiresAt: receipt.expiresAt, familyId: session.familyId };
+    } catch (error) {
+      check();
+      if (isIdentitySessionContextLost(error)) return { kind: "signed-out" };
+      throw error;
     }
-
-    check();
-    const after = await admission(signal);
-    check();
-    if (!after.enabled) return { kind: "unavailable" };
-    const expiresAt = Math.min(initial, expiry(after.session, expected));
-    if (!(expiresAt > Date.now())) return { kind: "signed-out" };
-    return value?.actorId === expected ? { kind: "ready", value, expiresAt } : { kind: "unavailable" };
   });
 }
 
-export async function readVerifiedWallet(admission: Admission, signal: AbortSignal, actor?: string) {
-  const result = await verifiedRead(admission, signal, actor, "/api/customer-auth/wallet", 4096, parseCustomerWalletBalance);
+export async function readVerifiedWallet(signal: AbortSignal, actor?: string, familyId?: string) {
+  const result = await verifiedRead(signal, actor, familyId, (wallet, lifetime) => wallet.customerBalance(lifetime));
   return result.kind === "ready"
-    ? { kind: "ready" as const, balance: result.value, expiresAt: result.expiresAt } : result;
+    ? { kind: "ready" as const, balance: result.value, expiresAt: result.expiresAt, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } : result;
 }
 
-export async function readVerifiedWalletTransactions(admission: Admission, signal: AbortSignal, cursor?: string, actor?: string) {
+export async function readVerifiedWalletTransactions(signal: AbortSignal, cursor?: string, actor?: string, familyId?: string) {
   signal.throwIfAborted();
-  if (cursor !== undefined && (typeof cursor !== "string" || !/^[A-Za-z0-9_-]{20,240}$/.test(cursor))) {
-    return { kind: "unavailable" } as const;
-  }
-  const path = "/api/customer-auth/wallet-transactions" +
-    (cursor === undefined ? "" : "?cursor=" + encodeURIComponent(cursor));
-  const result = await verifiedRead(admission, signal, actor, path, 8192, body => parseCustomerFundingHistory(body, cursor));
+  try { if (cursor !== undefined) decodeFundingHistoryCursor(cursor, 400); }
+  catch { return { kind: "unavailable" } as const; }
+  const result = await verifiedRead(signal, actor, familyId, (wallet, lifetime) => wallet.history(lifetime, cursor));
   return result.kind === "ready"
-    ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt } : result;
+    ? { kind: "ready" as const, history: result.value, expiresAt: result.expiresAt, ...(result.familyId === undefined ? {} : { familyId: result.familyId }) } : result;
 }
 
-export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal) {
-  const query = orderPaymentQuery(storeId, checkoutId);
-  if (!query) return { kind: "unavailable" } as const;
-  const result = await verifiedRead(readCustomerAdmission, signal, actorId,
-    `/api/customer-auth/wallet-order-payment${query}`, 4096, body => parseCustomerOrderPaymentReadback(body, actorId, checkoutId));
+export async function readOrderPayment(actorId: string, storeId: string, checkoutId: string, signal: AbortSignal, familyId?: string) {
+  if (!isPublicId(storeId) || !isCustomerCheckoutId(checkoutId)) return { kind: "unavailable" } as const;
+  const result = await verifiedRead(signal, actorId, familyId, (wallet, lifetime) => wallet.customerAllocation(lifetime, checkoutId));
   return result.kind === "ready" && result.value.allocation && result.value.allocation.storeId !== storeId
     ? { kind: "unavailable" } as const : result;
 }

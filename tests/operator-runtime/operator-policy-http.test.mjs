@@ -1,531 +1,328 @@
 import assert from "node:assert/strict";
-import { createServer } from "node:http";
 import { test } from "node:test";
-import { freePort, operatorInvocation, withOperatorHost } from "../../tools/dev/verify-operator-http.mjs";
+import { eventually, navigate, principal, withOperatorBrowser } from "./operator-browser-fixture.mjs";
 
-const token = Buffer.alloc(32, 9).toString("base64url");
-const otherToken = Buffer.alloc(32, 10).toString("base64url");
 const city = "sanaa";
-const availabilityPath = "/v1/stores/store-a/availability";
+const base = "/v1/operators/cities/" + city + "/";
+const actor = principal("operator-original");
+const stamp = () => new Date().toISOString();
 
-
-async function listen(server) {
-  await new Promise((resolve, reject) => {
-    server.once("error", reject);
-    server.listen(0, "127.0.0.1", resolve);
-  });
-  return server.address().port;
-}
-
-test("Operator city policy flows through real Next BFF, Identity grant and DSH versioned owner", {
-  timeout: 70000,
-}, async t => {
-  const { app: panel, nextCli, mode, env } = operatorInvocation([]);
-  const expiry = new Date(Date.now() + 15 * 60000).toISOString();
-  const allowed = new Set(["platform_policies"]);
-  let identityAvailable = true;
-  let dshAvailable = true;
-  let badDshReadback = false;
-  let loseNextPatchReply = false;
-  const ownerCalls = [];
-  const dshCalls = [];
-  const directoryCalls = [];
-  let effectivePolicy = {
-    cityId: city, version: 1, maxPauseSeconds: 3600, maxPreparationMinutes: 30,
-    changedByActor: "operator-original", changeReason: "Initial synthetic owner baseline",
-    updatedAt: new Date().toISOString(),
-  };
-  const audit = new Map();
-  let effectiveDelivery = {cityId:city, version:4, radiusMetres:18000, updatedAt:expiry,
-    distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
-  const deliveryCommands = new Map();
-  const fulfillment = new Map(["DIRECT", "MARKETPLACE"].map(relation =>
-    [relation, { cityId: city, relation, version: 0, allowedModes: [] }]));
-  const fulfillmentCommands = new Map();
-  const availabilityCommands = new Map();
-  let availabilityVersion = 1;
-  let loseNextAvailabilityReply = false;
-  let wrongAvailabilityActor = false;
-  // These are synthetic HTTP owners, not replacements for the DSH database.
-  // Identity and public discovery emit error; private policy endpoints emit code.
-  // A malformed conflict must never be mistaken for an authoritative rejection.
-  let malformedConflict = false;
-  const sendJson = (response, status, body) => {
-    response.writeHead(status, {
-      "Cache-Control": "no-store",
-      "Content-Type": "application/json; charset=utf-8",
-      "X-Content-Type-Options": "nosniff",
-    });
-    response.end(JSON.stringify(body));
-  };
-  const owner = createServer((request, response) => {
-    const route = new URL(request.url ?? "/", "http://127.0.0.1").pathname;
-    ownerCalls.push(route);
-    const send = (status, body) => sendJson(response, status, body);
-    if (!identityAvailable) return send(503, { error: "OWNER_UNAVAILABLE" });
-    const actorId = request.headers.authorization === `Bearer ${token}`
-      ? "operator-original"
-      : request.headers.authorization === `Bearer ${otherToken}` ? "operator-other" : null;
-    if (!actorId) {
-      response.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
-      return send(401, { error: "UNAUTHORIZED" });
-    }
-    if (request.method !== "GET") return send(405, { error: "METHOD_NOT_ALLOWED" });
-    if (route === "/v1/sessions/current") {
-      return send(200, { actorId, role: "operator", sessionExpiresAt: expiry });
-    }
-    if (route.startsWith("/v1/operators/me/permissions/")) {
-      const permission = route.split("/").at(-1);
-      return allowed.has(permission)
-        ? send(200, { actorId, permission })
-        : send(403, { error: "FORBIDDEN" });
-    }
-    return send(404, { error: "NOT_FOUND" });
-  });
-  const dsh = createServer((request, response) => {
-    const url = new URL(request.url ?? "/", "http://127.0.0.1");
-    const route = url.pathname;
-    const send = (status, body) => sendJson(response, status, body);
-    if (route === "/v1/public/cities") {
-      directoryCalls.push({ method: request.method, limit: url.searchParams.get("limit"), authorization: request.headers.authorization });
-      return dshAvailable && request.method === "GET"
-        ? send(200, { items: [city], revision: 1 })
-        : send(503, { error: "OWNER_UNAVAILABLE" });
-    }
-    dshCalls.push({ route, method: request.method });
-    const fail = (status, code) => send(status, { code });
-    const conflict = code => malformedConflict ? send(409, { error: code }) : fail(409, code);
-    if (!dshAvailable) return fail(503, "OPERATIONAL_POLICY_UNAVAILABLE");
-    if (request.headers.authorization !== `Bearer ${token}`) return fail(401, "UNAUTHENTICATED");
-    const permission = route === availabilityPath ? "operations" : "platform_policies";
-    if (!allowed.has(permission)) return fail(403, "STORE_OPERATION_FORBIDDEN");
-
-    const deliveryPath = `/v1/operators/cities/${city}/delivery-policy`;
-    const storePath = `/v1/operators/cities/${city}/store-availability-policy`;
-    const fulfillmentRelation = route.startsWith(`/v1/operators/cities/${city}/fulfillment-policy/`)
-      ? route.split("/").at(-1) : null;
-    if (request.method === "GET") {
-      if (fulfillment.has(fulfillmentRelation)) return send(200, fulfillment.get(fulfillmentRelation));
-      if (route === deliveryPath) return send(200, effectiveDelivery);
-      if (route === storePath) return send(200,
-        badDshReadback ? { ...effectivePolicy, cityId: "different-city" } : effectivePolicy);
-      return fail(400, "INVALID_OPERATIONAL_CHANGE");
-    }
-
-    void (async () => {
-      let raw = "";
-      for await (const chunk of request) raw += chunk.toString();
-      const command = JSON.parse(raw);
-      if (route === availabilityPath && request.method === "PATCH") {
-        const previous = availabilityCommands.get(command.operationId);
-        if (previous) {
-          if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
-          return send(200, { availability: previous.availability, replay: true });
+test("Operator policy controls read and reconcile versioned DSH owner commands without relays", { timeout: 180000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    let operational={cityId:city,version:1,maxPauseSeconds:3600,maxPreparationMinutes:30,changedByActor:actor.actorId,changeReason:"Synthetic baseline",updatedAt:stamp()};
+    let delivery={cityId:city,version:4,radiusMetres:18000,updatedAt:stamp(),distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
+    const fulfillment=new Map(["DIRECT","MARKETPLACE"].map(relation=>[relation,{cityId:city,relation,version:0,allowedModes:[]}]));
+    const registration=new Map(["DIRECT","MARKETPLACE"].map(relation=>[relation,{cityId:city,relation,version:0,enabled:false}]));
+    const entries=[operational], registrations=new Map(["DIRECT","MARKETPLACE"].map(r=>[r,[]])), effects=new Map();
+    let lose=false, foreign=false, offline=false, conflict=false;
+    const calls=()=>ui.events.filter(e=>e.owner==="dsh");
+    const writes=()=>calls().filter(e=>e.method==="PATCH");
+    const privateCalls=()=>calls().filter(e=>e.operation);
+    ui.onDsh(async (req,send)=>{
+      if(req.path==="/v1/public/cities"){
+        assert.equal(req.method,"GET");
+        assert.equal(req.operation,undefined);
+        assert.deepEqual(req.query,{limit:"50"});
+        await send(offline?{error:"OWNER_UNAVAILABLE"}:{items:[city],revision:1},offline?503:200);return true;
+      }
+      assert.ok(req.path.startsWith(base),req.path);
+      const path=req.path.slice(base.length);
+      if(offline){await send({code:"OPERATIONAL_POLICY_UNAVAILABLE"},503);return true}
+      const pieces=path.split("/"),kind=pieces[0],relation=pieces[1];
+      const policy=kind==="store-availability-policy"?operational:kind==="delivery-policy"?delivery:kind==="fulfillment-policy"?fulfillment.get(relation):kind==="store-registration-policy"?registration.get(relation):null;
+      assert.ok(policy,path);
+      if(path==="delivery-policy/preview"){
+        assert.equal(req.operation,"previewCityDeliveryPolicy");
+        assert.equal(req.method,"POST");
+        assert.deepEqual(req.body,{expectedVersion:delivery.version,radiusMetres:20000,distanceMetres:2001,distanceBands:delivery.distanceBands});
+        await send({cityId:city,version:delivery.version,radiusMetres:20000,distanceMetres:2001,feeYer:"601",payable:false});return true;
+      }
+      const operations={
+        "store-availability-policy":["getCityStoreOperationalPolicy","replaceCityStoreOperationalPolicy","listCityStoreOperationalPolicyHistory"],
+        "delivery-policy":["getCityDeliveryPolicy","replaceCityDeliveryPolicy"],
+        "fulfillment-policy":["getCityFulfillmentPolicy","replaceCityFulfillmentPolicy"],
+        "store-registration-policy":["getOperatorStoreRegistrationPolicy","changeOperatorStoreRegistrationPolicy","listOperatorStoreRegistrationPolicyHistory"],
+      }[kind];
+      if(req.method==="GET"){
+        if(path.endsWith("/history")){
+          assert.equal(req.operation,operations[2]);
+          assert.equal(req.query.limit,"10");
+          await send(kind==="store-registration-policy"?{cityId:city,relation,entries:registrations.get(relation).slice().reverse()}:{cityId:city,entries:entries.slice().reverse()});return true;
         }
-        if (command.expectedVersion !== availabilityVersion) return conflict("STORE_AVAILABILITY_VERSION_CONFLICT");
-        const availability = {
-          storeId: "store-a", timezone: "Asia/Aden", weekly: command.weekly,
-          preparationMinutes: command.preparationMinutes, version: ++availabilityVersion,
-          actingActorId: "operator-original", reason: command.reason,
-          ...(command.pausedUntil == null ? {} : { pausedUntil: command.pausedUntil }),
-        };
-        availabilityCommands.set(command.operationId, { command, availability });
-        if (loseNextAvailabilityReply) {
-          loseNextAvailabilityReply = false;
-          return fail(503, "OPERATION_RESULT_UNKNOWN");
-        }
-        return send(200, {
-          availability: wrongAvailabilityActor ? { ...availability, actingActorId: "operator-other" } : availability,
-          replay: false,
-        });
+        assert.equal(req.operation,operations[0]);
+        await send(foreign&&kind==="store-availability-policy"?{...policy,cityId:"different-city"}:policy);return true;
       }
-      if (route === deliveryPath + "/preview" && request.method === "POST") {
-        if (command.expectedVersion !== effectiveDelivery.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
-        assert.deepEqual(command, {
-          expectedVersion: 4, radiusMetres: 20000, distanceMetres: 2001,
-          distanceBands: [{ upToMeters: 2000, ratePerKmMinor: 300 }, { upToMeters: null, ratePerKmMinor: 200 }],
-        });
-        return send(200, {
-          cityId: city, version: effectiveDelivery.version, radiusMetres: command.radiusMetres,
-          distanceMetres: command.distanceMetres, feeYer: "601", payable: false,
-        });
+      assert.equal(req.method,"PATCH");
+      assert.equal(req.operation,operations[1]);
+      const cmd=req.body;
+      assert.ok(typeof cmd.operationId==="string"&&cmd.operationId.length>0);
+      const key=JSON.stringify([path,cmd.operationId]),prev=effects.get(key);
+      if(prev){
+        assert.deepEqual(cmd,prev.command,"reconciliation must retain exact logical command");
+        await send({policy:prev.policy,replay:true});return true;
       }
-      if (request.method === "PATCH" && fulfillment.has(fulfillmentRelation)) {
-        const current = fulfillment.get(fulfillmentRelation);
-        const key = JSON.stringify([fulfillmentRelation, command.operationId]);
-        const previous = fulfillmentCommands.get(key);
-        if (previous) {
-          if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
-          return send(200, { policy: previous.policy, replay: true });
-        }
-        if (command.expectedVersion !== current.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
-        const policy = { ...current, version: current.version + 1, allowedModes: command.allowedModes,
-          changedByActor: "operator-original", reason: command.reason, updatedAt: new Date().toISOString() };
-        fulfillment.set(fulfillmentRelation, policy);
-        fulfillmentCommands.set(key, { command, policy });
-        return send(200, { policy, replay: false });
+      if(conflict||cmd.expectedVersion!==policy.version){await send({code:"OPERATIONAL_POLICY_VERSION_CONFLICT"},409);return true}
+      let next;
+      const update={...policy,version:policy.version+1,updatedAt:stamp()};
+      switch(kind){
+        case "store-availability-policy":
+          assert.deepEqual(Object.keys(cmd).sort(),["expectedVersion","maxPauseSeconds","maxPreparationMinutes","operationId","reason"]);
+          next={...update,maxPauseSeconds:cmd.maxPauseSeconds,maxPreparationMinutes:cmd.maxPreparationMinutes,changedByActor:actor.actorId,changeReason:cmd.reason};
+          operational=next;entries.push(next);break;
+        case "delivery-policy":
+          assert.deepEqual(Object.keys(cmd).sort(),["distanceBands","expectedVersion","operationId","radiusMetres","reason"]);
+          next={...update,radiusMetres:cmd.radiusMetres,distanceBands:cmd.distanceBands};delivery=next;break;
+        case "fulfillment-policy":
+          assert.deepEqual(Object.keys(cmd).sort(),["allowedModes","expectedVersion","operationId","reason"]);
+          next={...update,allowedModes:cmd.allowedModes,changedByActor:actor.actorId,reason:cmd.reason};fulfillment.set(relation,next);break;
+        case "store-registration-policy":
+          assert.deepEqual(Object.keys(cmd).sort(),["enabled","expectedVersion","operationId","reason","termsText","termsVersion"]);
+          next={...update,enabled:cmd.enabled,termsVersion:cmd.termsVersion,termsText:cmd.termsText,changedByActor:actor.actorId,changeReason:cmd.reason};
+          registration.set(relation,next);registrations.get(relation).push(next);break;
+        default: assert.fail(path);
       }
-      if (request.method !== "PATCH" || (route !== deliveryPath && route !== storePath)) {
-        return fail(400, "INVALID_OPERATIONAL_CHANGE");
-      }
-
-      const delivery = route === deliveryPath;
-      const commands = delivery ? deliveryCommands : audit;
-      const current = delivery ? effectiveDelivery : effectivePolicy;
-      assert.deepEqual(Object.keys(command).sort(), (delivery
-        ? ["operationId", "expectedVersion", "radiusMetres", "distanceBands", "reason"]
-        : ["operationId", "expectedVersion", "maxPauseSeconds", "maxPreparationMinutes", "reason"]).sort());
-      const previous = commands.get(command.operationId);
-      if (previous) {
-        if (JSON.stringify(previous.command) !== JSON.stringify(command)) return conflict("IDEMPOTENCY_KEY_REUSED");
-        return send(200, { policy: previous.policy, replay: true });
-      }
-      if (command.expectedVersion !== current.version) return conflict("OPERATIONAL_POLICY_VERSION_CONFLICT");
-
-      const updatedAt = new Date().toISOString();
-      const policy = delivery
-        ? { ...effectiveDelivery, version: current.version + 1, radiusMetres: command.radiusMetres,
-          distanceBands: command.distanceBands, updatedAt }
-        : { ...effectivePolicy, version: current.version + 1, maxPauseSeconds: command.maxPauseSeconds,
-          maxPreparationMinutes: command.maxPreparationMinutes, changedByActor: "operator-original",
-          changeReason: command.reason, updatedAt };
-      if (delivery) effectiveDelivery = policy;
-      else effectivePolicy = policy;
-      commands.set(command.operationId, { command, policy });
-      if (!delivery && loseNextPatchReply) {
-        loseNextPatchReply = false;
-        return fail(503, "OPERATION_RESULT_UNKNOWN");
-      }
-      return send(200, { policy, replay: false });
-    })().catch(() => fail(400, "INVALID_OPERATIONAL_CHANGE"));
+      effects.set(key,{command:cmd,policy:next});
+      if(lose){lose=false;await send({code:"OPERATION_RESULT_UNKNOWN"},503)}
+      else await send({policy:next,replay:false});
+      return true;
+    });
+    let page;
+    const open=async(route,selector)=>{
+      await page?.close();page=await ui.page();await navigate(page,route);
+      await page.locator(selector).first().waitFor();
+    };
+    ui.setSession(actor,["operations"]);
+    await open("/policies","#workspace-denied-title");
+    assert.equal(calls().length,0);
+    ui.setSession(actor,["platform_policies"]);
+    await open("/policies","#policies-title");
+    assert.equal(await page.locator('a[href="/finance"]').count(),0);
+    assert.equal(await page.locator('a[href="/policies/stage-sla"]').count(),0);
+    const area=()=>page.locator("#city-availability-policy");
+    const cityForm=()=>area().locator("form").first();
+    const edit=()=>area().locator("form").nth(1);
+    const limits=()=>edit().getByRole("spinbutton");
+    const reason=()=>edit().locator("textarea");
+    const submit=()=>edit().locator('button[type="submit"]');
+    async function selectCity(){
+      await cityForm().locator("details summary").click();
+      await cityForm().locator("details input").fill(city);
+      await cityForm().locator('button[type="submit"]').click();
+      await eventually(async()=>await limits().first().inputValue()===String(operational.maxPauseSeconds),"operational projection not rendered");
+    }
+    assert.equal(privateCalls().length,0);
+    await selectCity();
+    const baselineWrites=writes().length;
+    assert.equal(await submit().isDisabled(),true,"reason required");
+    await reason().fill("\u0085");
+    assert.equal(await submit().isDisabled(),true,"owner rejects whitespace-only policy reason");
+    await reason().fill("\uFEFF");
+    assert.equal(await submit().isDisabled(),false,"owner whitespace semantics must not be replaced by ECMAScript trim");
+    await reason().fill("");
+    assert.equal(writes().length,baselineWrites);
+    await limits().first().fill("900");
+    await limits().nth(1).fill("25");
+    await reason().fill("Synthetic operational review");
+    await submit().click();
+    await eventually(()=>operational.version===2,"city command not recorded");
+    await eventually(async()=>await reason().inputValue()==="","confirmed readback did not clear draft");
+    assert.equal(operational.maxPauseSeconds,900);
+    assert.equal(operational.maxPreparationMinutes,25);
+    assert.equal(effects.size,1);
+    assert.equal(writes().length,1);
+    await limits().first().fill("600");
+    await reason().fill("Synthetic lost receipt");
+    lose=true;
+    await submit().click();
+    await eventually(()=>operational.version===3,"lost receipt fixture did not record");
+    await eventually(async()=>!(await submit().isDisabled())&&await area().getByRole("alert").count()>0,"unknown command not available for reconciliation");
+    assert.equal(await limits().first().isDisabled(),true);
+    await submit().click();
+    await eventually(async()=>await reason().inputValue()==="","same command did not reconcile");
+    assert.deepEqual(writes()[1].body,writes()[2].body);
+    assert.equal(effects.size,2);
+    assert.equal(operational.version,3);
+    assert.equal(operational.maxPauseSeconds,600);
+    // Real owner history read; a historical value is not applied until reviewed.
+    const historyButton=page.getByRole("button",{name:"\u0642\u0631\u0627\u0621\u0629 \u0633\u062c\u0644 \u0627\u0644\u0625\u0635\u062f\u0627\u0631\u0627\u062a"});
+    await historyButton.click();
+    await page.getByText("Synthetic baseline",{exact:false}).waitFor();
+    await page.locator("ol li").filter({hasText:"Synthetic baseline"}).getByRole("button").click();
+    assert.equal(await limits().first().inputValue(),"3600");
+    assert.equal(await limits().nth(1).inputValue(),"30");
+    assert.equal(effects.size,2);
+    // A stale write must never change the synthetic owner.
+    await limits().first().fill("601");
+    await reason().fill("Synthetic stale version");
+    conflict=true;await submit().click();
+    await eventually(()=>writes().length===4,"stale command not dispatched");
+    await area().getByRole("alert").filter({hasText:"\u062a\u0639\u0627\u0631\u0636 \u0625\u0635\u062f\u0627\u0631 \u0627\u0644\u0633\u064a\u0627\u0633\u0629"}).waitFor();
+    assert.equal(await limits().first().isDisabled(),true);
+    assert.equal(operational.version,3);
+    assert.equal(effects.size,2);
+    conflict=false;
+    await cityForm().locator('button[type="submit"]').click();
+    await eventually(async()=>await limits().first().inputValue()==="600","fresh city read did not restore");
+    // The delivery preview is read-only and reports the exact fee.
+    await page.locator("#delivery-policy-radius").fill("20000");
+    await page.locator("#delivery-policy-distance").fill("2001");
+    const deliveryArea=page.locator("section").filter({has:page.locator("#delivery-policy-radius")}).last();
+    await deliveryArea.getByRole("button",{name:/DSH/}).first().click();
+    await eventually(()=>calls().filter(e=>e.operation==="previewCityDeliveryPolicy").length===1,"delivery preview not dispatched");
+    await deliveryArea.locator('[role="status"]').waitFor();
+    assert.equal(delivery.version,4);
+    await page.locator("#delivery-policy-reason").fill("\u0085");
+    assert.equal(await deliveryArea.getByRole("button",{name:/DSH/}).last().isDisabled(),true,"owner rejects whitespace-only delivery reason");
+    await page.locator("#delivery-policy-reason").fill("Synthetic delivery review");
+    lose=true;
+    await deliveryArea.getByRole("button",{name:/DSH/}).last().click();
+    await eventually(()=>delivery.version===5,"delivery policy not recorded");
+    const recover=page.getByRole("button",{name:"إعادة نفس العملية والتحقق"});
+    await recover.waitFor();
+    await eventually(async()=>!(await recover.isDisabled()),"delivery command not available for recovery");
+    await recover.click();
+    await eventually(async()=>await page.locator("#delivery-policy-radius").inputValue()==="20000","delivery readback missing");
+    const deliveryWrites=writes().filter(e=>e.operation==="replaceCityDeliveryPolicy");
+    assert.equal(deliveryWrites.length,2);
+    assert.deepEqual(deliveryWrites[0].body,deliveryWrites[1].body);
+    assert.equal(delivery.version,5);
+    assert.equal(effects.size,3);
+    // The two fulfillment relations are independent.
+    const direct=page.locator('#city-fulfillment-policy [data-scope]').last();
+    assert.equal(await direct.getAttribute("data-scope"),JSON.stringify([actor.actorId,city,"DIRECT"]));
+    await direct.getByRole("button").first().click();
+    await direct.locator('input[type="checkbox"][value="CUSTOMER_PICKUP"]').check();
+    await direct.locator("textarea").fill("Synthetic fulfillment review");
+    await direct.getByRole("button",{name:/DSH/}).last().click();
+    await eventually(()=>fulfillment.get("DIRECT").version===1,"direct fulfillment policy not recorded");
+    assert.deepEqual(fulfillment.get("DIRECT").allowedModes,["CUSTOMER_PICKUP"]);
+    assert.equal(fulfillment.get("MARKETPLACE").version,0);
+    // Fresh read rejects a different city, without enabling new mutations.
+    foreign=true;await open("/policies","#policies-title");
+    await cityForm().locator("details summary").click();
+    await cityForm().locator("details input").fill(city);
+    await cityForm().locator('button[type="submit"]').click();
+    await eventually(async()=>await area().getByRole("alert").count()>0&&await limits().first().isDisabled(),"foreign city was admitted");
+    assert.equal(await submit().isDisabled(),true);
+    foreign=false;
+    await open("/policies/store-registration","main form");
+    const registrationRead=page.locator("main form").first();
+    await registrationRead.locator("details summary").click();
+    await registrationRead.locator("details input").fill(city);
+    await registrationRead.locator('button[type="submit"]').click();
+    const registrationEdit=page.locator("main form").last();
+    await registrationEdit.locator('input[type="checkbox"]').first().check();
+    await registrationEdit.locator('input:not([type="checkbox"])').first().fill("terms-v1");
+    await registrationEdit.locator("textarea").first().fill("Synthetic registration terms");
+    await registrationEdit.locator("textarea").nth(1).fill("Synthetic terms review");
+    await registrationEdit.locator('input[type="checkbox"]').last().check();
+    lose=true;
+    await registrationEdit.locator('button[type="submit"]').click();
+    await eventually(()=>[...registration.values()].some(p=>p.version===1),"registration policy not recorded");
+    await eventually(async()=>!(await registrationEdit.locator('button[type="submit"]').isDisabled())&&await page.getByRole("alert").count()>0,"registration recovery unavailable");
+    const registrationWrites=()=>writes().filter(e=>e.operation==="changeOperatorStoreRegistrationPolicy");
+    assert.equal(registrationWrites().length,1);
+    await page.reload();
+    await eventually(async()=>await registrationEdit.locator("textarea").first().inputValue()==="Synthetic registration terms"&&!(await registrationEdit.locator('button[type="submit"]').isDisabled()),"registration command not restored");
+    await registrationEdit.locator('button[type="submit"]').click();
+    await eventually(()=>registrationWrites().length===2,"original registration replay missing");
+    assert.deepEqual(registrationWrites()[1].body,registrationWrites()[0].body);
+    await eventually(async()=>await registrationEdit.locator("textarea").nth(1).inputValue()==="","registration readback not settled");
+    assert.equal([...registration.values()].filter(p=>p.version===1).length,1);
+    assert.equal([...registration.values()].find(p=>p.version===1).termsText,"Synthetic registration terms");
+    await page.close();
+    // Confirmed guest, permission absence and owner outage cannot reach DSH private operations.
+    const before=privateCalls().length;
+    ui.setSession(actor,["operations"]);await open("/policies/store-registration","#workspace-denied-title");
+    assert.equal(privateCalls().length,before);
+    ui.setSession(null);await open("/policies","#workspace-denied-title");
+    assert.equal(privateCalls().length,before);
+    ui.setSession(actor,["platform_policies"]);ui.online(false);
+    await open("/policies","#workspace-denied-title");
+    assert.equal(privateCalls().length,before);
+    await page.close();
   });
-  const ownerPort = await listen(owner);
-  t.after(() => new Promise((resolve, reject) => {
-    owner.close(error => error ? reject(error) : resolve());
-    owner.closeAllConnections();
-  }));
-  const dshPort = await listen(dsh);
-  t.after(() => new Promise((resolve, reject) => {
-    dsh.close(error => error ? reject(error) : resolve());
-    dsh.closeAllConnections();
-  }));
-  const port = await freePort();
-  const base = `http://localhost:${port}`;
-  const cookiePrefix = "identity." + Buffer.from("http://127.0.0.1:" + ownerPort).toString("hex") + ".";
-  const api = `${base}/api/policies/cities/${city}`;
-  const cookie = `${cookiePrefix}bthwani_operator_session=${token}`;
+});
 
-  async function call(url, init = {}) {
-    return fetch(url, {
-      ...init, headers: { cookie, "X-BThwani-Operator": "operator-original", ...(init.headers ?? {}) },
-      cache: "no-store", signal: AbortSignal.timeout(7000),
+test("Operator Store pause and resume are owner-versioned and reconcile the original command", { timeout: 120000 }, async () => {
+  await withOperatorBrowser(async ui=>{
+    const path="/v1/stores/store-a/availability", route="/operations/store-availability?storeId=store-a";
+    let availability={storeId:"store-a",timezone:"Asia/Aden",weekly:[{weekday:1,opens:540,closes:720}],preparationMinutes:15,version:1,actingActorId:actor.actorId,reason:"Synthetic initial availability"};
+    let lose=false,wrongActor=false,deny=false,rejectReplay=false;
+    const effects=new Map();
+    const writes=()=>ui.events.filter(e=>e.owner==="dsh"&&e.method==="PATCH");
+    ui.onDsh(async(req,send)=>{
+      assert.equal(req.path,path);
+      if(deny){await send({code:"STORE_OPERATION_FORBIDDEN"},403);return true}
+      if(req.method==="GET"){
+        assert.equal(req.operation,"getStoreOperationalAvailability");
+        await send(availability);return true;
+      }
+      assert.equal(req.method,"PATCH");assert.equal(req.operation,"updateStoreOperationalAvailability");
+      const command=req.body;
+      assert.deepEqual(Object.keys(command).sort(),["expectedVersion","operationId","pausedUntil","preparationMinutes","reason","weekly"]);
+      assert.deepEqual(command.weekly,availability.weekly);
+      assert.equal(command.preparationMinutes,availability.preparationMinutes);
+      const previous=effects.get(command.operationId);
+      if(previous){
+        assert.deepEqual(command,previous.command);
+        if (rejectReplay) { await send({code:"STORE_AVAILABILITY_VERSION_CONFLICT"},409); return true; }
+        await send({availability:previous.value,replay:true});return true;
+      }
+      assert.equal(command.expectedVersion,availability.version);
+      const next={...availability,version:availability.version+1,reason:command.reason};
+      if(command.pausedUntil===null)delete next.pausedUntil;
+      else{assert.ok(Date.parse(command.pausedUntil)>Date.now());next.pausedUntil=command.pausedUntil}
+      availability=next;effects.set(command.operationId,{command,value:next});
+      if(lose){lose=false;await send({code:"OPERATION_RESULT_UNKNOWN"},503)}
+      else await send({availability:wrongActor?{...next,actingActorId:"operator-other"}:next,replay:false});
+      return true;
     });
-  }
-  async function patch(body, headers = { origin: base, "content-type": "application/json" }) {
-    return call(api, { method: "PATCH", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
-  }
-
-  await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
-    { cwd: panel, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true",
-      OPERATOR_ENABLE_ISOLATED_PASSKEY_BFF: "true",
-      OPERATOR_PASSKEY_BROWSER_ORIGIN: base,
-      OPERATOR_PASSKEY_IDENTITY_ORIGIN: `http://127.0.0.1:${ownerPort}`,
-      OPERATOR_POLICY_DSH_ORIGIN: `http://127.0.0.1:${dshPort}` } }, "http://127.0.0.1:" + port, async () => {
-
-    const dashboard = await call(`${base}/workspace`);
-    assert.equal(dashboard.status, 200);
-    const dashboardHtml = await dashboard.text();
-    assert.match(dashboardHtml, /مرحبًا بك في لوحة تحكم بثواني/);
-    assert.match(dashboardHtml, /href="\/policies"[^>]*><strong>سياسات إتاحة المتاجر<\/strong>/);
-    assert.doesNotMatch(dashboardHtml, /href="\/(?:finance|operations)"|أقسام بانتظار ربط الخدمة/);
-
-    const home = await call(`${base}/policies`);
-    assert.equal(home.status, 200);
-    const html = await home.text();
-    assert.match(html, /id="city-availability-policy"/, "real Operator policy editor must replace the placeholder");
-    assert.match(html, /<button\b[^>]*type="submit"[^>]*>\s*<span>قراءة سياسات المدينة الحالية<\/span>/u);
-    assert.match(html, /اختيار المدينة/);
-    assert.deepEqual(directoryCalls, [{ method: "GET", limit: "50", authorization: undefined }]);
-    assert.doesNotMatch(html, /تعذر تحميل المدن من الخدمة المالكة/);
-    assert.doesNotMatch(html, /البيانات والإجراءات غير مفعّلة/);
-    assert.match(html, /href="\/policies"/);
-
-    assert.match(html, /aria-label="تبويبات الوظائف"/);
-    assert.ok(html.includes('href="/policies/stage-sla"'));
-    assert.ok(!html.includes('href="/finance"'));
-
-    let res = await call(api);
-    assert.equal(res.status, 200);
-    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
-    assert.equal((await res.json()).version, 1);
-    assert.equal(dshCalls.length, 1);
-
-    allowed.clear();
-    res = await call(api);
-    assert.equal(res.status, 403, "a valid Operator role without current grant cannot read policy");
-    assert.equal(dshCalls.length, 1, "no upstream DSH call if Identity denies scope");
-    res = await patch({ operationId: "grantless-01" });
-    assert.equal(res.status, 403);
-    assert.equal(dshCalls.length, 1);
-    allowed.add("platform_policies");
-
-    res = await call(`${base}/api/policies/cities/INVALID`);
-    assert.equal(res.status, 400);
-    res = await patch({ invalid: "payload" });
-    assert.equal(res.status, 400);
-    res = await patch({ operationId: "valid-op-001", expectedVersion: 1,
-      maxPauseSeconds: 1000, maxPreparationMinutes: 20, reason: "Reviewed synthetic limit" },
-    { origin: "http://attacker.invalid", "content-type": "application/json" });
-    assert.equal(res.status, 400, "cross-origin mutation must be rejected");
-    res = await patch({ operationId: "valid-op-001", expectedVersion: 1,
-      maxPauseSeconds: 1000, maxPreparationMinutes: 20, reason: "Reviewed synthetic limit" },
-    { origin: base, "content-type": "application/json", "x-actor-id": "other-operator" });
-    assert.equal(res.status, 400, "actor spoofing must be rejected");
-    assert.equal(dshCalls.length, 1, "invalid BFF mutations cannot reach DSH");
-
-    const change = {
-      operationId: "city-policy-001", expectedVersion: 1,
-      maxPauseSeconds: 900, maxPreparationMinutes: 25,
-      reason: "Synthetic operational review of city limits",
-    };
-    const beforeSwitch = dshCalls.length;
-    const switchedCookie = `${cookiePrefix}bthwani_operator_session=${otherToken}`;
-    res = await call(api, { headers: { cookie: switchedCookie } });
-    assert.equal(res.status, 403, "account switch must fail closed for a pending read");
-    res = await patch(change, {
-      cookie: switchedCookie, origin: base, "content-type": "application/json",
-    });
-    assert.equal(res.status, 403, "a valid grant in another account must not authorize an old tab");
-    assert.equal(dshCalls.length, beforeSwitch, "stale tabs must never reach the DSH owner");
-    assert.equal(audit.size, 0);
-
-    for (const payload of [
-      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":1.00000000000000001'),
-      JSON.stringify(change).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
-    ]) assert.equal((await patch(payload)).status, 400, payload);
-    assert.equal(dshCalls.length, beforeSwitch, "ambiguous JSON must not reach DSH");
-
-    res = await patch(change);
-    assert.equal(res.status, 200, `expected owner mutation`);
-    let result = await res.json();
-    assert.equal(result.policy.version, 2);
-    assert.equal(result.policy.maxPauseSeconds, 900);
-    assert.equal(result.replay, false);
-    assert.equal(audit.size, 1, "one immutable owner command recorded");
-    assert.doesNotMatch(JSON.stringify(result), new RegExp(token), "never echo browser session bearer");
-
-    res = await call(api);
-    assert.equal(res.status, 200);
-    assert.equal((await res.json()).version, 2, "independent DSH readback sees committed change");
-
-    res = await patch(change);
-    assert.equal(res.status, 200);
-    result = await res.json();
-    assert.equal(result.replay, true);
-    assert.equal(result.policy.version, 2);
-    assert.equal(audit.size, 1, "idempotent replay must not append history");
-
-    malformedConflict = true;
-    res = await patch({ ...change, maxPauseSeconds: 901 });
-    assert.equal(res.status, 503, "unverified conflict is an unknown mutation outcome");
-    assert.equal(audit.size, 1);
-    malformedConflict = false;
-    res = await patch({ ...change, maxPauseSeconds: 901 });
-    assert.equal(res.status, 409, "reusing a key for different data is forbidden");
-    assert.deepEqual(await res.json(), { code: "VERSION_CONFLICT" });
-    res = await patch({ ...change, operationId: "city-policy-002" });
-    assert.equal(res.status, 409, "stale version cannot overwrite current owner version");
-
-    loseNextPatchReply = true;
-    const uncertain = {
-      ...change, expectedVersion: 2, operationId: "city-policy-003",
-      maxPauseSeconds: 600,
-    };
-    res = await patch(uncertain);
-    assert.equal(res.status, 503, "committed-but-unknown outcome must not be claimed as success");
-    assert.equal(effectivePolicy.version, 3, "synthetic owner wrote despite lost confirmation");
-    res = await patch(uncertain);
-    assert.equal(res.status, 200, "same operation is safe to reconcile");
-    result = await res.json();
-    assert.equal(result.replay, true);
-    assert.equal(result.policy.version, 3);
-    assert.equal(audit.size, 2, "unknown-reply replay must not duplicate owner write");
-
-    badDshReadback = true;
-    res = await call(api);
-    assert.equal(res.status, 503, "inconsistent owner city must fail closed");
-    badDshReadback = false;
-
-    dshAvailable = false;
-    res = await call(api);
-    assert.equal(res.status, 503);
-    res = await patch({ ...change, operationId: "city-policy-004", expectedVersion: 3 });
-    assert.equal(res.status, 503, "owner outage must not be returned as a successful mutation");
-    dshAvailable = true;
-
-    // An unavailable owner is not a confirmed session rejection. Every
-    // protected policy/operations route must retain the distinction and stop
-    // before DSH, including writes whose earlier result may be unknown.
-    const registration = api + "/store-registration/DIRECT";
-    const availability = base + "/api/operations/stores/store-a/availability";
-    const protectedCalls = [
-      [api, {}],
-      [api, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: JSON.stringify(change) }],
-      [api, { method: "POST", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
-      [registration, {}],
-      [registration, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
-      [availability, { method: "PATCH", headers: { origin: base, "content-type": "application/json" }, body: "{}" }],
-    ];
-    const dshBefore = dshCalls.length;
-    identityAvailable = false;
-    for (const [url, init] of protectedCalls) {
-      res = await call(url, init);
-      assert.equal(res.status, 503, `Identity outage must remain unavailable: ${init.method ?? "GET"} ${url}`);
-      assert.match(res.headers.get("cache-control") ?? "", /no-store/);
-      assert.equal(res.headers.get("set-cookie"), null);
-    }
-    identityAvailable = true;
-    for (const [url, init] of protectedCalls) {
-      res = await call(url, { ...init, headers: { ...init.headers, cookie: `${cookiePrefix}bthwani_operator_session=${Buffer.alloc(32, 11).toString("base64url")}` } });
-      assert.equal(res.status, 401, "confirmed invalid session remains unauthorized");
-    }
-    assert.equal(dshCalls.length, dshBefore, "unavailable and denied sessions never reach DSH");
-
-    // The browser boundary must not invent a second DSH command schema.
-    const storeChange = {
-      operationId: "store-availability-001", expectedVersion: 1,
-      weekly: [{ weekday: 1, opens: 540, closes: 720 }],
-      preparationMinutes: 15, reason: "Reviewed synthetic availability",
-    };
-    const changeAvailability = (body, headers = {}) => call(availability, {
-      method: "PATCH", headers: { origin: base, "content-type": "application/json", ...headers },
-      body: typeof body === "string" ? body : JSON.stringify(body),
-    });
-    const beforeAvailability = dshCalls.length;
-    assert.equal((await changeAvailability(storeChange)).status, 403, "policy grant is not operations grant");
-    allowed.delete("platform_policies");
-    allowed.add("operations");
-    assert.equal((await changeAvailability(storeChange, { cookie: switchedCookie })).status, 403);
-    assert.equal((await changeAvailability(storeChange, { origin: "http://attacker.invalid" })).status, 403);
-    assert.equal((await changeAvailability(storeChange, { authorization: "Bearer untrusted" })).status, 403);
-    const { weekly: _weekly, ...missingWeekly } = storeChange;
-    for (const invalid of [
-      missingWeekly, { ...storeChange, pausedUntil: "not-a-date" },
-      { ...storeChange, actorId: "operator-other" },
-      JSON.stringify(storeChange).replace('"expectedVersion":1', '"expectedVersion":2,"expectedVersion":1'),
-    ]) {
-      assert.equal((await changeAvailability(invalid)).status, 400);
-    }
-    assert.equal(dshCalls.length, beforeAvailability, "invalid or unauthorized requests never reach DSH");
-
-    res = await changeAvailability(storeChange);
-    assert.equal(res.status, 204, "DSH permits omission of pausedUntil");
-    assert.equal(await res.text(), "");
-    assert.match(res.headers.get("cache-control") ?? "", /no-store/);
-    assert.equal(res.headers.get("set-cookie"), null);
-    assert.deepEqual(availabilityCommands.get(storeChange.operationId)?.command, storeChange);
-    assert.equal(availabilityVersion, 2);
-
-    const clearPause = { ...storeChange, operationId: "store-availability-002", expectedVersion: 2, pausedUntil: null };
-    loseNextAvailabilityReply = true;
-    assert.equal((await changeAvailability(clearPause)).status, 503);
-    assert.equal(availabilityVersion, 3, "synthetic owner committed despite unknown receipt");
-    assert.equal((await changeAvailability(clearPause)).status, 204, "reconcile the same operation");
-    assert.equal(availabilityVersion, 3);
-    assert.equal((await changeAvailability({ ...clearPause, reason: "Different command" })).status, 409);
-    assert.equal(availabilityCommands.size, 2);
-
-    const wrongReceipt = { ...storeChange, operationId: "store-availability-003", expectedVersion: 3 };
-    wrongAvailabilityActor = true;
-    assert.equal((await changeAvailability(wrongReceipt)).status, 503, "foreign actor receipt cannot confirm success");
-    wrongAvailabilityActor = false;
-    assert.equal((await changeAvailability(wrongReceipt)).status, 204);
-    assert.equal(availabilityVersion, 4);
-    assert.equal(availabilityCommands.size, 3);
-    allowed.delete("operations");
-    allowed.add("platform_policies");
-
-    const proposal = {expectedVersion:4,radiusMetres:20000,distanceMetres:2001,
-      distanceBands:[{upToMeters:2000,ratePerKmMinor:300},{upToMeters:null,ratePerKmMinor:200}]};
-    const preview = (body, headers = {origin:base,"content-type":"application/json"}) =>
-      call(api,{method:"POST",headers,body:JSON.stringify(body)});
-    res = await call(api+"?delivery=1");
-    assert.equal(res.status,200);
-    assert.deepEqual((await res.json()).distanceBands,proposal.distanceBands);
-    res = await preview(proposal);
-    assert.equal(res.status,200);
-    assert.deepEqual(await res.json(),{cityId:city,version:4,radiusMetres:20000,distanceMetres:2001,feeYer:"601",payable:false});
-    res = await preview({...proposal,expectedVersion:3});
-    assert.equal(res.status,409);
-    const beforeInvalidPreview = dshCalls.length;
-    assert.equal((await preview({...proposal,distanceMetres:20001})).status,400);
-    assert.equal((await preview(proposal,{origin:"http://attacker.invalid","content-type":"application/json"})).status,400);
-    allowed.clear();
-    assert.equal((await preview(proposal)).status,403);
-    allowed.add("platform_policies");
-    assert.equal(dshCalls.length,beforeInvalidPreview);
-    const deliveryChange={operationId:"delivery-policy-001",expectedVersion:4,radiusMetres:20000,
-      distanceBands:proposal.distanceBands,reason:"Reviewed synthetic proposal"};
-    const saveDelivery=(body,headers={origin:base,"content-type":"application/json"}) =>
-      call(api+"?delivery=1",{method:"PATCH",headers,body:JSON.stringify(body)});
-    const beforeInvalidSave=dshCalls.length;
-    assert.equal((await saveDelivery({...deliveryChange,reason:""})).status,400);
-    assert.equal((await saveDelivery(deliveryChange,{origin:"http://attacker.invalid","content-type":"application/json"})).status,400);
-    allowed.clear();
-    assert.equal((await saveDelivery(deliveryChange)).status,403);
-    allowed.add("platform_policies");
-    assert.equal(dshCalls.length,beforeInvalidSave);
-    res=await saveDelivery(deliveryChange);
-    assert.equal(res.status,200);
-    const savedDelivery=await res.json();
-    assert.equal(savedDelivery.policy.version,5);
-    assert.equal(savedDelivery.replay,false);
-    res=await call(api+"?delivery=1");
-    assert.deepEqual(await res.json(),savedDelivery.policy);
-    res=await saveDelivery(deliveryChange);
-    assert.equal((await res.json()).replay,true);
-    malformedConflict = true;
-    assert.equal((await saveDelivery({ ...deliveryChange, radiusMetres: 21000 })).status, 503);
-    malformedConflict = false;
-    const deliveryConflict = await saveDelivery({ ...deliveryChange, radiusMetres: 21000 });
-    assert.equal(deliveryConflict.status, 409);
-    assert.deepEqual(await deliveryConflict.json(), { code: "VERSION_CONFLICT" });
-    assert.equal(deliveryCommands.size,1);
-    assert.equal(effectivePolicy.version, 3);
-    assert.equal(audit.size, 2);
-    const directUrl = api + "?fulfillment=DIRECT";
-    const marketUrl = api + "?fulfillment=MARKETPLACE";
-    const fulfillmentChange = { operationId: "fulfillment-policy-001", expectedVersion: 0,
-      allowedModes: ["CUSTOMER_PICKUP"], reason: "Synthetic fulfillment ceiling" };
-    const saveFulfillment = (body, headers = { origin: base, "content-type": "application/json" }) =>
-      call(directUrl, { method: "PATCH", headers, body: typeof body === "string" ? body : JSON.stringify(body) });
-    res = await call(directUrl);
-    assert.equal(res.status, 200);
-    assert.deepEqual(await res.json(), { cityId: city, relation: "DIRECT", version: 0, allowedModes: [] });
-    const beforeFulfillment = dshCalls.length;
-    assert.equal((await call(directUrl + "&fulfillment=MARKETPLACE")).status, 400);
-    assert.equal((await saveFulfillment({...fulfillmentChange, allowedModes: ["UNKNOWN"]})).status, 400);
-    assert.equal((await saveFulfillment(JSON.stringify(fulfillmentChange).replace('"expectedVersion":0', '"expectedVersion":1,"expectedVersion":0'))).status, 400);
-    assert.equal((await saveFulfillment(fulfillmentChange, { origin: "http://attacker.invalid", "content-type": "application/json" })).status, 400);
-    assert.equal((await saveFulfillment(fulfillmentChange, { origin: base, "content-type": "application/json", cookie: switchedCookie })).status, 403);
-    allowed.clear();
-    assert.equal((await call(directUrl)).status, 403);
-    assert.equal((await saveFulfillment(fulfillmentChange)).status, 403);
-    allowed.add("platform_policies");
-    assert.equal(dshCalls.length, beforeFulfillment);
-    res = await saveFulfillment(JSON.stringify(fulfillmentChange, null, 2));
-    assert.equal(res.status, 200);
-    const savedFulfillment = await res.json();
-    assert.equal(savedFulfillment.policy.version, 1);
-    assert.equal(savedFulfillment.replay, false);
-    res = await call(directUrl);
-    assert.deepEqual(await res.json(), savedFulfillment.policy);
-    res = await call(marketUrl);
-    assert.deepEqual(await res.json(), { cityId: city, relation: "MARKETPLACE", version: 0, allowedModes: [] });
-    res = await saveFulfillment(fulfillmentChange);
-    assert.equal((await res.json()).replay, true);
-    assert.equal((await saveFulfillment({ ...fulfillmentChange, allowedModes: [] })).status, 409);
-    assert.equal(fulfillmentCommands.size, 1);
-    assert.ok(ownerCalls.includes("/v1/operators/me/permissions/platform_policies"));
+    let page=await ui.page();
+    ui.setSession(actor,["platform_policies"]);
+    await navigate(page,route);
+    await page.locator("#workspace-denied-title").waitFor();
+    assert.equal(ui.events.filter(e=>e.owner==="dsh").length,0);
+    await page.close();page=await ui.page();
+    ui.setSession(actor,["operations"]);
+    await navigate(page,route);
+    const form=page.locator('section[aria-labelledby="store-pause-heading"] form');
+    await form.waitFor();
+    const minutes=page.locator("#store-pause-minutes"),reason=page.locator("#store-pause-reason"),save=form.locator('button[type="submit"]');
+    assert.equal(await save.isDisabled(),true);
+    await minutes.fill("15");await reason.fill("\u0085");
+    assert.equal(await save.isDisabled(),true,"owner rejects whitespace-only pause reason");
+    await reason.fill("\uFEFF");
+    assert.equal(await save.isDisabled(),false,"owner accepts non-whitespace U+FEFF");
+    await reason.fill("Synthetic temporary pause");
+    lose=true;await save.click();
+    await eventually(()=>availability.version===2,"pause did not dispatch");
+    await eventually(async()=>await minutes.isDisabled()&&!(await save.isDisabled()),"lost receipt did not lock the draft");
+    await page.reload({waitUntil:"domcontentloaded"});
+    await form.waitFor();
+    await eventually(async()=>await reason.isDisabled()&&!(await save.isDisabled()),"reload did not restore the original pause");
+    rejectReplay=true; await save.click();
+    await eventually(()=>writes().length===2,"reconciliation refusal not dispatched");
+    await eventually(async()=>await reason.isDisabled()&&!(await save.isDisabled()),"refusal discarded the uncertain pause");
+    rejectReplay=false; await save.click();
+    await eventually(async()=>await minutes.count()===0&&await reason.isVisible()&&!(await reason.isDisabled()),"pause readback not reflected");
+    assert.equal(writes().length,3);
+    assert.deepEqual(writes()[0].body,writes()[1].body);
+    assert.deepEqual(writes()[0].body,writes()[2].body);
+    assert.equal(effects.size,1);
+    await reason.fill("Synthetic resume");wrongActor=true;await save.click();
+    await eventually(()=>availability.version===3,"resume not recorded");
+    await eventually(async()=>await reason.isDisabled()&&!(await save.isDisabled()),"foreign actor receipt did not block confirmation");
+    wrongActor=false;await save.click();
+    await eventually(async()=>await minutes.isVisible(),"resume readback missing");
+    assert.equal(availability.pausedUntil,undefined);
+    assert.deepEqual(writes()[3].body,writes()[4].body);
+    assert.equal(effects.size,2);
+    await page.close();page=await ui.page();
+    deny=true;await navigate(page,route);
+    await page.locator("main [role=alert]").waitFor();
+    assert.equal(await page.locator('section[aria-labelledby="store-pause-heading"] form').count(),0);
+    assert.equal(writes().length,5);
+    await page.close();
   });
 });

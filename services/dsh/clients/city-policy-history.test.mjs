@@ -9,6 +9,22 @@ const policy = { cityId: "sanaa", version: 3, maxPauseSeconds: 900,
   changeReason: "Reviewed limits", updatedAt: "2026-11-23T12:00:00Z" };
 const page = { cityId: "sanaa", entries: [policy, { ...policy, version: 2 }], nextBeforeVersion: "2" };
 
+test("operational read admits only exact verified absence, never a zero-valued policy", async t => {
+  const { getCityStoreOperationalPolicy } = await import("./city-policies.ts");
+  let body = { cityId: "sanaa", version: 0 };
+  let status = 200;
+  t.mock.method(globalThis, "fetch", async () => Response.json(body, { status, headers: { "Cache-Control": "no-store" } }));
+  assert.deepEqual(await getCityStoreOperationalPolicy(origin, "sanaa", bearer), body);
+  for (const bad of [{ ...body, maxPauseSeconds: 0 }, { ...body, cityId: "aden" }, { ...policy, version: 0 }]) {
+    body = bad;
+    await assert.rejects(getCityStoreOperationalPolicy(origin, "sanaa", bearer));
+  }
+  body = { code: "OPERATIONAL_POLICY_UNAVAILABLE" };
+  status = 503;
+  await assert.rejects(getCityStoreOperationalPolicy(origin, "sanaa", bearer), { status: 503 });
+  assert.equal(isCityStoreOperationalPolicyHistoryPage({ cityId: "sanaa", entries: [{ cityId: "sanaa", version: 0 }] }, "sanaa", 2), false);
+});
+
 test("city history verifies city, descending versions, exact cursor and allowed fields", () => {
   assert.equal(isCityStoreOperationalPolicyHistoryPage(page, "sanaa", 2), true);
   assert.equal(isCityStoreOperationalPolicyHistoryPage(page, "sanaa", 2, "4"), true);
@@ -212,11 +228,11 @@ test("all city command inputs admit only own enumerable data fields without invo
   });
   const cases = [
     [api.isCityDeliveryPolicyChange, input => api.replaceCityDeliveryPolicy(origin, "sanaa", bearer, input),
-      [accessor(delivery, "reason"), {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return delivery; } }), delivery), accessor(delivery, "reason"), {...delivery, distanceBands: Object.assign(Object.create(Array.prototype), bands)}, {...delivery, distanceBands: indexed(bands)}, {...delivery, distanceBands: [accessor(bands[0], "ratePerKmMinor")]}, {...delivery, [Symbol("extra")]: true}]],
     [api.isCityDeliveryPolicyPreviewInput, input => api.previewCityDeliveryPolicy(origin, "sanaa", bearer, input),
-      [accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return preview; } }), preview), accessor(preview, "distanceMetres"), {...preview, distanceBands: indexed(bands)}, {...preview, distanceBands: [accessor(bands[0], "upToMeters")]}]],
     [api.isCityFulfillmentPolicyChange, input => api.replaceCityFulfillmentPolicy(origin, "sanaa", "DIRECT", bearer, input),
-      [accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
+      [Object.assign(Object.create({ toJSON() { invoked++; return fulfillment; } }), fulfillment), {...fulfillment, allowedModes: Object.setPrototypeOf([...fulfillment.allowedModes], Object.create(Array.prototype))}, accessor(fulfillment, "reason"), {...fulfillment, allowedModes: indexed(fulfillment.allowedModes)}, {...fulfillment, [Symbol("extra")]: true}]],
   ];
   for (const [valid, send, inputs] of cases) {
     for (const input of inputs) {
@@ -226,4 +242,33 @@ test("all city command inputs admit only own enumerable data fields without invo
   }
   assert.equal(invoked, 0);
   assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("operational history rejects executable rows, sparse lists and hidden fields", () => {
+  let evaluated=0;
+  const bad=Object.defineProperty({...policy},"version",{enumerable:true,get(){evaluated++;return 3;}});
+  for(const entries of [[bad],new Array(1),Object.assign([policy],{extra:1}),[Object.assign(Object.create({}),policy)]]) {
+    assert.equal(isCityStoreOperationalPolicyHistoryPage({cityId:"sanaa",entries},"sanaa",10),false);
+  }
+  assert.equal(evaluated,0);
+});
+
+test("policy reason admission rejects unpersistable NUL across owner commands and operational evidence", async () => {
+  const api = await import("./city-policies.ts");
+  const { prepareOperatorStoreRegistrationChange } = await import("./operator-store-registration-policy.ts");
+  const store = {operationId:"city-store-001",expectedVersion:1,maxPauseSeconds:900,maxPreparationMinutes:30};
+  const delivery = {operationId:"city-delivery-001",expectedVersion:1,radiusMetres:20000,distanceBands:[{upToMeters:null,ratePerKmMinor:100}]};
+  const fulfillment = {operationId:"city-fulfillment-001",expectedVersion:1,allowedModes:["CUSTOMER_PICKUP"]};
+  const registration = {operationId:"registration-001",expectedVersion:1,enabled:true,termsVersion:"terms-1",termsText:"terms"};
+  const variants = [[api.prepareCityStoreOperationalPolicyChange,store,false],[api.prepareCityDeliveryPolicyChange,delivery,false],
+    [api.prepareCityFulfillmentPolicyChange,fulfillment,true],[prepareOperatorStoreRegistrationChange,registration,true]];
+  for (const [prepare,input,strict] of variants) {
+    for (const invalid of ["\u0000","review\u0000reason","\u0085 \t","😀".repeat(301),"\ud800"]) {
+      assert.throws(()=>prepare({...input,reason:invalid}),{status:400});
+    }
+    for(const reason of ["review","\u0085review\t","😀".repeat(300)]) assert.equal(prepare({...input,reason}).reason,reason);
+    if(strict) assert.throws(()=>prepare({...input,reason:"review\nreason"}),{status:400});
+    else assert.equal(prepare({...input,reason:"review\nreason"}).reason,"review\nreason");
+  }
+  assert.equal(api.isCityStoreOperationalPolicy({...policy,changeReason:"review\u0000reason"},"sanaa"),false);
 });

@@ -7,8 +7,9 @@ type RadioKeyEvent = { nativeEvent: { key: string }; preventDefault(): void };
 type HostBinding = { host: RadioHost | null };
 export type RadioKeyboardSelection = Readonly<{ target: RadioHost }>;
 
-// A rendered group owns presentation and live option bindings, never the
-// consumer's selection authority or asynchronous outcome.
+// The group admits one immutable ordered set of option identities. A malformed
+// set has no selection, tab stop, focus recovery or dispatch authority. Never
+// deduplicate it silently: the consumer might still render the ambiguous rows.
 export function createRadioGroup<T extends Value>({ values, selected, disabled = false, web, onSelect, canSelect = () => true }: Readonly<{
   values: readonly T[];
   selected: NoInfer<T> | null;
@@ -18,17 +19,20 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
   canSelect?: () => boolean;
 }>) {
   const order = [...values];
-  const bindings = new Map<T, HostBinding>();
-  const selectedIndex = order.indexOf(selected as T);
+  const indices = new Map(order.map((value, index) => [value, index] as const));
+  const valid = indices.size === order.length &&
+    order.every(value => value === undefined || typeof value === "boolean" || typeof value === "string");
+  const groupDisabled = disabled || !valid;
+  const indexOf = (value: T) => valid ? (indices.get(value) ?? -1) : -1;
+  const selectedIndex = selected === null ? -1 : indexOf(selected);
   const checked = (index: number) => index >= 0 && index === selectedIndex;
   const tabStop = selectedIndex < 0 ? 0 : selectedIndex;
+  const bindings = new Map<T, HostBinding>();
 
-  // The visible mark and accessible checked state are projections of the
-  // same selection. A color change alone must not communicate selection.
   function label(value: T, text: string): string {
-    return `${checked(order.indexOf(value)) ? "◉" : "○"} ${text}`;
+    return `${checked(indexOf(value)) ? "◉" : "○"} ${text}`;
   }
-  const allowed = () => !disabled && canSelect();
+  const allowed = () => !groupDisabled && canSelect();
   const isCurrent = (value: T, binding: HostBinding) =>
     binding.host !== null && bindings.get(value) === binding;
 
@@ -40,8 +44,9 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
   }
 
   function option(value: T) {
-    const index = order.indexOf(value);
+    const index = indexOf(value);
     const selectedOption = checked(index);
+    const optionDisabled = groupDisabled || index < 0;
     const binding: HostBinding = { host: null };
 
     function attach(host: RadioHost | null) {
@@ -51,11 +56,11 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
     }
 
     function admitted() {
-      return index >= 0 && isCurrent(value, binding) && allowed();
+      return !optionDisabled && isCurrent(value, binding) && allowed();
     }
 
     const webProps = web ? {
-      tabIndex: (index >= 0 && !disabled && index === tabStop ? 0 : -1) as 0 | -1,
+      tabIndex: (!optionDisabled && index === tabStop ? 0 : -1) as 0 | -1,
       onKeyDown(event: RadioKeyEvent) {
         const { key } = event.nativeEvent;
         const step = key === "ArrowRight" || key === "ArrowDown" ? 1 :
@@ -68,8 +73,7 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
         const target = destination?.host;
         if (!destination || !target) return;
         target.focus();
-        // Moving focus can synchronously detach a host or revoke admission.
-        // Do not dispatch an intent belonging to the superseded render.
+        // Focus may synchronously detach a host or revoke owner admission.
         if (admitted() && isCurrent(next, destination) && destination.host === target) {
           onSelect(next, { target });
         }
@@ -77,7 +81,8 @@ export function createRadioGroup<T extends Value>({ values, selected, disabled =
     } : {};
     return {
       accessibilityRole: "radio" as const, "aria-checked": selectedOption,
-      accessibilityState: { checked: selectedOption, disabled }, disabled, ref: attach,
+      accessibilityState: { checked: selectedOption, disabled: optionDisabled },
+      disabled: optionDisabled, ref: attach,
       onPress: () => { if (admitted()) return onSelect(value); },
       ...webProps,
     };

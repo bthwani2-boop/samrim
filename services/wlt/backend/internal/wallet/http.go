@@ -2,53 +2,26 @@ package wallet
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
-	"io"
 	"net/http"
-	"path"
-	"regexp"
 	"time"
 )
-
-var decimalYER = regexp.MustCompile(`^(0|[1-9][0-9]{0,37})$`)
 
 type walletAmounts struct{ Posted, Available string }
 type balanceReader func(context.Context, string) (walletAmounts, error)
 type captainFundingReader func(context.Context, string) (string, error)
-type historyReader func(context.Context, string, *historyCursor) (fundingHistory, error)
+type historyReader func(context.Context, string, string, *historyCursor) (fundingHistory, error)
 
-func newHandler(origin string, balance balanceReader) (http.Handler, error) {
-	return newHandlerWithHistory(origin, balance, nil)
-}
-
-func newHandlerWithHistory(origin string, balance balanceReader, history historyReader) (http.Handler, error) {
-	mux, err := newHandlerWithHistoryMode(origin, balance, history, nil, nil, nil, false)
-	if err != nil {
-		return nil, err
-	}
-	return canonicalWalletPaths(mux), nil
-}
-
-func newHandlerWithHistoryMode(origin string, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader, containerMode bool, dshOrigin ...string) (*http.ServeMux, error) {
-	identity, err := newIdentityReader(origin, containerMode)
-	if err != nil {
-		return nil, err
-	}
-	dsh, err := admitDSHOrigin(containerMode, dshOrigin)
-	if err != nil {
-		return nil, err
-	}
-	merchantEndpoint := ""
-	if dsh != "" {
-		merchantEndpoint = dsh + merchantStandingPath
-	}
-	mux := http.NewServeMux()
-	peers := agreementPeers{identity: identity, dshOrigin: dsh, merchantEndpoint: merchantEndpoint, containerMode: containerMode}
-	mux.HandleFunc("/v1/merchants/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, merchantStage, agreement))
-	mux.HandleFunc("/v1/operators/stores/{storeID}/commercial-agreement", agreementReadHandler(peers, financeStage, agreement))
-	mux.HandleFunc("/v1/wallets/me", func(w http.ResponseWriter, r *http.Request) {
-		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
+// Both reads and commands use the same configured owner verifier.
+func newWalletReadRoutes(peers ownerPeers, balance balanceReader, history historyReader, agreement agreementReader, allocation allocationReader, captainFunding captainFundingReader) *walletRoutes {
+	identity := peers.identity
+	mux := newWalletRoutes()
+	mux.mountBrowser("GET /v1/merchants/stores/{storeID}/commercial-agreement", browserMerchant, walletTargetStore, agreementReadHandler(peers, merchantReview, agreement))
+	mux.mountBrowser("GET /v1/operators/stores/{storeID}/commercial-agreement", browserOperator, walletTargetStore, agreementReadHandler(peers, financeReview, agreement))
+	mux.mountBrowser("GET /v1/wallets/me", browserCustomer, walletTargetPlain, func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
+		serveAuthorizedRead(w, r, func(ctx context.Context, auth string) (principal, int) {
+			return identity.readOperation(ctx, auth, "customer", "getCurrentCustomerWalletBalance")
+		}, func(ctx context.Context, actorID string) (any, error) {
 			value, err := balance(ctx, actorID)
 			if err != nil {
 				return nil, err
@@ -64,11 +37,11 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				BalanceYER   string `json:"balanceYer"`
 				AvailableYER string `json:"availableYer"`
 			}{actorID, "YER", value.Posted, value.Available}, nil
-		}, false)
+		})
 	})
-	mux.HandleFunc("/v1/captains/me/personal-funding", func(w http.ResponseWriter, r *http.Request) {
+	mux.mountBrowser("GET /v1/captains/me/personal-funding", browserCaptain, walletTargetPlain, func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		verify := func(ctx context.Context, auth string) (principal, int) {
-			return identity.readRole(ctx, auth, "captain")
+			return identity.readOperation(ctx, auth, "captain", "getCurrentCaptainPersonalFundingBalance")
 		}
 		serveAuthorizedRead(w, r, verify, func(ctx context.Context, actorID string) (any, error) {
 			if captainFunding == nil {
@@ -86,24 +59,21 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				Currency                 string `json:"currency"`
 				PostedPersonalFundingYER string `json:"postedPersonalFundingYer"`
 			}{actorID, "YER", posted}, nil
-		}, false)
+		})
 	})
-	mux.HandleFunc("/v1/wallets/me/transactions", func(w http.ResponseWriter, r *http.Request) {
-		if r.Method == http.MethodGet {
-			if r.URL.ForceQuery {
-				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			cursor, err := parseHistoryCursor(r.URL.RawQuery)
-			if err != nil {
-				failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-				return
-			}
-			serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actorID string) (any, error) {
+	for _, scope := range []struct{ path, role, operation string }{
+		{"/v1/wallets/me/transactions", "customer", "listCurrentCustomerWalletTransactions"},
+		{"/v1/captains/me/personal-funding/transactions", "captain", "listCurrentCaptainPersonalFundingTransactions"},
+	} {
+		verify := func(ctx context.Context, auth string) (principal, int) {
+			return identity.readOperation(ctx, auth, scope.role, scope.operation)
+		}
+		mux.mountBrowser("GET "+scope.path, browserOriginRole(scope.role), walletTargetHistory, func(w http.ResponseWriter, r *http.Request, cursor *historyCursor) {
+			serveAuthorizedRead(w, r, verify, func(ctx context.Context, actorID string) (any, error) {
 				if history == nil {
 					return nil, errors.New("funding history unavailable")
 				}
-				page, err := history(ctx, actorID, cursor)
+				page, err := history(ctx, actorID, scope.role, cursor)
 				if err != nil {
 					return nil, err
 				}
@@ -111,18 +81,14 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 					return nil, errors.New("invalid funding history")
 				}
 				return page, nil
-			}, true)
-			return
-		}
-		serveAuthorizedRead(w, r, identity.read, nil, false)
-	})
-	mux.HandleFunc("/v1/wallets/me/order-payment-allocations/{checkoutID}", func(w http.ResponseWriter, r *http.Request) {
+			})
+		})
+	}
+	mux.mountBrowser("GET /v1/wallets/me/order-payment-allocations/{checkoutID}", browserCustomer, walletTargetCheckout, func(w http.ResponseWriter, r *http.Request, _ *historyCursor) {
 		checkout := r.PathValue("checkoutID")
-		if !fundingIDPattern.MatchString(checkout) {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		serveAuthorizedRead(w, r, identity.read, func(ctx context.Context, actor string) (any, error) {
+		serveAuthorizedRead(w, r, func(ctx context.Context, auth string) (principal, int) {
+			return identity.readOperation(ctx, auth, "customer", "getCurrentCustomerOrderPaymentAllocation")
+		}, func(ctx context.Context, actor string) (any, error) {
 			if allocation == nil {
 				return nil, errors.New("allocation read unavailable")
 			}
@@ -134,55 +100,22 @@ func newHandlerWithHistoryMode(origin string, balance balanceReader, history his
 				return nil, errors.New("invalid allocation readback")
 			}
 			return result, nil
-		}, false)
+		})
 	})
-	return mux, nil
-}
-
-// Native net/http owns transfer decoding. The WLT contract admits no
-// representation controls or authority-bearing facts in request trailers.
-func canonicalWalletPaths(mux *http.ServeMux) http.Handler {
-	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		if r.URL.RawPath != "" || path.Clean(r.URL.Path) != r.URL.Path {
-			failure(w, http.StatusBadRequest, "INVALID_REQUEST")
-			return
-		}
-		mux.ServeHTTP(w, r)
-	})
-}
-
-func admitsWalletEnvelope(r *http.Request, allowCursor bool) bool {
-	return r.URL.RawPath == "" && path.Clean(r.URL.Path) == r.URL.Path &&
-		!r.URL.ForceQuery && (allowCursor || r.URL.RawQuery == "") && r.URL.Fragment == "" &&
-		len(r.Header.Values("Content-Encoding")) == 0 &&
-		len(r.Header.Values("Trailer")) == 0 && len(r.Trailer) == 0
-}
-
-func admitWalletRead(r *http.Request, allowCursor bool) bool {
-	if !admitsWalletEnvelope(r, allowCursor) || r.ContentLength != 0 ||
-		len(r.TransferEncoding) != 0 || len(r.Header.Values("Content-Type")) != 0 {
-		return false
-	}
-	if r.Body != nil {
-		var probe [1]byte
-		if n, err := io.ReadFull(r.Body, probe[:]); n != 0 || err != io.EOF {
-			return false
-		}
-	}
-	return admitsWalletEnvelope(r, allowCursor)
+	return mux
 }
 
 // The same Identity bearer is verified before and after the PostgreSQL read.
 // No caller-supplied actor, role or other query input can choose the ledger scope.
 func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(context.Context, string) (principal, int),
-	read func(context.Context, string) (any, error), allowCursor bool,
+	read func(context.Context, string) (any, error),
 ) {
 	if r.Method != http.MethodGet {
 		w.Header().Set("Allow", "GET")
 		failure(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 		return
 	}
-	if !admitWalletRead(r, allowCursor) {
+	if !admitWalletRead(r) {
 		failure(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
@@ -198,6 +131,12 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		return
 	}
 	actor, status := verify(ctx, auth)
+	if status == http.StatusOK {
+		// Admit the first observation under the still-independent request
+		// lifetime. A cancelled caller or elapsed read budget does not
+		// establish expired Identity authority.
+		actor, status = reconcilePrincipal(ctx, actor, actor)
+	}
 	if status != http.StatusOK {
 		identityFailure(w, status)
 		return
@@ -206,8 +145,17 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
+	// All subsequent work belongs to the admitted session and request.
+	// Loss of that lifetime prevents dispatch or disclosure; it is not
+	// a new definitive Identity rejection.
+	ctx, cancelExpiry := context.WithDeadline(ctx, actor.Expires)
+	defer cancelExpiry()
+	if !financialDisclosureCurrent(ctx, actor.Expires) {
+		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		return
+	}
 	result, err := read(ctx, actor.ActorID)
-	if err != nil || ctx.Err() != nil {
+	if err != nil || !financialDisclosureCurrent(ctx, actor.Expires) {
 		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
@@ -216,38 +164,9 @@ func serveAuthorizedRead(w http.ResponseWriter, r *http.Request, verify func(con
 		identityFailure(w, status)
 		return
 	}
-	if _, status = reconcilePrincipal(ctx, actor, current); status != http.StatusOK {
+	if current, status = reconcilePrincipal(ctx, actor, current); status != http.StatusOK {
 		identityFailure(w, status)
 		return
 	}
-	reply(w, http.StatusOK, result)
-}
-
-func failure(w http.ResponseWriter, status int, code string) {
-	reply(w, status, map[string]string{"error": code})
-}
-
-func identityFailure(w http.ResponseWriter, status int) {
-	switch status {
-	case http.StatusUnauthorized:
-		failure(w, status, "UNAUTHORIZED")
-	case http.StatusForbidden:
-		failure(w, status, "FORBIDDEN")
-	default:
-		failure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-	}
-}
-
-// One owner representation for both read and command outcomes. A 401
-// advertises WLT's own bearer protection space, never Identity's challenge.
-func reply(w http.ResponseWriter, status int, body any) {
-	headers := w.Header()
-	headers.Set("Cache-Control", "no-store")
-	headers.Set("Content-Type", "application/json")
-	headers.Set("X-Content-Type-Options", "nosniff")
-	if status == http.StatusUnauthorized {
-		headers.Set("WWW-Authenticate", `Bearer realm="wlt"`)
-	}
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(body)
+	reply(w, http.StatusOK, result, "OWNER_UNAVAILABLE", ctx, current.Expires)
 }

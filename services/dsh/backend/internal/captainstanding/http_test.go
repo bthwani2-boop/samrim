@@ -1,17 +1,22 @@
 package captainstanding
 
 import (
+	"encoding/base64"
+	"fmt"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"strings"
 	"testing"
+	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
 
 func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	request := func(method, path, token string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest(method, path, nil)
@@ -29,12 +34,12 @@ func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *
 		!strings.Contains(ok.Body.String(), `"status":"APPROVED"`) {
 		t.Fatalf("authorized standing should be current DSH fact, got %d %s", ok.Code, ok.Body.String())
 	}
-	identity.actor.Role = "customer"
+	identity.actor.Role = identityaccess.CustomerRole
 	denied := request(http.MethodGet, "/v1/captains/me/standing", "valid-customer")
 	if denied.Code != http.StatusForbidden {
 		t.Fatalf("wrong role read Captain standing: %d", denied.Code)
 	}
-	identity.actor.Role = "captain"
+	identity.actor.Role = identityaccess.CaptainRole
 	owner.standing.Status = Suspended
 	denied = request(http.MethodGet, "/v1/captains/me/standing", "valid-session")
 	if denied.Code != http.StatusForbidden {
@@ -56,7 +61,7 @@ func TestCaptainHTTPNeverReturnsApprovedStandingWithoutCurrentRoleAndDSHRead(t *
 
 func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T) {
 	owner := &fakeStandingRepository{}
-	identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	post := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer-session"))
@@ -65,7 +70,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 	if w.Code != http.StatusOK || !strings.Contains(w.Body.String(), `"status":"PENDING"`) {
 		t.Fatalf("applicant should remain pending: %d %s", w.Code, w.Body.String())
 	}
-	identity.actor.Role = "captain"
+	identity.actor.Role = identityaccess.CaptainRole
 	w = httptest.NewRecorder()
 	post = httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 	post.Header.Set("Authorization", "Bearer "+testfixture.Bearer("captain-session"))
@@ -77,7 +82,7 @@ func TestCustomerCaptainApplicationHTTPIsPendingAndNotSelfApproved(t *testing.T)
 
 func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
 	owner := &fakeStandingRepository{}
-	identity := &fakeIdentity{actor: Actor{ID: "operator-test", Role: "operator"}, allow: true}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-test", Role: identityaccess.OperatorRole}, allow: true}
 	handler := &HTTPHandler{service: NewService(identity, owner)}
 	for _, actor := range []string{"%00", "a%01b", "a%C2%85b", "%FF", "%5C", "%2F", ".", ".."} {
 		for _, method := range []string{http.MethodGet, http.MethodPatch} {
@@ -108,7 +113,7 @@ func TestCaptainReviewHTTPAndPreflightAgreeOnActorPath(t *testing.T) {
 
 func TestCaptainOperatorStandingPatchRejectsAmbiguousAndForgedInput(t *testing.T) {
 	owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Pending, Version: 1}}
-	identity := &fakeIdentity{actor: Actor{ID: "operator-1", Role: "operator"}, allow: true}
+	identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-1", Role: identityaccess.OperatorRole}, allow: true}
 	handler := NewHTTPHandler(NewService(identity, owner))
 	patch := func(body string) int {
 		r := httptest.NewRequest(http.MethodPatch, "/v1/operators/captains/captain-17/standing", strings.NewReader(body))
@@ -147,7 +152,7 @@ func TestInactiveCaptainApplicationHTTPReturnsForbiddenInsteadOfInactiveStanding
 	for _, status := range []Status{Suspended, Revoked} {
 		t.Run(string(status), func(t *testing.T) {
 			owner := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: status, Version: 3}}
-			identity := &fakeIdentity{actor: Actor{ID: "captain-17", Role: "customer"}}
+			identity := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CustomerRole}}
 			handler := NewHTTPHandler(NewService(identity, owner))
 			request := httptest.NewRequest(http.MethodPost, "/v1/actors/me/captain-application", nil)
 			request.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified-customer"))
@@ -180,7 +185,7 @@ func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T)
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
-			h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "captain-17", Role: "captain"}}, repo))
+			h := NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}, repo))
 			r := httptest.NewRequest(http.MethodGet, "/v1/captains/me/standing"+tc.suffix, strings.NewReader(tc.body))
 			for _, v := range tc.auth {
 				r.Header.Add("Authorization", v)
@@ -194,5 +199,218 @@ func TestCaptainPrivateTransportRejectsAmbiguousCredentialsAndBody(t *testing.T)
 				t.Fatalf("unexpected admission or disclosure: %d %s", w.Code, w.Body)
 			}
 		})
+	}
+}
+
+func TestBrowserCaptainStandingUsesOnlyMatchedGrantAndRechecksAuthority(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name, role, path string
+		denyAfter        bool
+		status, calls    int
+	}{
+		{"approved", "captain", CaptainStandingPath, false, 200, 2},
+		{"revoked during read", "captain", CaptainStandingPath, true, 401, 2},
+		{"wrong role", "customer", CaptainStandingPath, false, 503, 1},
+		{"customer eligibility", "captain", CaptainEligibilityPath, false, 401, 0},
+		{"customer application", "captain", CaptainApplicationPath, false, 401, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			calls := 0
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.Method != "GET" || r.URL.Path != "/v1/internal/browser/owner-session" ||
+					r.Header.Get("X-Bthwani-Owner-Operation") != "getCurrentCaptainStanding" ||
+					r.Header.Get("Authorization") != "Bearer "+token || r.Header.Get("Cookie") != "" {
+					t.Error("incorrect owner grant transport")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if tc.denyAfter && calls == 2 {
+					w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
+					w.WriteHeader(401)
+					fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
+					return
+				}
+				fmt.Fprintf(w, "{\"actorId\":\"captain-a\",\"role\":%q,\"sessionExpiresAt\":%q}", tc.role, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+			}))
+			defer owner.Close()
+			client, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			handler := NewHTTPHandler(NewService(client, &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Approved, Version: 1}}))
+			r := httptest.NewRequest("GET", tc.path, nil)
+			r.Header.Set("Authorization", "Bearer "+token)
+			// A hostile browser cannot select an alternate grant purpose.
+			r.Header.Set("X-Bthwani-Owner-Operation", "listCurrentCustomerCarts")
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, r)
+			if w.Code != tc.status || calls != tc.calls {
+				t.Fatalf("status=%d calls=%d body=%s", w.Code, calls, w.Body.String())
+			}
+			if tc.status != 200 && strings.Contains(w.Body.String(), "captain-a") {
+				t.Fatal("private actor escaped")
+			}
+		})
+	}
+}
+
+func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		method, path, operation, body string
+		denyAt, want, changes         int
+	}{
+		{"GET", OperatorCaptainsPath, "listOperatorCaptainStandings", "", 0, 200, 0},
+		{"GET", operatorCaptainPrefix + "captain-a/standing", "getOperatorCaptainStanding", "", 0, 200, 0},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 0, 200, 1},
+		{"GET", OperatorCaptainsPath, "listOperatorCaptainStandings", "", 1, 403, 0},
+		{"GET", operatorCaptainPrefix + "captain-a/standing", "getOperatorCaptainStanding", "", 2, 403, 0},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 2, 503, 1},
+	} {
+		t.Run(fmt.Sprintf("%s/%s/%d", tc.method, tc.operation, tc.denyAt), func(t *testing.T) {
+			calls := 0
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls++
+				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != tc.operation || r.Header.Get("Authorization") != "Bearer "+token {
+					t.Error("wrong grant boundary")
+				}
+				w.Header().Set("Content-Type", "application/json")
+				w.Header().Set("Cache-Control", "no-store")
+				if calls == tc.denyAt {
+					w.WriteHeader(403)
+					fmt.Fprint(w, `{"error":"FORBIDDEN"}`)
+					return
+				}
+				fmt.Fprintf(w, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":%q}`, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+			}))
+			defer owner.Close()
+			client, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-a", Status: Pending, Version: 1}}
+			handler := NewHTTPHandler(NewService(client, repo))
+			req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			req.Header.Set("X-Bthwani-Owner-Operation", "getCurrentCaptainStanding")
+			if tc.body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			handler.ServeHTTP(w, req)
+			wantCalls := 2
+			if tc.denyAt == 1 {
+				wantCalls = 1
+			}
+			if w.Code != tc.want || repo.changes != tc.changes || calls != wantCalls {
+				t.Fatalf("status=%d calls=%d changes=%d body=%s", w.Code, calls, repo.changes, w.Body)
+			}
+			if tc.want != 200 && strings.Contains(w.Body.String(), "captain-a") {
+				t.Fatal("private receipt escaped")
+			}
+		})
+	}
+}
+
+func TestCaptainEmptyRequestRepresentationAcrossStanding(t *testing.T) {
+	repo := &fakeStandingRepository{standing: Standing{ActorID: "captain-17", Status: Approved, Version: 3}}
+	h := NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "captain-17", Role: identityaccess.CaptainRole}}, repo))
+	for _, route := range []struct{ method, path string }{
+		{"GET", CaptainStandingPath}, {"GET", CaptainEligibilityPath}, {"GET", CaptainApplicationPath}, {"POST", CaptainApplicationPath},
+		{"GET", OperatorCaptainsPath}, {"GET", "/v1/operators/captains/captain-17/standing"},
+	} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(route.method+"/"+route.path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest(route.method, route.path, nil)
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("synthetic"))
+				alter(r)
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, r)
+				if w.Code != 400 || repo.changes != 0 || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
+
+func TestBrowserOperatorReviewAdmitsOwnerActorEncoding(t *testing.T) {
+	const origin = "http://localhost:13000"
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	for _, tc := range []struct {
+		name, target, actor string
+		admitted            bool
+	}{
+		{"ASCII", operatorCaptainPrefix + "actor-a/standing", "actor-a", true},
+		{"Unicode", operatorCaptainPrefix + "%D8%B9/standing", "\u0639", true},
+		{"reserved actor character", operatorCaptainPrefix + "actor%3A17/standing", "actor:17", true},
+		{"encoded question mark", operatorCaptainPrefix + "actor%3F17/standing", "actor?17", true},
+		{"static alias", "/%761/operators/captains/actor-a/standing", "actor-a", false},
+		{"redundant escape", operatorCaptainPrefix + "%61ctor-a/standing", "actor-a", false},
+		{"suffix alias", operatorCaptainPrefix + "actor-a/st%61nding", "actor-a", false},
+		{"encoded separator", operatorCaptainPrefix + "actor%2F17/standing", "actor/17", false},
+	} {
+		for _, method := range []string{"GET", "PATCH"} {
+			t.Run(tc.name+"/"+method, func(t *testing.T) {
+				calls := 0
+				operation := "getOperatorCaptainStanding"
+				body := ""
+				if method == "PATCH" {
+					operation = "changeCaptainStandingByAuthorizedOperator"
+					body = `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`
+				}
+				owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					calls++
+					if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("X-Bthwani-Owner-Operation") != operation || r.Header.Get("Authorization") != "Bearer "+token {
+						t.Error("incorrect grant")
+					}
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					fmt.Fprintf(w, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":%q}`, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+				}))
+				defer owner.Close()
+				identity, err := identityaccess.NewIdentitySessionHTTP(owner.URL)
+				if err != nil {
+					t.Fatal(err)
+				}
+				repo := &fakeStandingRepository{standing: Standing{ActorID: tc.actor, Status: Pending, Version: 1}}
+				h := NewHTTPHandler(NewService(identity, repo))
+				mux := http.NewServeMux()
+				mux.Handle(operatorCaptainPrefix, h)
+				boundary := browseraccess.Private(mux, map[string]bool{origin: true})
+				pre := httptest.NewRequest("OPTIONS", tc.target, nil)
+				pre.Header.Set("Origin", origin)
+				pre.Header.Set("Access-Control-Request-Method", method)
+				pre.Header.Set("Access-Control-Request-Headers", "authorization, content-type")
+				w := httptest.NewRecorder()
+				boundary.ServeHTTP(w, pre)
+				wantPre, wantActual, wantCalls, wantChanges, wantOrigin := 403, 403, 0, 0, ""
+				if tc.admitted {
+					wantPre, wantActual, wantCalls, wantOrigin = 204, 200, 2, origin
+					if method == "PATCH" {
+						wantChanges = 1
+					}
+				}
+				if w.Code != wantPre || calls != 0 || w.Header().Get("Access-Control-Allow-Origin") != wantOrigin {
+					t.Errorf("preflight status=%d calls=%d", w.Code, calls)
+				}
+				r := httptest.NewRequest(method, tc.target, strings.NewReader(body))
+				r.Header.Set("Origin", origin)
+				r.Header.Set("Authorization", "Bearer "+token)
+				if body != "" {
+					r.Header.Set("Content-Type", "application/json")
+				}
+				w = httptest.NewRecorder()
+				boundary.ServeHTTP(w, r)
+				if w.Code != wantActual || calls != wantCalls || repo.changes != wantChanges || w.Header().Get("Access-Control-Allow-Origin") != wantOrigin {
+					t.Errorf("actual status=%d calls=%d changes=%d body=%s", w.Code, calls, repo.changes, w.Body)
+				}
+				if wantChanges != 0 && repo.lastChange.ActorID != tc.actor {
+					t.Errorf("wrong target %q", repo.lastChange.ActorID)
+				}
+			})
+		}
 	}
 }

@@ -6,6 +6,7 @@ import {
   type ThemeName,
   type ThemePreference,
 } from "@bthwani/design-system/theme";
+import { createHttpDeadline } from "@bthwani/http-json";
 
 type SystemScheme = Parameters<typeof resolveThemeName>[1];
 
@@ -49,20 +50,25 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   let writeTail: Promise<void> = Promise.resolve();
   let pendingWrite: Promise<void> | undefined;
   let revision = 0;
-  let mounted: object | undefined;
+  let mounted: { admitted: boolean } | undefined;
+  const admitted = () => mounted?.admitted === true;
   const listeners = new Set<() => void>();
 
   function snapshotFor(preference: ThemePreference, ready: boolean, saveState: SaveState): MobileAppearanceSnapshot {
     const themeName = resolveThemeName(preference, systemScheme);
-    return { preference, themeName, theme: resolveTheme(themeName), ready, saveState };
+    return Object.freeze({ preference, themeName, theme: resolveTheme(themeName), ready, saveState });
   }
 
   let snapshot = snapshotFor("system", false, "idle");
 
+  function applyPlatformPreference(preference: ThemePreference) {
+    appearance.setColorScheme?.(preference === "system" ? "unspecified" : preference);
+  }
+
   function publish(preference: ThemePreference, ready: boolean, saveState: SaveState, applyNative = false) {
     snapshot = snapshotFor(preference, ready, saveState);
-    if (!mounted) return;
-    if (applyNative) appearance.setColorScheme?.(preference === "system" ? "unspecified" : preference);
+    if (!admitted()) return;
+    if (applyNative) applyPlatformPreference(preference);
     for (const listener of listeners) listener();
   }
 
@@ -75,14 +81,15 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function observePreference(): Promise<ThemePreference | undefined> {
-    const expires = performance.now() + storageDeadlineMs;
+    const deadline = createHttpDeadline(storageDeadlineMs);
     let timer: ReturnType<typeof setTimeout> | undefined;
     try {
+      if (deadline.remaining() <= 0) return undefined;
       const timeout = new Promise<undefined>(resolve => {
         timer = setTimeout(() => resolve(undefined), storageDeadlineMs);
       });
       const stored = await Promise.race([timeout, storage.getItem(key)]);
-      if (stored === undefined || performance.now() >= expires) return undefined;
+      if (stored === undefined || deadline.remaining() <= 0) return undefined;
       return isThemePreference(stored) ? stored : "system";
     } catch {
       return undefined;
@@ -111,9 +118,9 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function restore() {
-    if (!mounted || snapshot.ready) return;
+    if (!admitted() || snapshot.ready) return;
     const preference = await readFallback();
-    if (!mounted || snapshot.ready) return;
+    if (!admitted() || snapshot.ready) return;
     publish(preference ?? "system", true, "idle", true);
   }
 
@@ -152,7 +159,7 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
   }
 
   async function setPreference(preference: ThemePreference) {
-    if (!mounted) throw new Error("Appearance controller not mounted");
+    if (!admitted()) throw new Error("Appearance controller not mounted");
     if (!isThemePreference(preference)) throw new Error("Invalid theme preference");
     if (snapshot.ready && snapshot.preference === preference) {
       if (pendingWrite) return pendingWrite;
@@ -170,27 +177,52 @@ export function createMobileAppearanceController({ storage, key, appearance }: {
 
   return {
     getSnapshot: () => snapshot,
-    canSelectPreference: () => Boolean(mounted) && snapshot.ready && !pendingWrite,
+    canSelectPreference: () => admitted() && snapshot.ready && !pendingWrite,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
     mount() {
       if (mounted) throw new Error("Appearance controller already mounted");
-      const lease = {};
+      const lease = { admitted: false };
       mounted = lease;
-      systemScheme = appearance.getColorScheme();
-      const subscription = appearance.addChangeListener(({ colorScheme }) => {
-        if (mounted !== lease) return;
-        systemScheme = colorScheme;
-        if (snapshot.preference === "system") publish("system", snapshot.ready, snapshot.saveState);
-      });
-      publish(snapshot.preference, snapshot.ready, snapshot.saveState, snapshot.ready);
-      return () => {
+      let subscription: ReturnType<AppearancePort["addChangeListener"]> | undefined;
+      let observationRevision = 0;
+
+      function retire() {
         if (mounted !== lease) return;
         mounted = undefined;
-        subscription.remove();
-      };
+        subscription?.remove();
+      }
+
+      try {
+        // Reserve the lifecycle, subscribe first, then sample the native owner.
+        // An event delivered during the sample is newer than its initial value.
+        subscription = appearance.addChangeListener(({ colorScheme }) => {
+          if (mounted !== lease) return;
+          observationRevision++;
+          systemScheme = colorScheme;
+          if (lease.admitted && snapshot.preference === "system") {
+            publish("system", snapshot.ready, snapshot.saveState);
+          }
+        });
+        const beforeSample = observationRevision;
+        const currentScheme = appearance.getColorScheme();
+        if (observationRevision === beforeSample) systemScheme = currentScheme;
+        if (snapshot.ready) applyPlatformPreference(snapshot.preference);
+        lease.admitted = true;
+        publish(snapshot.preference, snapshot.ready, snapshot.saveState);
+        return retire;
+      } catch (error) {
+        // Failed subscription, sampling, or application must not leave a
+        // phantom mount or an authorized retained callback.
+        try {
+          retire();
+        } catch (cleanup) {
+          throw new AggregateError([error, cleanup], "Appearance admission failed");
+        }
+        throw error;
+      }
     },
     restore,
     setPreference,

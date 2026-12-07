@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/base64"
 	"encoding/json"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -45,7 +46,7 @@ func reviewRequest(handler http.Handler, path, token string) *httptest.ResponseR
 func TestOperatorCaptainReviewQueueAndCurrentDetail(t *testing.T) {
 	repo := &reviewRepository{items: []Standing{{ActorID: "applicant-a", Status: Pending, Version: 1}, {ActorID: "applicant-b", Status: Pending, Version: 1}}}
 	repo.standing = repo.items[0]
-	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true}
 	h := NewHTTPHandler(NewService(id, repo))
 	first := reviewRequest(h, "/v1/operators/captains?limit=1", "current-operator")
 	if first.Code != 200 {
@@ -76,7 +77,7 @@ func TestOperatorCaptainReviewQueueAndCurrentDetail(t *testing.T) {
 }
 func TestOperatorCaptainReviewRejectsUntrustedQueries(t *testing.T) {
 	repo := &reviewRepository{}
-	h := NewHTTPHandler(NewService(&fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}, repo))
+	h := NewHTTPHandler(NewService(&fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true}, repo))
 	crossStatus := base64.RawURLEncoding.EncodeToString([]byte("APPROVED\napplicant-a"))
 	for _, query := range []string{"status=PENDING&status=APPROVED", "status=unknown", "limit=0", "limit=51", "limit=01", "limit=1.0", "limit=%FF", "limit=1&limit=2", "actorId=forged", "cursor=", "cursor=not-base64!", "cursor=" + crossStatus, "status=%FF", "status=%D8%A3%D9%87%D9%84%D8%A7", "cursor=" + strings.Repeat("a", 513)} {
 		w := reviewRequest(h, "/v1/operators/captains?"+query, "operator")
@@ -90,7 +91,7 @@ func TestOperatorCaptainReviewRejectsUntrustedQueries(t *testing.T) {
 }
 func TestOperatorCaptainReviewRequiresCurrentOperationsPermission(t *testing.T) {
 	for _, role := range []string{"customer", "merchant", "captain", "operator"} {
-		id := &fakeIdentity{actor: Actor{ID: "actor", Role: role}}
+		id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "actor", Role: identityaccess.ActorRole(strings.ToUpper(role))}}
 		repo := &reviewRepository{}
 		h := NewHTTPHandler(NewService(id, repo))
 		for _, path := range []string{"/v1/operators/captains", "/v1/operators/captains/applicant/standing"} {
@@ -105,7 +106,7 @@ func TestOperatorCaptainReviewRequiresCurrentOperationsPermission(t *testing.T) 
 			t.Fatal("unauthorized review reached repository")
 		}
 	}
-	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true, err: ErrUnauthorized}
+	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true, err: identityaccess.ErrUnauthorized}
 	h := NewHTTPHandler(NewService(id, &reviewRepository{}))
 	if w := reviewRequest(h, "/v1/operators/captains", "revoked"); w.Code != 401 {
 		t.Fatalf("revoked session: %d", w.Code)
@@ -114,7 +115,7 @@ func TestOperatorCaptainReviewRequiresCurrentOperationsPermission(t *testing.T) 
 
 func TestOperatorCaptainReviewUnicodeDetailAndInactiveStates(t *testing.T) {
 	repo := &reviewRepository{}
-	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true}
 	h := NewHTTPHandler(NewService(id, repo))
 	for _, status := range []Status{Pending, Approved, Suspended, Revoked} {
 		repo.standing = Standing{ActorID: "كابتن-اختبار", Status: status, Version: 3}
@@ -144,7 +145,7 @@ func (r *uncheckedReviewRepository) List(context.Context, Status, string, int) (
 }
 
 func TestOperatorCaptainReviewRejectsNonAdvancingOwnerPage(t *testing.T) {
-	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true}
 	cursor := base64.RawURLEncoding.EncodeToString([]byte("PENDING\napplicant-b"))
 	row := func(actor string) Standing { return Standing{ActorID: actor, Status: Pending, Version: 1} }
 	for _, tc := range []struct {
@@ -166,7 +167,7 @@ func TestOperatorCaptainReviewRejectsNonAdvancingOwnerPage(t *testing.T) {
 }
 
 func TestOperatorCaptainReviewCanonicalCursorAndUnicodeOrder(t *testing.T) {
-	id := &fakeIdentity{actor: Actor{ID: "reviewer", Role: "operator"}, allow: true}
+	id := &fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "reviewer", Role: identityaccess.OperatorRole}, allow: true}
 	items := []Standing{
 		{ActorID: "a", Status: Pending, Version: 1},
 		{ActorID: "aa", Status: Pending, Version: 1},
@@ -174,11 +175,11 @@ func TestOperatorCaptainReviewCanonicalCursorAndUnicodeOrder(t *testing.T) {
 		{ActorID: "\U0001f600", Status: Pending, Version: 1},
 	}
 	svc := NewService(id, &reviewRepository{items: items})
-	first, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, "")
+	first, err := svc.listForOperator(context.Background(), "operator", Pending, 2, "", "")
 	if err != nil || len(first.Items) != 2 || first.Items[1] != items[1] || first.NextCursor == "" {
 		t.Fatalf("first page: %+v %v", first, err)
 	}
-	second, err := svc.ListForOperator(context.Background(), "operator", Pending, 2, first.NextCursor)
+	second, err := svc.listForOperator(context.Background(), "operator", Pending, 2, first.NextCursor, "")
 	if err != nil || len(second.Items) != 2 || second.Items[0] != items[2] || second.Items[1] != items[3] || second.NextCursor != "" {
 		t.Fatalf("second page: %+v %v", second, err)
 	}

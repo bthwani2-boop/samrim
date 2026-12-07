@@ -66,12 +66,24 @@ test("exact Go toolchain admission rejects PATH-resolved command names", () => {
 test("owner placement admits command, domain, baseline, sandbox and OpenAPI sources", t => {
   const base = serviceFixture(t);
   put(base, "services/wlt/database/schema/50_additional_domain.sql", "SELECT 1;\n");
+  put(base, "services/identity/clients/index.ts", "export {};\n");
+  put(base, "services/dsh/clients/generated/dsh-operations.ts", "export {};\n");
+  put(base, "services/wlt/clients/owner.test.mjs", "export {};\n");
   verifyServicePlacement(base);
 });
 
 for (const [name, error] of [
   ["services/hr/backend/cmd/hr/main.go", /Service owner inventory/],
   ["services/dsh/backend/main.go", /Go source outside/],
+  ["services/dsh/backend/owner.ts", /Client source outside/],
+  ["services/identity/database/owner.mjs", /Client source outside/],
+  ["services/wlt/contracts/owner.cjs", /Client source outside/],
+  ["services/dsh/owner.tsx", /Client source outside/],
+  ["services/identity/backend/owner.mts", /Client source outside/],
+  ["services/wlt/backend/owner.cts", /Client source outside/],
+  ["services/dsh/backend/owner.js", /Client source outside/],
+  ["services/identity/contracts/owner.jsx", /Client source outside/],
+  ["services/wlt/Clients/owner.ts", /Client source outside/],
   ["services/dsh/backend/internal/misc/handler.go", /named owner domain/],
   ["services/identity/database/migrations/01_old.sql", /baseline-first/],
   ["services/dsh/database/migrations/01_new.sql", /baseline-first/],
@@ -123,14 +135,17 @@ function workspaceFixture(t, omitted = "") {
     mkdirSync(dirname(join(base, name)), { recursive: true });
     copyFileSync(join(root, name), join(base, name));
   }
-  for (const name of [".node-version", ".nvmrc", ".go-version", ".gitignore", ".editorconfig", ".gitattributes",
+  for (const name of [".node-version", ".go-version", ".gitignore", ".editorconfig", ".gitattributes",
     "package.json", "pnpm-workspace.yaml", "pnpm-lock.yaml", "nx.json", "tsconfig.base.json", "biome.json", "knip.jsonc",
     "tools/mobile/define-bthwani-expo-app.cjs", "docs/README.md"]) copy(name);
   for (const name of readdirSync(join(root, "patches"))) copy("patches/" + name);
   for (const scope of ["apps", "packages", "services"]) {
     for (const name of readdirSync(join(root, scope))) {
       const project = scope + "/" + name;
-      if (project !== omitted) copy(project + "/package.json");
+      if (project !== omitted) {
+        copy(project + "/package.json");
+        copy(project + "/tsconfig.json");
+      }
     }
   }
   for (const owner of ["identity", "dsh", "wlt"]) {
@@ -141,6 +156,12 @@ function workspaceFixture(t, omitted = "") {
   git(base, "add", ".gitignore");
   return base;
 }
+
+test("exact Node pin rejects a recreated duplicate version source", t => {
+  const base = workspaceFixture(t);
+  put(base, ".nvmrc", readFileSync(join(base, ".node-version")));
+  assert.throws(() => verifyWorkspace(base), /Retired path: .nvmrc/);
+});
 
 test("local Nx admission rejects telemetry, cloud connection and custom runner configuration", t => {
   const base = workspaceFixture(t);
@@ -182,6 +203,33 @@ test("native frozen resolution rejects actual manifest and lock divergence", t =
   const originalLock = readFileSync(join(base, "pnpm-lock.yaml"));
   assert.throws(() => verifyWorkspace(base), /Pinned pnpm failed: install --lockfile-only --frozen-lockfile --ignore-scripts/);
   assert.ok(originalLock.equals(readFileSync(join(base, "pnpm-lock.yaml"))));
+});
+
+test("compiler configuration cannot redirect canonical owner resolution", t => {
+  const base = workspaceFixture(t);
+  const configs = ["tsconfig.base.json", "apps/customer/tsconfig.json", "packages/http-json/tsconfig.json", "services/identity/tsconfig.json"];
+  for (const name of configs) {
+    const original = JSON.parse(readFileSync(join(base, name), "utf8"));
+    for (const [field, value] of Object.entries({
+      paths: { "@bthwani/identity": ["../merchant/src/private.ts"] },
+      baseUrl: "../merchant", rootDirs: ["src", "../merchant/src"],
+      typeRoots: ["../merchant/src"], moduleSuffixes: [".private", ""],
+      resolvePackageJsonExports: false, moduleResolution: "node10",
+    })) {
+      put(base, name, JSON.stringify({ ...original, compilerOptions: { ...original.compilerOptions, [field]: value } }));
+      assert.throws(() => verifyWorkspace(base), new RegExp("Compiler configuration.*" + field), name + " " + field);
+    }
+    put(base, name, JSON.stringify(original));
+    put(base, name, JSON.stringify({ ...original, extends: "../merchant/tsconfig.json" }));
+    assert.throws(() => verifyWorkspace(base), /Compiler configuration.*extends/, name);
+    put(base, name, JSON.stringify(original));
+    for (const field of ["files", "include", "references"]) {
+      const value = field === "references" ? [{ path: "../merchant" }] : ["../merchant/src/private.ts"];
+      put(base, name, JSON.stringify({ ...original, [field]: value }));
+      assert.throws(() => verifyWorkspace(base), new RegExp("Compiler configuration.*" + field), name + " " + field);
+    }
+    put(base, name, JSON.stringify(original));
+  }
 });
 
 test("compiler admission rejects obsolete root compiler aliases and mismatched project pins", t => {

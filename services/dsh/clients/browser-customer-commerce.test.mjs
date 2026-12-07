@@ -1,0 +1,225 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
+import { browserOwnerRequest } from "./private-owner-request.ts";
+
+const identity = "http://identity.bthwani.localhost:3211";
+const dsh = "http://dsh.bthwani.localhost:3212";
+const actor = "customer-a";
+const familyId = "12345678-1234-4234-8234-123456789abc";
+const replacement = "12345678-1234-4234-8234-123456789abd";
+const grant = Buffer.alloc(68, 7).toString("base64url");
+const signal = () => new AbortController().signal;
+const id = "addr-00000000000000000000000000000001";
+const store = "store-a";
+const change = { cityId: "sanaa", label: "Home", details: "Street one", latitude: 15.3, longitude: 44.2, expectedVersion: 0 };
+const { expectedVersion: _version, ...fields } = change;
+const address = { id, ...fields, version: 1 };
+const page = { actorId: actor, items: [address] };
+const receipt = { actorId: actor, address, replay: false };
+const read = { actorId: actor, address };
+const eligibility = { actorId: actor, storeId: store, addressId: id, status: "UNAVAILABLE" };
+const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
+const review = { actorId: actor, storeId: store, cartVersion: 4,
+  salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP",
+  merchandise: { actorId: actor, storeId: store, cartVersion: 4,
+    lines: [{ offerId: "offer-a", variantId: "variant-a", quantity: 2, unitYer: "550", lineTotalYer: "1100" }],
+    merchandiseSubtotalYer: "1100", checkoutReady: false },
+  storeSchedule: { status: "OPEN_BY_SCHEDULE", version: 3 },
+  cityFulfillmentPolicy: { storeRelation: "DIRECT", status: "UNCONFIGURED" },
+  checkoutReady: false, blockers: ["FULFILLMENT_MODE_NOT_ADMITTED", "PAYABLE_QUOTE_NOT_AVAILABLE", "PAYMENT_ALLOCATION_NOT_AVAILABLE"] };
+const child = { checkoutId: "checkout-0123456789abcdef0123456789abcdef", operationId: "checkout-intent-test",
+  actorId: actor, storeId: store, cartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF",
+  fulfillmentMode: "CUSTOMER_PICKUP", status: "INTENT_RECORDED" };
+const children = [child, {...child, storeId: "store-b", operationId: "another-child", checkoutId: "checkout-1123456789abcdef0123456789abcdef"}];
+const selection = children.map(({storeId, operationId}) => ({storeId, operationId}));
+const parent = "parent-operation";
+const composition = {parentCheckoutId: "multi-checkout-0123456789abcdef0123456789abcdef", actorId: actor, operationId: parent, children, status: "COMPOSITION_RECORDED"};
+const cart = {actorId:actor, storeId:store, version:4, lines:[{offerId:'offer-a',variantId:'variant-a',name:'Test',quantity:2,previewUnitYer:'550',previewAvailable:true}]};
+const cartChange = {operationId:'cart-change-0001',expectedVersion:4,lines:[{offerId:'offer-a',quantity:2}]};
+const cartReceipt = {cart:{...cart,version:5},replay:false};
+const favorites = {actorId: actor, storeIds: [store]};
+const favorite = {actorId: actor, storeId: store, favorite: true};
+const json = (v, status = 200) => Response.json(v, {status, headers: {"Cache-Control":"no-store"}});
+function setup(t) {
+  const old = Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://customer.bthwani.localhost:8081"}});
+  t.after(()=>old?Object.defineProperty(globalThis,"location",old):Reflect.deleteProperty(globalThis,"location"));
+  return {actorId:actor,role:"customer",familyId,sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+}
+
+test("all seventeen browser commerce operations use exact grants, body and owner projection", async t=>{
+  const session=setup(t);
+  const sdk=createBrowserCustomerCommerce(identity,dsh,session);
+  let sent=0, dispatched=0, observations=0, current=familyId, mode="valid";
+  const rows=[
+    ["listCurrentCustomerCarts","GET","/v1/carts",undefined,{actorId:actor,carts:[{storeId:store,storeName:"Test",version:4,lineCount:1}]},()=>sdk.listCarts(signal())],
+    ["getCurrentCustomerCart","GET","/v1/carts/"+store,undefined,cart,()=>sdk.readCart(signal(),store)],
+    ["estimateCurrentCustomerCartMerchandise","GET","/v1/carts/"+store+"/merchandise-estimate?expectedVersion=4",undefined,review.merchandise,()=>sdk.estimateCart(signal(),store,4)],
+    ["replaceCurrentCustomerCart","PUT","/v1/carts/"+store,cartChange,cartReceipt,()=>sdk.replaceCart(signal(),store,cartChange,()=>dispatched++)],
+    ["listCurrentCustomerAddresses","GET","/v1/addresses",undefined,page,()=>sdk.listAddresses(signal())],
+    ["getCurrentCustomerAddress","GET","/v1/addresses/"+id,undefined,read,()=>sdk.getAddress(signal(),id)],
+    ["saveCurrentCustomerAddress","PUT","/v1/addresses/"+id,change,receipt,()=>sdk.saveAddress(signal(),id,change,()=>dispatched++)],
+    ["evaluateCurrentCustomerDeliveryAddress","GET","/v1/carts/"+store+"/serviceability?addressId="+id,undefined,eligibility,()=>sdk.serviceability(signal(),store,id)],
+    ["reviewCurrentCustomerCheckout","POST","/v1/carts/"+store+"/checkout-review",input,review,()=>sdk.review(signal(),store,input)],
+    ["listCurrentCustomerCheckoutIntents","GET","/v1/carts/"+store+"/checkout-intents",undefined,{actorId:actor,storeId:store,intents:[child]},()=>sdk.listIntents(signal(),store)],
+    ["readCurrentCustomerCheckoutIntent","GET","/v1/carts/"+store+"/checkout-intents/"+child.operationId,undefined,child,()=>sdk.readIntent(signal(),store,child.operationId)],
+    ["recordCurrentCustomerCheckoutIntent","POST","/v1/carts/"+store+"/checkout-intents/"+child.operationId,input,child,()=>sdk.recordIntent(signal(),store,child.operationId,input,()=>dispatched++)],
+    ["readCurrentCustomerCheckoutComposition","GET","/v1/customers/me/multi-store-checkouts/"+parent,undefined,composition,()=>sdk.readComposition(signal(),parent)],
+    ["recordCurrentCustomerCheckoutComposition","POST","/v1/customers/me/multi-store-checkouts/"+parent,{children:selection},composition,()=>sdk.recordComposition(signal(),parent,selection.slice().reverse(),()=>dispatched++)],
+    ["listCurrentCustomerFavoriteStores","GET","/v1/customers/me/favorite-stores",undefined,favorites,()=>sdk.listFavorites(signal())],
+    ["getCurrentCustomerFavoriteStore","GET","/v1/customers/me/favorite-stores/"+store,undefined,favorite,()=>sdk.getFavorite(signal(),store)],
+    ["setCurrentCustomerFavoriteStore","PUT","/v1/customers/me/favorite-stores/"+store,{favorite:true},favorite,()=>sdk.setFavorite(signal(),store,true,()=>dispatched++)],
+  ];
+  let row=rows[0];
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current"){
+      observations++;
+      assert.equal(init.credentials,"include");
+      return json({enabled:true,renewalRequired:false,session:{actorId:actor,role:"customer",sessionExpiresAt:session.sessionExpiresAt},familyId:current});
+    }
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],row[0]);
+      assert.equal(init.headers["X-Session-Context"],"customer:"+actor+":"+familyId);
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+row[2]);
+    assert.equal(init.method,row[1]);
+    assert.equal(init.credentials,"omit");
+    assert.equal(init.headers.Authorization,"Bearer "+grant);
+    assert.equal(init.redirect,"error");
+    assert.deepEqual(init.body===undefined?undefined:JSON.parse(init.body),row[3]);
+    sent++;
+    if(mode==="lost") throw new Error("connection lost");
+    if(mode==="replaced") current=replacement;
+    if(mode==="foreign") return json({...row[4],actorId:"customer-b"});
+    return json(row[4]);
+  });
+  for(row of rows) {
+    const result=await row[5]();
+    assert.deepEqual(result.value,row[4]);
+    assert.ok(result.expiresAt>Date.now()&&result.expiresAt<=Date.parse(session.sessionExpiresAt));
+  }
+  assert.equal(sent,17);
+  assert.equal(dispatched,5);
+  assert.equal(observations,34);
+  row=rows[0]; mode="foreign";
+  await assert.rejects(row[5](),{code:"OWNER_RESPONSE_INVALID"});
+  row=rows.find(item=>item[0]==="recordCurrentCustomerCheckoutIntent");mode="lost";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  mode="replaced";
+  await assert.rejects(row[5](),{code:"OPERATION_RESULT_UNKNOWN"});
+  const count=sent;
+  await assert.rejects(row[5](),{code:"SESSION_CONTEXT_CHANGED"});
+  assert.equal(sent,count);
+  assert.throws(()=>sdk.getAddress(signal(),"foreign"),{status:400});
+  assert.throws(()=>sdk.recordComposition(signal(),parent,[]),{status:400});
+  assert.throws(()=>sdk.readIntent(signal(),store,child.operationId+"\n"),{status:400});
+  assert.throws(()=>sdk.listIntents(signal(),store,"invalid-cursor\n"),{status:400});
+  assert.throws(()=>sdk.readComposition(signal(),parent+"\n"),{status:400});
+  assert.throws(()=>createBrowserCustomerCommerce(identity,dsh,{...session,role:"merchant"}),{status:401});
+});
+test("foreign role, credential and route cannot dispatch commerce",async t=>{
+  setup(t);
+  t.mock.method(globalThis,"fetch",async()=>assert.fail("unadmitted transport"));
+  assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",Buffer.alloc(32,1).toString("base64url"),"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses?actorId=other",grant,"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",grant,"POST",{},signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  for (const [path, method, body] of [
+    ["/v1/carts?actorId=other", "GET", undefined],
+    ["/v1/carts/store-a?actorId=other", "GET", undefined],
+    ["/v1/carts/store-a", "GET", {}],
+    ["/v1/carts/store-a", "PUT", undefined],
+    ["/v1/carts/store-a/merchandise-estimate?expectedVersion=01", "GET", undefined],
+    ["/v1/carts/store-a/merchandise-estimate?expectedVersion=4&after=other", "GET", undefined],
+    ["/v1/carts/store-a/checkout-intents?after=../other", "GET", undefined],
+    ["/v1/carts/store-a/checkout-intents/checkout-intent-test?actorId=other", "POST", input],
+  ]) assert.throws(()=>browserOwnerRequest(dsh,path,grant,method,body,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+  globalThis.location.origin="http://captain.bthwani.localhost:8083";
+  assert.throws(()=>browserOwnerRequest(dsh,"/v1/addresses",grant,"GET",undefined,signal(),4096),{code:"DSH_ENDPOINT_UNSAFE"});
+});
+
+test("browser commerce rejects contradictory getter identity before any owner call", async t => {
+  const session = setup(t);
+  let reads = 0;
+  const receipt = { ...session, get actorId() { return ++reads === 1 ? actor : "customer-b"; } };
+  const fetch = t.mock.method(globalThis, "fetch", async () => assert.fail("invalid receipt dispatched"));
+  assert.throws(() => createBrowserCustomerCommerce(identity, dsh, receipt), { status: 401, code: "UNAUTHENTICATED" });
+  assert.equal(reads, 0);
+  assert.equal(fetch.mock.callCount(), 0);
+});
+
+test("DSH browser refusal carries only the immutable settlement expiry and unknown results carry none", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity, dsh, session);
+  const shortened = Date.parse(session.sessionExpiresAt) - 30000;
+  let observations = 0, mode = "conflict", current = familyId;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      observations++;
+      return json({ enabled: true, renewalRequired: false, familyId: current,
+        session: { actorId: actor, role: "customer", sessionExpiresAt: observations % 2 === 0 ? new Date(shortened).toISOString() : session.sessionExpiresAt } });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      assert.equal(init.credentials, "include");
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    assert.equal(init.credentials, "omit");
+    if (mode === "unknown") return json({ error: "OPERATION_RESULT_UNKNOWN" }, 503);
+    if (mode === "replacement") current = replacement;
+    return json({ error: "CART_VERSION_CONFLICT" }, 409);
+  });
+  const write = () => sdk.recordIntent(signal(), store, child.operationId, input);
+  await assert.rejects(write(), error => {
+    assert.equal(error.code, "CART_VERSION_CONFLICT");
+    assert.equal(error.settledExpiresAt, shortened);
+    assert.deepEqual(Object.getOwnPropertyDescriptor(error, "settledExpiresAt"), {
+      value: shortened, writable: false, configurable: false, enumerable: false,
+    });
+    assert.throws(() => { error.settledExpiresAt = Date.parse(session.sessionExpiresAt); }, TypeError);
+    return true;
+  });
+  assert.equal(observations, 2);
+  for (const value of ["unknown", "replacement"]) {
+    mode = value;
+    await assert.rejects(write(), error => {
+      assert.equal(error.code, "OPERATION_RESULT_UNKNOWN");
+      assert.equal(error.settledExpiresAt, undefined);
+      assert.equal(Object.hasOwn(error, "settledExpiresAt"), false);
+      return true;
+    });
+  }
+  assert.equal(observations, 6);
+});
+
+test("browser cart projections share the exact 64 KiB response ceiling", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity,dsh,session);
+  let payload, size = 65536, calls = 0, dispatches = 0;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({enabled:true,renewalRequired:false,session:{actorId:actor,role:"customer",sessionExpiresAt:session.sessionExpiresAt},familyId});
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      return json({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    calls++;
+    const body = JSON.stringify(payload);
+    return new Response(body + " ".repeat(size - Buffer.byteLength(body)), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+    });
+  });
+  for (const [body, request, code] of [
+    [cart, () => sdk.readCart(signal(),store), "OWNER_RESPONSE_INVALID"],
+    [review.merchandise, () => sdk.estimateCart(signal(),store,4), "OWNER_RESPONSE_INVALID"],
+    [cartReceipt, () => sdk.replaceCart(signal(),store,cartChange,()=>dispatches++), "OPERATION_RESULT_UNKNOWN"],
+  ]) {
+    payload = body;
+    size = 65536;
+    assert.deepEqual((await request()).value, body);
+    size++;
+    await assert.rejects(request(), {code});
+  }
+  assert.equal(calls, 6);
+  assert.equal(dispatches, 2);
+});

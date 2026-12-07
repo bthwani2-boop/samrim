@@ -1,110 +1,118 @@
-import { DshPublicError, getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, publicStorefrontPath } from "@bthwani/dsh";
+import { getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, type PublicOffer, type PublicStoreDetail as StoreReceipt } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { type Href, Link, useLocalSearchParams } from "expo-router";
+import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
-import { ActivityIndicator, Pressable, ScrollView, Text, TextInput, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { customerOwnerConfiguration } from "../access/owner-configuration";
+import { createPublicPageAccess } from "../access/public-page-access";
+import { usePublicPage } from "../access/use-public-page-access";
+import StoreCartBar from "../cart/store-cart-bar";
 import { useStoreCart } from "../cart/use-store-cart";
-import StoreProducts, { StoreCartBar } from "../catalog/store-products";
-import FavoriteStores from "../discovery/favorite-stores";
-import { mergePublicPage, publicFailureCode } from "../discovery/public-page";
-import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope, serviceCityLabel } from "../location/serviceability";
-import StoreShareButton from "../sharing/store-share-button";
+import { serviceCityLabel } from "../location/service-city-label";
+import FavoriteStores from "./favorite-stores";
 import { describeStoreOrderability } from "./orderability";
-import { type PublicStoreDetailState, readLinkedOffer, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader";
+import { capturePublicSearchDraft, INVALID_PUBLIC_SEARCH_MESSAGE, readStoreBrowseScope } from "./store-browse";
+import { readLinkedOffer, resolvePublicStoreDetail } from "./store-detail-loader";
+import StoreOffers from "./store-offers";
+import StoreShareButton from "./store-share-button";
 
-type Props = Readonly<{ storeID?: string; fullPage?: boolean }>;
+type Props = Readonly<{ storeID: string; fullPage?: boolean }>;
+type RouteScope = Readonly<{
+  id: string;
+  fullPage: boolean;
+  browse: ReturnType<typeof readStoreBrowseScope>;
+  linkedOffer: string | undefined;
+}>;
 
-export default function PublicStoreDetail({ storeID, fullPage = false }: Props) {
-  const params = useLocalSearchParams<{ id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
-  const id = storeID ?? (typeof params.id === "string" ? params.id : "");
-  const browse = readStoreBrowseScope(params, "");
-  const linkedOffer = readLinkedOffer(params.offer);
-  const storefrontPath = publicStorefrontPath(id) ?? "/stores";
+function StoreDetailFrame({ id, fullPage, browse, linkedOffer, children, footer }: Omit<RouteScope, "linkedOffer"> & {
+  linkedOffer: string | null | undefined;
+  children: React.ReactNode;
+  footer?: React.ReactNode;
+}) {
   const { theme } = useMobileAppearance();
-  const api = (process.env.EXPO_PUBLIC_DSH_API_URL ?? "");
-  // Route q describes the Store directory, not an Offer search within this Store.
-  const [search, setSearch] = React.useState({ storeId: id, draft: "", query: "" });
-  const query = search.storeId === id ? search.query : "";
-  const draft = search.storeId === id ? search.draft : "";
-  const scope = JSON.stringify([api, id, fullPage, query, linkedOffer !== undefined, linkedOffer]);
-  React.useEffect(() => { setSearch({ storeId: id, draft: "", query: "" }); }, [id]);
-  const [retry, setRetry] = React.useState(0);
-  const [state, setState] = React.useState<PublicStoreDetailState>({ scope: "", loading: true, offers: [] });
-  const revision = React.useRef(0);
-  const pending = React.useRef<AbortController | null>(null);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: A retry intentionally reloads this Store from DSH.
-  React.useEffect(() => {
-    const current = ++revision.current;
-    const abort = new AbortController();
-    pending.current?.abort();
-    pending.current = abort;
-    setState({ scope, loading: true, offers: [] });
-    if (linkedOffer === null) {
-      setState({ scope, loading: false, offers: [], error: "INVALID_OFFER_LINK" });
-      return () => { revision.current++; abort.abort(); };
-    }
-    resolvePublicStoreDetail(
-      getPublicStore(api, id, abort.signal, { includeProfile: fullPage }),
-      linkedOffer === undefined
-        ? listPublicOffers(api, id, { query, signal: abort.signal, limit: 20 })
-        : getPublicOffer(api, id, linkedOffer, abort.signal).then(offer => ({ items: [offer] })),
-    ).then(({ store, offers, nextCursor, offersRevision, offersError }) => {
-      if (!abort.signal.aborted && revision.current === current)
-        setState({ scope, loading: false, store, offers, cursor: nextCursor, offersRevision, offersError });
-    }).catch((error: unknown) => {
-        if (!abort.signal.aborted && revision.current === current)
-          setState({ scope, loading: false, offers: [], error: publicFailureCode(error) });
-      });
-    return () => { revision.current++; pending.current?.abort(); };
-  }, [api, id, query, linkedOffer, scope, retry, fullPage]);
-  const visible: PublicStoreDetailState = state.scope === scope ? state : { scope, loading: true, offers: [] };
-  const cartSession = useStoreCart(visible.store?.id);
-  const textStyle = { color: theme.color };
-  const availability = visible.store ? describeStoreOrderability(visible.store) : undefined;
-  const renderedRevision = revision.current;
-  const more = async () => {
-    if (!visible.cursor || visible.loading || visible.more || renderedRevision !== revision.current) return;
-    // A continuation belongs to one rendered owner snapshot and can be consumed only once.
-    const current = ++revision.current;
-    const abort = new AbortController();
-    pending.current?.abort();
-    pending.current = abort;
-    setState((v) => ({ ...v, more: true, offersError: undefined }));
-    try {
-      const page = await listPublicOffers(api, id, { query, cursor: visible.cursor, limit: 20, signal: abort.signal });
-      if (!abort.signal.aborted && revision.current === current) {
-        setState((v) => {
-          if (v.scope !== scope) return v;
-          const offers = mergePublicPage(v.offers, v.offersRevision, visible.cursor, page, item => item.id);
-          if (offers === null) {
-            return recoverPublicStoreDetail(v, new DshPublicError(409, "STALE_CURSOR"));
-          }
-          return { ...v, more: false, offers,
-            cursor: page.nextCursor, offersRevision: page.revision, offersError: undefined };
-        });
-      }
-    } catch (error) {
-      if (!abort.signal.aborted && revision.current === current)
-        setState((v) => v.scope !== scope ? v : recoverPublicStoreDetail(v, error));
-    }
-  };
-  const admittedDraft = normalizePublicSearch(draft);
-  const submitSearch = () => {
-    if (admittedDraft === null) return;
-    setSearch({ storeId: id, draft, query: admittedDraft });
-    if (admittedDraft === query) setRetry(value => value + 1);
-  };
+  const browseParams = browse.city ? browse : {};
   return (
     <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView contentContainerStyle={{ padding: 18, maxWidth: fullPage ? 1200 : 800, width: "100%", alignSelf: "center", gap: 14 }}>
         <Link href={browse.city ? { pathname: "/stores", params: browse } : "/stores"}
           style={{ color: theme.interactiveText }}>العودة للمتاجر</Link>
-        {linkedOffer !== undefined ? <Link href={storefrontPath as Href} style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
+        {linkedOffer !== undefined ? <Link href={fullPage
+          ? { pathname: "/storefront/[storeId]", params: { ...browseParams, storeId: id } }
+          : { pathname: "/store/[id]", params: { ...browseParams, id } }}
+          style={{ color: theme.interactiveText }}>عرض جميع عروض المتجر</Link> : null}
+        {children}
+      </ScrollView>
+      {footer}
+    </SafeAreaView>
+  );
+}
+
+export default function PublicStoreDetail({ storeID: id, fullPage = false }: Props) {
+  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
+  const browse = readStoreBrowseScope(params, "");
+  const linkedOffer = readLinkedOffer(params.offer);
+  const { theme } = useMobileAppearance();
+  // A rejected route has no owner-read lifetime and cannot be repaired by retrying it.
+  if (linkedOffer === null) {
+    return <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={null}>
+      <Text testID="store-error" accessibilityRole="alert" style={{ color: theme.dangerText }}>رابط العرض غير صالح.</Text>
+    </StoreDetailFrame>;
+  }
+  return <AdmittedStoreDetail key={JSON.stringify([id, fullPage, linkedOffer ?? null])}
+    id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer} />;
+}
+
+function AdmittedStoreDetail({ id, fullPage, browse, linkedOffer }: RouteScope) {
+  const browseParams = browse.city ? browse : {};
+  const { theme } = useMobileAppearance();
+  const api = customerOwnerConfiguration.publicDshOrigin;
+  // Route q describes the Store directory, not an Offer search within this Store.
+  const [{ draft, query }, setSearch] = React.useState({ draft: "", query: "" });
+  const owner = React.useMemo(() => createPublicPageAccess<PublicOffer, StoreReceipt>({
+    async first(signal) {
+      const result = await resolvePublicStoreDetail(
+        getPublicStore(api, id, signal, { includeProfile: fullPage }),
+        linkedOffer === undefined
+          ? listPublicOffers(api, id, { query, signal, limit: 20 })
+          : getPublicOffer(api, id, linkedOffer, signal).then(offer => ({ items: [offer] })),
+      );
+      return { context: result.store, items: result.offers, nextCursor: result.nextCursor,
+        revision: result.offersRevision, error: result.offersError };
+    },
+    next: (cursor, signal) => listPublicOffers(api, id, { query, cursor, limit: 20, signal }),
+    key: item => item.id,
+  }), [id, query, linkedOffer, fullPage]);
+  const page = usePublicPage(owner);
+  const visible = {
+    store: page.context, offers: page.items, loading: page.loading, more: page.loadingMore,
+    cursor: page.nextCursor, error: page.context ? undefined : page.error,
+    offersError: page.context ? page.error : undefined,
+  };
+  const cartSession = useStoreCart(visible.store?.id);
+  // A verified draft may be edited even while checkout is unavailable.
+  const canAdjustCart = cartSession.cart !== null && visible.store !== undefined &&
+    visible.store.orderabilityStatus !== "PAUSED" && visible.store.orderabilityStatus !== "CLOSED_BY_SCHEDULE";
+  const textStyle = { color: theme.color };
+  const availability = visible.store ? describeStoreOrderability(visible.store) : undefined;
+  const more = () => owner.more(page);
+  const refresh = () => owner.refresh(page);
+  const admittedDraft = normalizePublicSearch(draft);
+  const submitSearch = () => {
+    if (admittedDraft === null) return;
+    setSearch({ draft, query: admittedDraft });
+    if (admittedDraft === query) refresh();
+  };
+  return (
+    <StoreDetailFrame id={id} fullPage={fullPage} browse={browse} linkedOffer={linkedOffer}
+      footer={visible.store ? <StoreCartBar storeId={id} session={cartSession} loginHref={{ pathname: "/login", params: {
+        ...browseParams, returnTo: fullPage ? "/storefront/[storeId]" : "/store/[id]", storeId: id,
+        ...(linkedOffer === undefined ? {} : { offer: linkedOffer }),
+      } }} /> : null}>
         {!visible.error && linkedOffer === undefined ? <View style={{ flexDirection: "row", gap: 8, flexWrap: "wrap" }}>
           <TextInput testID="offers-search" accessibilityLabel="البحث في عروض المتجر" placeholder="ابحث في عروض هذا المتجر"
             placeholderTextColor={theme.colorSecondary} value={draft} returnKeyType="search"
-            onChangeText={value => setSearch({ storeId: id, draft: capturePublicSearchDraft(value), query })}
+            onChangeText={value => setSearch({ draft: capturePublicSearchDraft(value), query })}
             onSubmitEditing={submitSearch}
             style={{ ...textStyle, flexGrow: 1, minWidth: 160, minHeight: 44, padding: 10,
               borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }} />
@@ -114,7 +122,7 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
             <Text style={{ color: theme.interactiveText }}>بحث</Text>
           </Pressable>
           {draft || query ? <Pressable accessibilityRole="button" accessibilityLabel="مسح البحث في عروض المتجر"
-            onPress={() => setSearch({ storeId: id, draft: "", query: "" })}
+            onPress={() => setSearch({ draft: "", query: "" })}
             style={{ minHeight: 44, padding: 12, justifyContent: "center" }}>
             <Text style={{ color: theme.interactiveText }}>مسح البحث</Text>
           </Pressable> : null}
@@ -130,10 +138,12 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
           </Text> : null}
           <FavoriteStores key={visible.store.id} storeId={visible.store.id} />
           <StoreShareButton key={JSON.stringify([visible.store.id, api])} storeId={visible.store.id} ownerOrigin={api} />
-          {!fullPage && linkedOffer === undefined ? (
-            <Link href={(browse.city ? { pathname: storefrontPath, params: browse } : storefrontPath) as Href}
+          {!fullPage && Platform.OS === "web" && (linkedOffer === undefined || visible.offers.length > 0) ? (
+            <Link href={{ pathname: "/storefront/[storeId]", params: {
+              ...browseParams, storeId: id, ...(linkedOffer ? { offer: linkedOffer } : {}),
+            } }}
               style={{ color: theme.interactiveText }}>
-              عرض موقع المتجر الكامل
+              {linkedOffer ? "عرض المنتج في موقع المتجر الكامل" : "عرض موقع المتجر الكامل"}
             </Link>
           ) : null}
           <Text style={{ ...textStyle, color: theme.colorSecondary }}>المدينة: {serviceCityLabel(visible.store.cityId)}</Text>
@@ -149,12 +159,13 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
                 : "تعذّر تحميل بعض العروض. بيانات المتجر لا تزال متاحة."}
             </Text>
             <Pressable accessibilityRole="button" accessibilityLabel="إعادة تحميل عروض المتجر"
-              onPress={() => visible.cursor ? more() : setRetry((v) => v + 1)}
+              onPress={() => visible.cursor ? more() : refresh()}
               style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
               <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة تحميل العروض</Text>
             </Pressable>
           </View> : null}
-          <StoreProducts store={visible.store} offers={visible.offers} session={cartSession} ownerOrigin={api} />
+          <StoreOffers offers={visible.offers} ownerOrigin={api} cartLines={cartSession.cart?.lines ?? []}
+            adjustmentDisabled={cartSession.busy || cartSession.pending} onAdjust={canAdjustCart ? cartSession.adjust : undefined} />
           {visible.cursor && !visible.offersError ? <Pressable accessibilityRole="button" accessibilityLabel="عرض المزيد من عروض المتجر" onPress={more} disabled={visible.more}
             style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
             <Text style={{ color: theme.interactiveText, textAlign: "center" }}>{visible.more ? "جارٍ التحميل" : "عرض المزيد"}</Text>
@@ -162,15 +173,13 @@ export default function PublicStoreDetail({ storeID, fullPage = false }: Props) 
         </> : null}
         {visible.error ? <>
           <Text testID="store-error" accessibilityRole="alert" style={{ ...textStyle, color: theme.dangerText }}>
-            {visible.error === "INVALID_OFFER_LINK" ? "رابط العرض غير صالح." : visible.error === "NOT_FOUND" ? (linkedOffer === undefined ? "المتجر غير منشور أو غير متاح." : "العرض أو المتجر غير منشور أو غير متاح.") : "تعذّر التحقق من بيانات المتجر. حاول مجددًا."}
+            {visible.error === "NOT_FOUND" ? (linkedOffer === undefined ? "المتجر غير منشور أو غير متاح." : "العرض أو المتجر غير منشور أو غير متاح.") : "تعذّر التحقق من بيانات المتجر. حاول مجددًا."}
           </Text>
-          <Pressable accessibilityRole="button" onPress={() => setRetry((v) => v + 1)}
+          <Pressable accessibilityRole="button" onPress={refresh}
             style={{ padding: 14, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10 }}>
             <Text style={{ color: theme.interactiveText, textAlign: "center" }}>إعادة المحاولة</Text>
           </Pressable>
         </> : null}
-      </ScrollView>
-      {visible.store ? <StoreCartBar storeId={id} session={cartSession} fullPage={fullPage} offer={linkedOffer ?? undefined} /> : null}
-    </SafeAreaView>
+    </StoreDetailFrame>
   );
 }

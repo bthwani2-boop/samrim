@@ -5,7 +5,51 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
-import { capturePaymentProof, requestFunding, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+import { pathToFileURL } from "node:url";
+import { capturePaymentProof as captureOriginalPaymentProof, paymentFixtureSpec, requestFunding, verifyPaymentFixture, verifyPaymentImage, verifyProvider } from "./smoke.mjs";
+
+test("native fixture admission binds ownership, platform, isolation and bounded lifetime", () => {
+  const id = "a".repeat(64);
+  const candidate = { id: "sha256:" + "b".repeat(64), manifest: "sha256:" + "c".repeat(64),
+    content: { Config: { Entrypoint: ["/docker-entrypoint.sh"], Cmd: null } } };
+  const token = "11111111-1111-4111-8111-111111111111";
+  const spec = paymentFixtureSpec(candidate, token);
+  assert.deepEqual(spec.command, ["timeout", "-s", "TERM", "-k", "10", "600", "/docker-entrypoint.sh"]);
+  assert.deepEqual(spec.launch, ["run", "--rm", "-d", "--pull", "never", "--platform", "linux/amd64",
+    "--name", spec.name, "--label", "com.bthwani.smoke-run=" + token, "--network", "none",
+    "--cap-drop", "ALL", "--security-opt", "no-new-privileges", "--entrypoint", "/bin/busybox",
+    candidate.id, ...spec.command]);
+  const omittedCmd = structuredClone(candidate);
+  delete omittedCmd.content.Config.Cmd;
+  assert.deepEqual(paymentFixtureSpec(omittedCmd, token), spec);
+  const actual = { Id: id, Name: "/" + spec.name, Path: "/bin/busybox", Args: spec.command,
+    Config: { Image: candidate.id, Labels: { [spec.label]: token }, User: "1000:1000" },
+    ImageManifestDescriptor: { digest: candidate.manifest }, Mounts: [],
+    HostConfig: { AutoRemove: true, NetworkMode: "none", PortBindings: {}, CapDrop: ["ALL"], SecurityOpt: ["no-new-privileges"] } };
+  verifyPaymentFixture(actual, spec, id);
+  for (const mutate of [
+    x => { x.Id = "d".repeat(64); },
+    x => { x.Name = "/another"; },
+    x => { x.Config.Labels[spec.label] = "other"; },
+    x => { x.Config.Image = "another"; },
+    x => { x.ImageManifestDescriptor.digest = "another"; },
+    x => { x.HostConfig.AutoRemove = false; },
+    x => { x.HostConfig.NetworkMode = "bridge"; },
+    x => { x.HostConfig.PortBindings = { "8080/tcp": [{}] }; },
+    x => { x.Mounts.push({ Type: "volume" }); },
+    x => { x.HostConfig.CapDrop = []; },
+    x => { x.HostConfig.SecurityOpt = []; },
+    x => { x.Config.User = "0:0"; },
+    x => { x.Path = "/docker-entrypoint.sh"; },
+    x => { x.Args = ["/docker-entrypoint.sh"]; },
+  ]) {
+    const changed = structuredClone(actual);
+    mutate(changed);
+    assert.throws(() => verifyPaymentFixture(changed, spec, id), /PAYMENT_/);
+  }
+  assert.throws(() => paymentFixtureSpec(candidate, "invalid"), /PAYMENT_/);
+  assert.throws(() => paymentFixtureSpec({ ...candidate, content: { Config: { Entrypoint: [], Cmd: null } } }, token), /PAYMENT_/);
+});
 
 test("image admission preserves upstream ancestry and requires exactly the package and fixture layers", () => {
   const base = { Os: "linux", Architecture: "amd64", RootFS: { Layers: ["a", "b"] },
@@ -67,18 +111,25 @@ function serveFixtures(transform = response => response, missingHeaders = {}) {
   };
 }
 
-test("local fixture proof accepts saved edits and rejects changed inputs and extra mappings", t => {
+test("one fixture proof binds module-relative executable inputs and saved fixture bytes", async t => {
+  const originalProof = captureOriginalPaymentProof();
   const repo = mkdtempSync(join(tmpdir(), "bthwani-payment-proof-"));
   t.after(() => rmSync(repo, { recursive: true, force: true }));
-  const owner = join(repo, "payment");
-  mkdirSync(owner);
+  const owner = join(repo, "tests", "infra", "payment-mock");
+  const security = join(repo, "tools", "security", "verify-secrets.mjs");
+  mkdirSync(owner, { recursive: true });
+  mkdirSync(join(repo, "tools", "security"), { recursive: true });
   cpSync(directory, join(owner, "mappings"), { recursive: true });
-  cpSync(new URL("./Dockerfile", import.meta.url), join(owner, "Dockerfile"));
-  cpSync(new URL("./.dockerignore", import.meta.url), join(owner, ".dockerignore"));
-  writeFileSync(join(owner, "smoke.mjs"), "// fixture proof\n");
+  for (const name of ["Dockerfile", ".dockerignore", "smoke.mjs"]) {
+    cpSync(new URL("./" + name, import.meta.url), join(owner, name));
+  }
+  cpSync(new URL("../../../tools/security/verify-secrets.mjs", import.meta.url), security);
   const nodeVersion = join(repo, ".node-version");
   writeFileSync(nodeVersion, process.versions.node + "\n");
-  const proof = capturePaymentProof(owner, nodeVersion);
+  const { capturePaymentProof } = await import(pathToFileURL(join(owner, "smoke.mjs")).href);
+  const proof = capturePaymentProof();
+  assert.deepEqual(proof.cases, originalProof.cases);
+  assert.deepEqual(proof.mappings, originalProof.mappings);
   proof.verifyCurrent();
   writeFileSync(join(repo, "unrelated.txt"), "peer work\n");
   proof.verifyCurrent();
@@ -87,23 +138,34 @@ test("local fixture proof accepts saved edits and rejects changed inputs and ext
   writeFileSync(extra, "{}");
   assert.throws(() => proof.verifyCurrent(), /PAYMENT_FIXTURE_PATH/);
   rmSync(extra);
-  const source = join(owner, "smoke.mjs");
-  writeFileSync(source, "// changed proof\n");
-  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
-  const next = capturePaymentProof(owner, nodeVersion);
+  for (const source of [join(owner, "smoke.mjs"), security]) {
+    const original = readFileSync(source);
+    writeFileSync(source, Buffer.concat([original, Buffer.from("\n// Changed executable input.\n")]));
+    assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    assert.throws(() => capturePaymentProof(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    writeFileSync(source, original);
+    proof.verifyCurrent();
+  }
   const accepted = join(owner, "mappings", "cash-in-accepted-01.json");
   const mapping = JSON.parse(readFileSync(accepted, "utf8"));
   mapping.response.jsonBody.amountYer = "999";
   writeFileSync(accepted, JSON.stringify(mapping));
-  assert.throws(() => next.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
-  assert.equal(next.cases.get("cash-in-accepted-01").jsonBody.amountYer, "17");
-  const updated = capturePaymentProof(owner, nodeVersion);
+  assert.throws(() => proof.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  assert.equal(proof.cases.get("cash-in-accepted-01").jsonBody.amountYer, "17");
+  const updated = capturePaymentProof();
   assert.equal(updated.cases.get("cash-in-accepted-01").jsonBody.amountYer, "999");
   updated.verifyCurrent();
-  writeFileSync(join(owner, ".dockerignore"), "**\n");
-  assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+  for (const name of [".dockerignore", "Dockerfile"]) {
+    const path = join(owner, name);
+    const original = readFileSync(path);
+    writeFileSync(path, Buffer.concat([original, Buffer.from("\n# Changed build input.\n")]));
+    assert.throws(() => updated.verifyCurrent(), /PAYMENT_PROOF_INPUTS_CHANGED/);
+    writeFileSync(path, original);
+    updated.verifyCurrent();
+  }
   writeFileSync(nodeVersion, "0.0.0\n");
-  assert.throws(() => capturePaymentProof(owner, nodeVersion), /PAYMENT_NODE_VERSION/);
+  assert.throws(() => capturePaymentProof(), /PAYMENT_NODE_VERSION/);
+  originalProof.verifyCurrent();
 });
 
 test("direct loopback client distinguishes connected deadline, refusal, reset and partial response", async t => {
@@ -132,7 +194,10 @@ test("all synthetic cases, actual connected deadline and recovery are required",
 
 test("adverse fixture responses reject status, identity, money, headers, redirect and delay drift", async t => {
   const cases = [
+    response => { if (response.jsonBody?.reference === "cash-in-captain-accepted-01") response.jsonBody.purpose = "CUSTOMER_BALANCE_FUNDING"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-captain-accepted-01") response.jsonBody.feeYer = "3"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.actorId = "wrong"; return response; },
+    response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.purpose = "CAPTAIN_BALANCE_FUNDING"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.amountYer = "18"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.jsonBody.currency = "USD"; return response; },
     response => { if (response.jsonBody?.reference === "cash-in-accepted-01") response.headers["Cache-Control"] = "public"; return response; },
@@ -169,7 +234,7 @@ test("wire-level field occurrences cannot be hidden by normalized HTTP headers",
 
 test("HTTP field admission removes only optional ASCII whitespace", async t => {
   const accepted = "cash-in-accepted-01";
-  const port = await localServer(t, (req, res) => {
+  const port = await localServer(t, (_req, res) => {
     res.writeHead(200, {
       "Cache-Control": " \tno-store\t ",
       "Content-Type": "application/json\u00a0",

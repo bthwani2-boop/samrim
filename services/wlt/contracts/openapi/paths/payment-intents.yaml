@@ -6,6 +6,7 @@ paths:
       description: Isolated read-only recovery for a known checkout identity. Current Identity Customer is checked before and after the actor-bound WLT read. Unknown checkout and checkout belonging to another actor return the same null allocation. A null allocation is not a guarantee that an in-flight command failed. Never implies confirmed Order, captured payment or collection authority.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: checkoutID
           in: path

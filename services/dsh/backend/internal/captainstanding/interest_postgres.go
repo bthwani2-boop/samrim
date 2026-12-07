@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/lib/pq"
 )
@@ -47,7 +48,7 @@ func scanInterest(scanner interface{ Scan(...any) error }) (Interest, error) {
 	if err != nil {
 		return Interest{}, err
 	}
-	if !validInterestID(row.ID) {
+	if !jsonwire.ValidVersion(row.ID) {
 		return Interest{}, ErrOwnerUnavailable
 	}
 	if plate.Valid {
@@ -95,7 +96,7 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	return page, nil
 }
 func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string) (Interest, error) {
-	if r == nil || r.db == nil || !validInterestID(id) || !identityaccess.ValidActorID(actorID) {
+	if r == nil || r.db == nil || !jsonwire.ValidVersion(id) || !identityaccess.ValidActorID(actorID) {
 		return Interest{}, ErrInvalidChange
 	}
 	row, err := scanInterest(r.db.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest

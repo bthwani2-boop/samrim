@@ -10,18 +10,19 @@ import (
 	"net/http/httptest"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
-func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string, h http.Handler, sessions *testSession) {
+func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *sql.DB, schema string, h http.Handler, sessions *testfixture.CustomerSession) {
 	t.Helper()
 	const serviceAddressID = "addr-00000000000000000000000000000099"
-	body, err := json.Marshal(addressInput())
+	body, err := json.Marshal(testfixture.CustomerAddressInput())
 	if err != nil {
 		t.Fatal(err)
 	}
 	created := httptest.NewRecorder()
-	h.ServeHTTP(created, addressRequest("PUT", "/v1/addresses/"+serviceAddressID, "customer-a", body))
+	h.ServeHTTP(created, testfixture.CustomerRequest("PUT", "/v1/addresses/"+serviceAddressID, "customer-a", body))
 	if created.Code != http.StatusOK {
 		t.Fatalf("create address: %d %s", created.Code, created.Body.String())
 	}
@@ -34,7 +35,7 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 	read := func(actor, path string, want int) DeliveryServiceability {
 		t.Helper()
 		w := httptest.NewRecorder()
-		h.ServeHTTP(w, addressRequest("GET", path, actor, nil))
+		h.ServeHTTP(w, testfixture.CustomerRequest("GET", path, actor, nil))
 		if w.Code != want || w.Header().Get("Cache-Control") != "no-store" {
 			t.Fatalf("serviceability %d want %d: %s", w.Code, want, w.Body.String())
 		}
@@ -167,15 +168,23 @@ func verifyServiceabilityOnRealPostgres(t *testing.T, ctx context.Context, db *s
 	exec("UPDATE " + schema + ".service_cities SET active=false WHERE id='aden'")
 	status("customer-a", "UNAVAILABLE")
 	exec("UPDATE "+schema+".customer_addresses SET city_id='sanaa' WHERE actor_id='customer-a' AND id=$1", serviceAddressID)
-	exec("UPDATE " + schema + ".stores SET published=false WHERE id='store-a'")
+	for _, gate := range []struct{ name, disable, restore string }{
+		{"publication", ".stores SET published=false WHERE id='store-a'", ".stores SET published=true WHERE id='store-a'"},
+		{"city", ".service_cities SET active=false WHERE id='sanaa'", ".service_cities SET active=true WHERE id='sanaa'"},
+		{"vertical", ".verticals SET active=false WHERE id='grocery'", ".verticals SET active=true WHERE id='grocery'"},
+	} {
+		exec("UPDATE " + schema + gate.disable)
+		if got := status("customer-a", "UNAVAILABLE"); got.Evidence != nil || got.DistanceFee != nil {
+			t.Fatalf("%s: hidden Store leaked geographic evidence: %+v", gate.name, got)
+		}
+		exec("UPDATE " + schema + gate.restore)
+		if got := status("customer-a", "SERVICEABLE"); got.Evidence == nil {
+			t.Fatalf("%s: restored Store lost eligibility evidence", gate.name)
+		}
+	}
+	exec("UPDATE " + schema + ".stores SET latitude=NULL,longitude=NULL WHERE id='store-a'")
 	status("customer-a", "UNAVAILABLE")
-	exec("UPDATE " + schema + ".stores SET published=true,latitude=NULL,longitude=NULL WHERE id='store-a'")
-	status("customer-a", "UNAVAILABLE")
-	sessions.mu.Lock()
-	sessions.revoked = true
-	sessions.mu.Unlock()
+	sessions.SetRevoked(true)
 	read("customer-a", path, 401)
-	sessions.mu.Lock()
-	sessions.revoked = false
-	sessions.mu.Unlock()
+	sessions.SetRevoked(false)
 }

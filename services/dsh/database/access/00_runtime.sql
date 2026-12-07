@@ -81,7 +81,7 @@ GRANT SELECT ON
 TO bthwani_dsh_runtime;
 
 -- Confirmed Order records and transitions are read-only until the real owner command is admitted.
-GRANT SELECT ON __SCHEMA__.orders, __SCHEMA__.order_transitions TO bthwani_dsh_runtime;
+GRANT SELECT ON __SCHEMA__.orders, __SCHEMA__.order_transitions, __SCHEMA__.order_stage_target_versions TO bthwani_dsh_runtime;
 
 -- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
 GRANT INSERT ON

@@ -15,6 +15,10 @@ function fixture(t, owner) {
   t.after(() => rmSync(base, { recursive: true, force: true }));
   const dir = path.join("services", owner, "contracts", "openapi");
   cpSync(path.join(root, dir), path.join(base, dir), { recursive: true });
+  if (owner !== "identity") {
+    const identity = path.join("services", "identity", "contracts", "openapi");
+    cpSync(path.join(root, identity), path.join(base, identity), { recursive: true });
+  }
   return { base, contract: path.join(base, dir) };
 }
 
@@ -66,6 +70,39 @@ test("owner actor schemas share the same Unicode contract and references", () =>
   }
   assert.deepEqual(schemas[0], schemas[1]);
   assert.deepEqual(schemas[0], schemas[2]);
+});
+
+test("Identity access, refresh and owner-grant expiry share the producer's exact wire profile", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const entry = YAML.parse(readFileSync(path.join(folder, "identity.openapi.yaml"), "utf8"));
+  const schema = entry.components.schemas.IdentityCredentialExpiry;
+  assert.equal(schema.type, "string");
+  assert.equal(schema.format, "date-time");
+  const pattern = new RegExp(schema.pattern, "u");
+  for (const stamp of ["2099-01-01T00:00:00Z", "2099-01-01T00:00:00.123456789Z", "2099-01-01T03:00:00+03:00", "2099-01-01T00:00:00.1-03:30"]) {
+    assert.equal(pattern.exec(stamp)?.[0], stamp);
+  }
+  for (const stamp of ["2099-01-01T0:00:00Z", "2099-01-01T24:00:00Z", "2099-01-01T00:00:60Z", "2099-01-01T00:00:00,1Z", "2099-01-01T00:00:00.1234567890Z", "2099-01-01T00:00:00+24:00", "2099-01-01T00:00:00+00:60", "2099-01-01T00:00:00z", "2099-01-01T00:00:00Z\n"]) {
+    assert.notEqual(pattern.exec(stamp)?.[0], stamp);
+  }
+  const documents = [["identity.openapi.yaml", entry], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+    ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+  let count = 0;
+  for (const [name, doc] of documents) {
+    const expected = (name.startsWith("paths/") ? "../identity.openapi.yaml" : "") + "#/components/schemas/IdentityCredentialExpiry";
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (["sessionExpiresAt", "refreshExpiresAt", "expiresAt"].includes(key)) {
+          assert.deepEqual(child, { $ref: expected }, name + " " + key);
+          count++;
+        }
+        visit(child);
+      }
+    };
+    visit(doc);
+  }
+  assert.equal(count, 8);
 });
 
 test("DSH employee Store paths use the canonical PublicId schema", () => {
@@ -181,6 +218,8 @@ const retainedOperations = {
     ["listCompanyEmployees", "GET", "/v1/operators/employees"],
     ["listCurrentMerchantStoreCatalog", "GET", "/v1/stores/{storeID}/catalog"],
     ["listCurrentMerchantStores", "GET", "/v1/stores/mine"],
+    ["getMerchantStoreProfile", "GET", "/v1/stores/{storeID}/profile"],
+    ["changeMerchantStoreProfile", "PATCH", "/v1/stores/{storeID}/profile"],
     ["listOperatorCaptainInterest", "GET", "/v1/operators/captain-interest"],
     ["listOperatorCaptainStandings", "GET", "/v1/operators/captains"],
     ["listOperatorCatalogVerticals", "GET", "/v1/operators/verticals"],
@@ -211,13 +250,108 @@ const retainedOperations = {
     ["getOperatorCommercialAgreementReview", "GET", "/v1/operators/stores/{storeID}/commercial-agreement"],
     ["getOwnedMerchantCommercialAgreementReview", "GET", "/v1/merchants/stores/{storeID}/commercial-agreement"],
     ["getWltDevelopmentHealth", "GET", "/health"],
+    ["listCurrentCaptainPersonalFundingTransactions", "GET", "/v1/captains/me/personal-funding/transactions"],
     ["listCurrentCustomerWalletTransactions", "GET", "/v1/wallets/me/transactions"],
     ["recordIsolatedFinanceAgreementDecision", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions"],
     ["recordIsolatedFinanceAgreementProposal", "POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals"],
     ["recordIsolatedMerchantAgreementDecision", "POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions"],
   ],
 };
-const samplePaths = { identity: "/v1/sessions/current:", dsh: "/v1/stores/mine:", wlt: "/v1/wallets/me:" };
+function contractRouteCases(contract, owner) {
+  const mainFile = path.join(contract, owner + ".openapi.yaml");
+  const files = [mainFile, ...readdirSync(path.join(contract, "paths"))
+    .filter(name => name.endsWith(".yaml")).map(name => path.join(contract, "paths", name))];
+  const documents = new Map(files.map(file => {
+    const text = readFileSync(file, "utf8");
+    return [file, { text, value: YAML.parse(text) }];
+  }));
+  return Object.entries(documents.get(mainFile).value.paths).map(([route, entry]) => {
+    const fragmentFile = path.resolve(contract, entry.$ref.split("#")[0]);
+    const operations = Object.entries(documents.get(fragmentFile).value.paths[route])
+      .filter(([, operation]) => typeof operation?.operationId === "string");
+    assert.ok(operations.length, route);
+    return { route, mainFile, fragmentFile, documents, operations };
+  });
+}
+
+const browserScoped = operation => operation.security.some(requirement =>
+  Object.keys(requirement).some(name => name.startsWith("Browser")));
+const nativeOnly = operation => JSON.stringify(operation.security) === '[{"OpaqueSession":[]}]';
+const pathPointer = route => "/paths/" + route.replaceAll("~", "~0").replaceAll("/", "~1");
+
+function withContractDrift(row, mutate, check) {
+  const documents = new Map([...row.documents].map(([file, document]) =>
+    [file, structuredClone(document.value)]));
+  const changed = new Set();
+  const edit = file => { changed.add(file); return documents.get(file); };
+  // Move references to the exact relocated Path Item or operation, including
+  // response references from other operations in the same owner contract.
+  function relocateReferences(from, to, targets) {
+    for (const [file, document] of documents) {
+      const visit = value => {
+        if (!value || typeof value !== "object") return;
+        if (typeof value.$ref === "string") {
+          const [relative, pointer] = value.$ref.split("#");
+          const target = relative ? path.resolve(path.dirname(file), relative) : file;
+          if (targets.includes(target) && (pointer === from || pointer?.startsWith(from + "/"))) {
+            value.$ref = relative + "#" + to + pointer.slice(from.length);
+            changed.add(file);
+          }
+        }
+        for (const child of Object.values(value)) visit(child);
+      };
+      visit(document);
+    }
+  }
+  function publish() {
+    for (const file of changed) writeFileSync(file, YAML.stringify(documents.get(file)));
+  }
+  try {
+    const result = mutate({ edit, relocateReferences, publish });
+    publish();
+    check(result);
+  } finally {
+    for (const file of changed) writeFileSync(file, row.documents.get(file).text);
+  }
+}
+
+function withRouteDrift(row, verifyReference, check) {
+  withContractDrift(row, ({ edit, relocateReferences, publish }) => {
+    const main = edit(row.mainFile);
+    const fragment = edit(row.fragmentFile);
+    const drift = row.route + "-drift";
+    assert.ok(!Object.hasOwn(main.paths, drift));
+    main.paths[drift] = main.paths[row.route];
+    delete main.paths[row.route];
+    if (verifyReference) {
+      publish();
+      verifyReference();
+    }
+    fragment.paths[drift] = fragment.paths[row.route];
+    delete fragment.paths[row.route];
+    relocateReferences(pathPointer(row.route), pathPointer(drift), [row.mainFile, row.fragmentFile]);
+    return drift;
+  }, check);
+}
+
+function withOperationDrift(row, method, change, check) {
+  withContractDrift(row, ({ edit, relocateReferences }) => {
+    const item = edit(row.fragmentFile).paths[row.route];
+    if (change === "method") {
+      const alternative = ["get", "post", "put", "patch", "delete", "head", "options", "trace"]
+        .find(candidate => !Object.hasOwn(item, candidate));
+      assert.ok(alternative);
+      item[alternative] = item[method];
+      delete item[method];
+      relocateReferences(pathPointer(row.route) + "/" + method, pathPointer(row.route) + "/" + alternative,
+        [row.mainFile, row.fragmentFile]);
+    } else {
+      assert.equal(change, "identity");
+      item[method].operationId += "Drift";
+    }
+  }, check);
+}
+
 for (const owner of Object.keys(retainedOperations)) {
   test(owner + " operations are exactly reproducible and match owner OpenAPI", () => {
     const first = generatedOperationSource(owner);
@@ -233,25 +367,42 @@ for (const owner of Object.keys(retainedOperations)) {
     }
   });
 
-  test(owner + " refuses stale method/path metadata after real OpenAPI mutation", t => {
+  test(owner + " distinguishes native route drift from scoped browser authority drift", async t => {
     const { base, contract } = fixture(t, owner);
-    const entryFile = path.join(contract, owner + ".openapi.yaml");
     const initial = generatedOperationSource(owner, base);
-    const entry = readFileSync(entryFile, "utf8");
-    const oldPath = samplePaths[owner];
-    assert.ok(entry.includes(oldPath), "mutation must target current contract");
-    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:")));
-    assert.throws(() => generatedOperationSource(owner, base), /PathItem reference does not match declared path/);
-    const pathName = oldPath.slice(0, -1);
-    const main = YAML.parse(entry);
-    const ref = main.paths[pathName].$ref;
-    const fragmentFile = path.join(contract, ref.split("#")[0]);
-    const fragment = readFileSync(fragmentFile, "utf8");
-    writeFileSync(fragmentFile, fragment.replace(oldPath, oldPath.replace(":", "-drift:")));
-    writeFileSync(entryFile, entry.replace(oldPath, oldPath.replace(":", "-drift:"))
-      .replace(ref, ref + "-drift"));
-    assert.notEqual(generatedOperationSource(owner, base), initial,
-      "a coherent owner route change must invalidate the generated manifest");
+    const original = operationRows(owner, base);
+    const cases = contractRouteCases(contract, owner);
+    const native = cases.find(row => row.operations.every(([, op]) => nativeOnly(op)));
+    const scoped = cases.filter(row => row.operations.some(([, op]) => browserScoped(op)));
+    assert.ok(scoped.length, "owner must have browser-scoped operations");
+    if (owner !== "wlt") assert.ok(native, "native bearer-only route must be exercised");
+    const rejectReference = () => assert.throws(() => generatedOperationSource(owner, base),
+      /PathItem reference does not match declared path/);
+    if (native) {
+      await t.test("native route: inconsistent reference rejects, coherent relocation changes manifest", () => {
+        withRouteDrift(native, rejectReference, drift => {
+          assert.notEqual(generatedOperationSource(owner, base), initial);
+          const expected = original.map(row => row.path === native.route ? { ...row, path: drift } : row);
+          assert.deepEqual(operationRows(owner, base), expected);
+        });
+      });
+    }
+    for (const [index, row] of scoped.entries()) {
+      await t.test("scoped route cannot move: " + row.route, () => {
+        withRouteDrift(row, !native && index === 0 ? rejectReference : undefined,
+          () => assert.throws(() => generatedOperationSource(owner, base), /Explicit owner security/));
+      });
+    }
+    for (const row of scoped) {
+      for (const [method, operation] of row.operations.filter(([, op]) => browserScoped(op))) {
+        await t.test("scoped method and identity cannot drift: " + operation.operationId, () => {
+          const reject = () => assert.throws(() => operationRows(owner, base), /Explicit owner security/);
+          withOperationDrift(row, method, "method", reject);
+          withOperationDrift(row, method, "identity", reject);
+        });
+      }
+    }
+    assert.equal(generatedOperationSource(owner, base), initial, "fixture must restore the original contract");
   });
 }
 
@@ -312,7 +463,7 @@ test("WLT exact YER domains distinguish individual bigint amounts from aggregate
   const nonnegativeRef = "#/components/schemas/NonnegativeInt64Yer";
   const aggregateRef = "#/components/schemas/NonnegativeAggregateYer";
   const subscriptionRef = "#/components/schemas/AgreementSubscriptionAmountYer";
-  assert.equal(schemas.CustomerFundingTransaction.properties.amountYer.$ref, positiveRef);
+  assert.equal(schemas.FundingTransaction.properties.amountYer.$ref, positiveRef);
   assert.equal(schemas.OrderPaymentAllocation.properties.totalYer.$ref, positiveRef);
   for (const name of ["walletYer", "cashYer"]) {
     assert.equal(schemas.OrderPaymentAllocation.properties[name].$ref, nonnegativeRef);
@@ -364,12 +515,51 @@ test("WLT proposal contract admits only time text exact at microsecond precision
   }
 });
 
+test("WLT funding continuation and financial readback instants match owner admission", () => {
+  const folder = path.join(root, "services", "wlt", "contracts", "openapi");
+  const { schemas } = YAML.parse(readFileSync(path.join(folder, "wlt.openapi.yaml"), "utf8")).components;
+  const walletPaths = YAML.parse(readFileSync(path.join(folder, "paths", "wallets.yaml"), "utf8")).paths;
+  const cursorRef = "#/components/schemas/FundingHistoryCursor";
+  const instantRef = "#/components/schemas/FinancialUtcInstant";
+  assert.deepEqual(schemas.FundingTransaction.properties.postedAt, { $ref: instantRef });
+  assert.deepEqual(schemas.CommercialAgreementProposalReview.properties.proposedEffectiveAt, { $ref: instantRef });
+  const instant = schemas.FinancialUtcInstant;
+  assert.equal(instant.format, "date-time");
+  const timePattern = new RegExp(instant.pattern);
+  for (const value of ["0001-01-01T00:00:00.000001Z", "2026-12-05T00:00:00Z", "9999-12-31T23:59:59.999999Z"]) assert.match(value, timePattern);
+  for (const value of ["0000-01-01T00:00:00Z", "0001-01-01T00:00:00.000000Z", "2026-12-05T00:00:00.0000001Z", "2026-12-05T00:00:00+03:00"]) assert.doesNotMatch(value, timePattern);
+  const cursor = schemas.FundingHistoryCursor;
+  const cursorPattern = new RegExp(cursor.pattern);
+  assert.equal(cursor.minLength, 39);
+  assert.equal(cursor.maxLength, 208);
+  for (let length = 8; length <= 128; length++) {
+    for (const stamp of ["2026-12-05T00:00:00Z", "2026-12-05T00:00:00.123456Z"]) {
+      const encoded = Buffer.from(`${stamp}|${"a".repeat(length)}`).toString("base64url");
+      assert.ok(encoded.length >= cursor.minLength && encoded.length <= cursor.maxLength);
+      assert.match(encoded, cursorPattern);
+    }
+  }
+  for (const malformed of ["!".repeat(40), `${"A".repeat(39)}=`, `${"A".repeat(39)}/`, "A".repeat(41), `${"A".repeat(38)}B`, `${"A".repeat(37)}B`]) assert.doesNotMatch(malformed, cursorPattern);
+  for (const route of ["/v1/wallets/me/transactions", "/v1/captains/me/personal-funding/transactions"]) {
+    const parameter = walletPaths[route].get.parameters.find(p => p.name === "cursor");
+    assert.deepEqual(parameter.schema, { $ref: `../wlt.openapi.yaml${cursorRef}` });
+  }
+  const history = schemas.FundingHistory;
+  assert.equal(history.properties.items.maxItems, 10);
+  assert.deepEqual(history.properties.nextCursor.oneOf, [{ $ref: cursorRef }, { type: "null" }]);
+  assert.equal(history.if.properties.hasMore.const, true);
+  assert.equal(history.then.properties.items.minItems, 10);
+  assert.equal(history.then.properties.nextCursor.type, "string");
+  assert.equal(history.else.properties.nextCursor.type, "null");
+});
+
 // Negative cases preserve the previous admission obligations and verify the
 // complete local owner boundary before native validation can follow references.
 for (const [label, mutate, reason] of [
   ["protected endpoint made public", doc => doc.paths["/v1/wallets/me"].get.security = [], /Explicit owner security/],
   ["bearer scopes changed", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: ["other"] }], /Explicit owner security/],
   ["missing explicit security", doc => delete doc.paths["/v1/wallets/me"].get.security, /Explicit owner security/],
+  ["browser grant removed from admitted wallet", doc => doc.paths["/v1/wallets/me"].get.security = [{ OpaqueSession: [] }], /Explicit owner security/],
   ["missing 401", doc => delete doc.paths["/v1/wallets/me"].get.responses["401"], /missing 401/],
   ["missing JSON error schema", doc => delete doc.paths["/v1/wallets/me"].get.responses["403"].content, /Missing JSON response schema/],
   ["unresolved schema pointer", doc => doc.paths["/v1/wallets/me"].get.responses["403"].content["application/json"].schema.$ref = "../wlt.openapi.yaml#/components/schemas/Unknown", /Unresolved owner reference/],
@@ -590,44 +780,153 @@ test("a redirected generated output directory is rejected without creating or ch
   assert.deepEqual(readdirSync(external), [path.basename(target)]);
 });
 
-test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", () => {
+test("Identity owner contract preserves no-store and verified bearer challenge on every admitted response", t => {
   const contract = path.join(root, "services", "identity", "contracts", "openapi");
-  const main = YAML.parse(readFileSync(path.join(contract, "identity.openapi.yaml"), "utf8"));
-  const resolveHeader = header => header?.$ref?.startsWith("../identity.openapi.yaml#/components/headers/")
-    ? main.components.headers?.[header.$ref.split("/").at(-1)] : header;
+  const directory = mkdtempSync(path.join(tmpdir(), "bthwani-identity-contract-"));
+  t.after(() => rmSync(directory, { recursive: true, force: true }));
+  const output = path.join(directory, "identity.json");
+  const cli = path.join(root, "node_modules", "@redocly", "cli", "bin", "cli.js");
+  // Inspect native OpenAPI resolution, including shared response references.
+  // A reference must not exempt any operation from its mandatory headers.
+  execFileSync(process.execPath, [cli, "bundle", path.join(contract, "identity.openapi.yaml"),
+    "--dereferenced", "--output", output], { cwd: root, stdio: "pipe", timeout: 30000 });
+  const main = JSON.parse(readFileSync(output, "utf8"));
   const protectedMethods = {
     "/v1/sessions/current": "GET, DELETE",
+    "/v1/browser/sessions/current": "GET, DELETE",
+    "/v1/browser/operators/me/access": "GET",
+    "/v1/browser/operators/{actorId}/permissions": "GET",
+    "/v1/browser/operators/{actorId}/permissions/{permission}": "PATCH",
+    "/v1/internal/browser/owner-session": "GET",
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
   };
   const gaps = [];
-  for (const file of readdirSync(path.join(contract, "paths"))) {
-    const doc = YAML.parse(readFileSync(path.join(contract, "paths", file), "utf8"));
-    for (const [route, item] of Object.entries(doc.paths)) {
-      for (const operation of Object.values(item)) {
-        if (!operation.operationId) continue;
-        for (const [status, response] of Object.entries(operation.responses)) {
-          const cache = resolveHeader(response.headers?.["Cache-Control"]);
-          if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
-        }
-        if (operation.security.length && operation.responses["401"]) {
-          const challenge = resolveHeader(operation.responses["401"].headers?.["WWW-Authenticate"]);
-          if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
-        }
-        // Method-specific outer Operator routes use mux routing; do not
-        // invent a JSON refusal for an unsupported method on those paths.
-        if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
-        const refusal = operation.responses["405"];
-        const allowed = protectedMethods[route] ?? "POST";
-        const schema = refusal?.content?.["application/json"]?.schema;
-        const error = schema?.$ref === "../identity.openapi.yaml#/components/schemas/MethodNotAllowed"
-          ? main.components.schemas.MethodNotAllowed : schema;
-        if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
-          error?.additionalProperties !== false || !error.required?.includes("error") ||
-          error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
+  for (const [route, item] of Object.entries(main.paths)) {
+    for (const operation of Object.values(item)) {
+      if (!operation.operationId) continue;
+      for (const [status, response] of Object.entries(operation.responses)) {
+        const cache = response.headers?.["Cache-Control"];
+        if (cache?.required !== true || cache.schema?.const !== "no-store") gaps.push(operation.operationId + " " + status + " no-store");
       }
+      if (operation.security.some(requirement => Object.hasOwn(requirement, "OpaqueSession") || Object.hasOwn(requirement, "BrowserOwnerGrant")) && operation.responses["401"]) {
+        const challenge = operation.responses["401"].headers?.["WWW-Authenticate"];
+        if (challenge?.required !== true || challenge.schema?.const !== 'Bearer realm="identity"') gaps.push(operation.operationId + " bearer challenge");
+      }
+      // Method-specific outer Operator routes use mux routing.
+      if (route === "/health" || route.startsWith("/v1/operators/{actorId}")) continue;
+      const refusal = operation.responses["405"];
+      const allowed = protectedMethods[route] ?? "POST";
+      const error = refusal?.content?.["application/json"]?.schema;
+      if (refusal?.headers?.Allow?.schema?.const !== allowed || refusal.headers.Allow.required !== true ||
+        error?.additionalProperties !== false || !error.required?.includes("error") ||
+        error.properties?.error?.const !== "METHOD_NOT_ALLOWED") gaps.push(operation.operationId + " method refusal");
     }
   }
   assert.deepEqual(gaps, []);
+});
+
+test("Identity opaque 256-bit wire fields share the canonical base64url schema", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const entry = YAML.parse(readFileSync(path.join(folder, "identity.openapi.yaml"), "utf8"));
+  const schema = entry.components.schemas.Opaque256;
+  assert.equal(schema.type, "string");
+  assert.equal(schema.minLength, 43);
+  assert.equal(schema.maxLength, 43);
+  const pattern = new RegExp(schema.pattern, "u");
+  const admits = value => value.length === 43 && pattern.test(value);
+  const alphabet = "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_";
+  for (const byte of [0, 17, 255]) {
+    const prefix = Buffer.alloc(32, byte).toString("base64url").slice(0, 42);
+    for (const char of alphabet) {
+      const value = prefix + char;
+      assert.equal(admits(value), Buffer.from(value, "base64url").toString("base64url") === value);
+    }
+  }
+  for (const value of ["", "A".repeat(42), "A".repeat(44), "A".repeat(42) + "=", "A".repeat(42) + "/", "A".repeat(42) + "\n", "A".repeat(43) + "\n"]) {
+    assert.equal(admits(value), false);
+  }
+  const documents = [["identity.openapi.yaml", entry], ...readdirSync(path.join(folder, "paths")).filter(name => name.endsWith(".yaml")).map(name =>
+    ["paths/" + name, YAML.parse(readFileSync(path.join(folder, "paths", name), "utf8"))])];
+  let count = 0;
+  for (const [name, document] of documents) {
+    const expected = (name.startsWith("paths/") ? "../identity.openapi.yaml" : "") + "#/components/schemas/Opaque256";
+    const visit = value => {
+      if (!value || typeof value !== "object") return;
+      for (const [key, child] of Object.entries(value)) {
+        if (["accessToken", "refreshToken", "ceremonyId", "proof"].includes(key)) {
+          assert.deepEqual(child, { $ref: expected }, name + " " + key);
+          count++;
+        }
+        visit(child);
+      }
+    };
+    visit(document);
+  }
+  assert.equal(count, 14);
+});
+
+test("Identity persistent session contract distinguishes isolated original Operator policy from ordinary sessions", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const session = YAML.parse(readFileSync(path.join(folder, "paths", "session.yaml"), "utf8")).paths;
+  const start = session["/v1/sessions/persistent"].post.description;
+  const rotate = session["/v1/sessions/refresh"].post.description;
+  const revoke = session["/v1/sessions/refresh"].delete.description;
+  assert.match(start, /original bootstrapped Operator.*admitted isolated development.*24-hour idle and absolute/);
+  assert.match(start, /ordinary Operators.*8-hour idle and 12-hour absolute/);
+  assert.match(start, /Customer, Merchant and Captain.*30-day idle and 90-day absolute/);
+  assert.match(start, /existing families.*absolute deadline/);
+  assert.match(rotate, /original absolute deadline/);
+  assert.match(rotate, /5 minutes for Operators and 15 minutes for other roles/);
+  assert.match(rotate, /earlier of the renewed idle and original absolute deadlines/);
+  assert.match(rotate, /one-minute race window/);
+  assert.match(revoke, /just-consumed refresh credential.*one-minute race window/);
+  assert.match(revoke, /without renewing or reviving/);
+});
+
+
+test("Identity scoped grant contracts enumerate exact owner refusal codes", () => {
+  const folder = path.join(root, "services", "identity", "contracts", "openapi");
+  const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-sessions.yaml"), "utf8"));
+  const cases = [
+    [paths["/v1/browser/sessions/owner-grant"].post, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 409: "SESSION_CONTEXT_CHANGED", 503: "OWNER_UNAVAILABLE"}],
+    [paths["/v1/internal/browser/owner-session"].get, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "OWNER_UNAVAILABLE"}],
+  ];
+  for (const [operation, errors] of cases) {
+    assert.deepEqual(Object.keys(operation.responses).sort(), ["200", "405", ...Object.keys(errors)].sort());
+    for (const [status, code] of Object.entries(errors)) {
+      const schema = operation.responses[status].content["application/json"].schema;
+      assert.deepEqual(schema.allOf, [
+        { $ref: "../identity.openapi.yaml#/components/schemas/Error" },
+        { properties: { error: { const: code } } },
+      ], operation.operationId + " " + status);
+    }
+  }
+});
+
+test("Identity browser transport cannot replace native authority or broaden cookie scope", t => {
+  const { base, contract } = fixture(t, "identity");
+  const entry = path.join(contract, "identity.openapi.yaml");
+  const main = YAML.parse(readFileSync(entry, "utf8"));
+  main.components.securitySchemes.BrowserCustomerRefresh.name = "__Host-bthwani-merchant-refresh";
+  writeFileSync(entry, YAML.stringify(main));
+  assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
+});
+
+test("one grant contract rejects ambiguous groups and destination drift", t => {
+  const {base,contract} = fixture(t,"identity");
+  const file = path.join(contract,"identity.openapi.yaml");
+  const original = readFileSync(file,"utf8");
+  for (const [mutate, expected] of [
+    [groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
+    [groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
+    [groups => groups[0]["x-bthwani-roles"].push("operator"), /Invalid grant group/],
+    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permission"] = "", /Invalid grant group/],
+  ]) {
+    const doc = YAML.parse(original);
+    mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
+    writeFileSync(file,YAML.stringify(doc));
+    assert.throws(()=>generatedOperationSource("identity",base),expected);
+  }
 });

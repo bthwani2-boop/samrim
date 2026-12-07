@@ -10,8 +10,26 @@ import (
 	"testing"
 	"time"
 
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeavailability"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 )
+
+func TestDiscoveryReadRejectsRepresentationMetadata(t *testing.T) {
+	for _, path := range []string{"/health", "/v1/public/cities", "/v1/public/verticals", "/v1/public/stores", "/v1/public/offers", "/v1/public/stores/store-a", "/v1/public/stores/store-a/offers", "/v1/public/stores/store-a/offers/offer-a", "/v1/public/stores/store-a/offers/offer-a/estimate"} {
+		for name, alter := range testfixture.InvalidEmptyRepresentations() {
+			t.Run(path+"/"+name, func(t *testing.T) {
+				r := httptest.NewRequest(http.MethodGet, path, nil)
+				alter(r)
+				w := httptest.NewRecorder()
+				(&Server{}).ServeHTTP(w, r)
+				if w.Code != http.StatusBadRequest || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("representation metadata admitted: %d %s", w.Code, w.Body)
+				}
+			})
+		}
+	}
+}
 
 func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 	// Unsupported read envelopes must be rejected before any owner query.
@@ -72,19 +90,19 @@ func TestDiscoveryHealthFailsClosedWithoutOwner(t *testing.T) {
 // Install the same serving ACL used by the actual isolated owner. Never run
 // privilege-drift cases against retained development or production data.
 func TestOwnerBackedDedicatedRuntimeHealth(t *testing.T) {
-	requireDiscoveryBoundaryFixture(t)
+	testfixture.RequireRegressionBoundaryFixture(t)
 	const schema = "dsh_test_seed_boundary"
-	t.Setenv("REF_POSTGRES_DB", storeavailability.DevelopmentDatabase)
+	t.Setenv("REF_POSTGRES_DB", ownerschema.DevelopmentDatabase)
 	t.Setenv("REF_POSTGRES_USER", "bthwani_dsh_owner")
-	ownerDB, err := OpenFromEnvironment()
+	ownerDB, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
 	defer ownerDB.Close()
-	proveBoundaryFixturePrincipal(t, ownerDB, storeavailability.DevelopmentDatabase, "bthwani_dsh_owner")
+	testfixture.ProveBoundaryFixturePrincipal(t, ownerDB, ownerschema.DevelopmentDatabase, "bthwani_dsh_owner")
 	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
 	defer cancel()
-	acl, err := os.ReadFile(filepath.Join(filepath.Dir(discoveryBaselineDirectory()), "access", "00_runtime.sql"))
+	acl, err := os.ReadFile(filepath.Join(filepath.Dir(testfixture.DSHBaselineDirectory()), "access", "00_runtime.sql"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -96,8 +114,8 @@ func TestOwnerBackedDedicatedRuntimeHealth(t *testing.T) {
 		t.Fatal(err)
 	}
 
-	t.Setenv("REF_POSTGRES_USER", storeavailability.DevelopmentRuntimeRole)
-	runtimeDB, err := OpenFromEnvironment()
+	t.Setenv("REF_POSTGRES_USER", ownerschema.DevelopmentRuntimeRole)
+	runtimeDB, err := ownerschema.OpenFromEnvironment()
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -158,7 +176,7 @@ func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 	}
 	assertHealth(t, public, http.StatusServiceUnavailable)
 	assertHealth(t, scheduled, http.StatusServiceUnavailable)
-	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err != nil {
+	if err := ownerbootstrap.BootstrapFresh(ctx, owner.DB, owner.Schema, testfixture.DSHBaselineDirectory()); err != nil {
 		t.Fatal(err)
 	}
 	assertHealth(t, public, http.StatusOK)
@@ -170,7 +188,7 @@ func TestOwnerBackedDiscoveryHealthRequiresInitializedSchema(t *testing.T) {
 			t.Fatalf("invalid ready-owner request: %v", invalid)
 		}
 	}
-	if err := owner.BootstrapFresh(ctx, discoveryBaselineDirectory()); err == nil {
+	if err := ownerbootstrap.BootstrapFresh(ctx, owner.DB, owner.Schema, testfixture.DSHBaselineDirectory()); err == nil {
 		t.Fatal("existing schema admitted for reapplication")
 	}
 	var body map[string]any

@@ -3,7 +3,7 @@ import { getEventListeners } from "node:events";
 import { createServer } from "node:http";
 import { test } from "node:test";
 import { readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
-import { readCurrentCustomerOrderPaymentAllocation } from "./order-payment-readback.ts";
+import { readCurrentCustomerOrderPaymentAllocation } from "./wallet-read.ts";
 
 const token=Buffer.alloc(32,9).toString("base64url");
 const origin="http://127.0.0.1:3203";
@@ -161,10 +161,10 @@ test("WLT refuses non-owner paths and accepts the valid default loopback port", 
   let calls=0;
   t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json(agreement,opts);});
   for(const path of ["//elsewhere.test/a","https://elsewhere.test/a","/\\elsewhere.test/a"]) {
-    await assert.rejects(()=>readOwner(origin,token,"GET",path,signal),{status:503});
+    await assert.rejects(()=>readOwner(origin,token,"GET",path,signal, value => value),{status:503});
   }
   assert.equal(calls,0);
-  assert.deepEqual(await readOwner("http://127.0.0.1:80",token,"GET","/v1/wallets/me",signal),agreement);
+  assert.deepEqual(await readOwner("http://127.0.0.1:80",token,"GET","/v1/wallets/me",signal, value => value),agreement);
   assert.equal(calls,1);
 });
 
@@ -226,7 +226,7 @@ test("WLT never dispatches an invalid credential or a synchronously abandoned re
   const {readOwner}=await import("./transport.ts");
   let calls=0;
   t.mock.method(globalThis,"fetch",async()=>{calls++;return Response.json(agreement,opts);});
-  await assert.rejects(()=>readOwner(origin,"invalid","GET","/v1/wallets/me",new AbortController().signal),{status:401});
+  await assert.rejects(()=>readOwner(origin,"invalid","GET","/v1/wallets/me",new AbortController().signal, value => value),{status:401});
   const caller=new AbortController();
   const pending=readAgreement(caller.signal);
   caller.abort();
@@ -256,18 +256,18 @@ test("private WLT transport dispatches only contracted read paths and cursor ope
     "/v1/wallets/me/order-payment-allocations/%2e%2e",
     "/v1/merchants/stores/INVALID/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement/"]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), {status:503});
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), {status:503});
   }
-  await assert.rejects(() => readOwner(origin, token, "POST", "/v1/wallets/me", signal), {status:503});
+  await assert.rejects(() => readOwner(origin, token, "POST", "/v1/wallets/me", signal, value => value), {status:503});
   const cursor = Buffer.from("2026-11-20T00:00:00Z|funding-page-00").toString("base64url");
-  await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me", signal, cursor), {status:400});
+  await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me", signal, value => value, cursor), {status:400});
   assert.deepEqual(sent, []);
   const paths = ["/v1/wallets/me", "/v1/wallets/me/transactions",
     "/v1/wallets/me/order-payment-allocations/checkout-0001",
     "/v1/merchants/stores/store-a/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement"];
-  for (const path of paths) await readOwner(origin, token, "GET", path, signal);
-  await readOwner(origin, token, "GET", paths[1], signal, cursor);
+  for (const path of paths) await readOwner(origin, token, "GET", path, signal, value => value);
+  await readOwner(origin, token, "GET", paths[1], signal, value => value, cursor);
   assert.deepEqual(sent, [...paths.map(path => [path, "", "GET"]), [paths[1], "?cursor=" + cursor, "GET"]]);
 });
 
@@ -312,10 +312,10 @@ test("WLT invalid origins, malformed cursor and broken header bridge never admit
     return { status: 200, get headers() { throw new Error("bridge headers"); }, body: null };
   });
   for (const source of ["https://127.0.0.1:3203", "http://127.0.0.1:65536", "http://127.0.0.1:0"]) {
-    await assert.rejects(() => readOwner(source, token, "GET", "/v1/wallets/me", signal), {status:503});
+    await assert.rejects(() => readOwner(source, token, "GET", "/v1/wallets/me", signal, value => value), {status:503});
   }
   for (const cursor of [null, "short", "a".repeat(241)]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me/transactions", signal, cursor), {status:400});
+    await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me/transactions", signal, value => value, cursor), {status:400});
   }
   assert.equal(calls, 0);
   await assert.rejects(() => readAgreement(signal), {status:502});
@@ -354,14 +354,14 @@ test("WLT refuses contradictory framing and declared-length mismatch before publ
 });
 
 test("WLT verifies declared UTF-8 length rather than JavaScript string length", async t => {
-  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const {readCurrentCustomerWallet} = await import("./wallet-read.ts");
   const reply = {actorId:"عميل-أ",currency:"YER",balanceYer:"17",availableYer:"17"};
   const payload = JSON.stringify(reply);
   let response;
   t.mock.method(globalThis,"fetch",async()=>response);
   for (const length of [payload.length, Buffer.byteLength(payload)]) {
     response = fragmentedReply(payload, {...opts.headers,"Content-Length":String(length)});
-    const read = () => readCurrentCustomerWallet(origin,token,new AbortController().signal);
+    const read = () => readCurrentCustomerWallet(origin,token,reply.actorId,new AbortController().signal);
     if (length === payload.length) await assert.rejects(read,{status:502});
     else assert.deepEqual(await read(),reply);
   }
@@ -372,6 +372,7 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
   const paths = [
     "/v1/wallets/me",
     "/v1/wallets/me/transactions",
+    "/v1/captains/me/personal-funding/transactions",
     "/v1/wallets/me/order-payment-allocations/checkout-0001",
     "/v1/merchants/stores/store-a/commercial-agreement",
     "/v1/operators/stores/store-a/commercial-agreement",
@@ -420,14 +421,14 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
     for (const isNative of [false, true]) {
       native = isNative;
       for (raw of bad) {
-        await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 502 }, raw);
+        await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), { status: 502 }, raw);
         assert.equal(last.body.locked, false);
         assert.equal(getEventListeners(signal, "abort").length, 0);
       }
       raw = JSON.stringify(good);
-      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), good);
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal, value => value), good);
       raw = '{"version":20e-1,"fee":0e-9999,"period":30.00,"max":9007199254740991,"literal":"2.00000000000000001","amount":"9007199254740993"}';
-      assert.deepEqual(await readOwner(origin, token, "GET", path, signal), {
+      assert.deepEqual(await readOwner(origin, token, "GET", path, signal, value => value), {
         version: 2, fee: 0, period: 30, max: Number.MAX_SAFE_INTEGER,
         literal: "2.00000000000000001", amount: "9007199254740993",
       });
@@ -436,7 +437,7 @@ test("every WLT owner read rejects ambiguous JSON documents across whole and fra
 });
 
 test("actual loopback WLT read rejects contradictory financial evidence and recovers", async () => {
-  const { readCurrentCustomerWallet } = await import("./wallet-balance.ts");
+  const { readCurrentCustomerWallet } = await import("./wallet-read.ts");
   const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
   const raw = '{"actorId":"wallet-other","actorId":"wallet-one","currency":"YER","balanceYer":"999","balanceYer":"12","availableYer":"12"}';
   let requests = 0;
@@ -450,8 +451,8 @@ test("actual loopback WLT read rejects contradictory financial evidence and reco
   await new Promise((resolve, reject) => { server.once("error", reject); server.listen(0, "127.0.0.1", resolve); });
   const url = "http://127.0.0.1:" + server.address().port;
   try {
-    await assert.rejects(() => readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), { status: 502 });
-    assert.deepEqual(await readCurrentCustomerWallet(url, token, AbortSignal.timeout(2000)), valid);
+    await assert.rejects(() => readCurrentCustomerWallet(url, token, "wallet-one", AbortSignal.timeout(2000)), { status: 502 });
+    assert.deepEqual(await readCurrentCustomerWallet(url, token, "wallet-one", AbortSignal.timeout(2000)), valid);
     assert.equal(requests, 2);
   } finally {
     server.closeAllConnections();
@@ -469,8 +470,8 @@ test("all WLT reads require primitive connection fields without coercion or disp
   const credential = { toString() { coercions++; return token; } };
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
   const reads = [
-    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, signal),
-    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, signal),
+    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, "wallet-one", signal),
+    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, "wallet-one", signal),
     (base, bearer) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, "wallet-one", "checkout-0001", signal),
     (base, bearer) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal),
     (base, bearer) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal),
@@ -484,20 +485,20 @@ test("all WLT reads require primitive connection fields without coercion or disp
     }
   }
   for (const path of [null, ["/v1/wallets/me"], new String("/v1/wallets/me")]) {
-    await assert.rejects(() => readOwner(origin, token, "GET", path, signal), { status: 503 });
+    await assert.rejects(() => readOwner(origin, token, "GET", path, signal, value => value), { status: 503 });
   }
   const { wltOperations } = await import("./generated/wlt-operations.ts");
   const command = wltOperations.recordIsolatedFinanceAgreementProposal.path;
   const target = command.replace("{storeID}", "store-a");
-  await assert.rejects(() => readOwner(origin, token, "POST", target, signal), { status: 503 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal), { status: 503 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal), { status: 401 });
-  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal), { status: 400 });
+  await assert.rejects(() => readOwner(origin, token, "POST", target, signal, value => value), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(object, token, target, "{}", signal, (status, value) => ({ status, value })), { status: 503 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, credential, target, "{}", signal, (status, value) => ({ status, value })), { status: 401 });
+  await assert.rejects(() => requestIsolatedAgreementCommand(origin, token, target, [], signal, (status, value) => ({ status, value })), { status: 400 });
   assert.equal(coercions, 0);
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("all nine WLT financial operations require the owner's authentication challenge", async () => {
+test("all ten WLT financial operations require the owner's authentication challenge", async () => {
   const sdk = await import("./index.ts");
   let challenge;
   let requests = 0;
@@ -521,9 +522,10 @@ test("all nine WLT financial operations require the owner's authentication chall
     collector: "STORE_MANAGED", commissionBasisPoints: 0, fulfillmentModes: ["CUSTOMER_PICKUP"],
     proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
   const operations = [
-    [() => sdk.readCurrentCustomerWallet(url, token, signal()), false],
+    [() => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCustomerWalletTransactions(url, token, signal()), false],
+    [() => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()), false],
+    [() => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()), false],
     [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
     [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
     [() => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()), false],
@@ -555,7 +557,7 @@ test("all nine WLT financial operations require the owner's authentication chall
   }
 });
 
-test("all six WLT read operations require exact admitted rejection evidence", async () => {
+test("all seven WLT read operations require exact admitted rejection evidence", async () => {
   const sdk = await import("./index.ts");
   let current;
   let requests = 0;
@@ -576,9 +578,10 @@ test("all six WLT read operations require exact admitted rejection evidence", as
   const url = "http://127.0.0.1:" + server.address().port;
   const signal = () => AbortSignal.timeout(2000);
   const reads = [
-    () => sdk.readCurrentCustomerWallet(url, token, signal()),
+    () => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCustomerWalletTransactions(url, token, signal()),
+    () => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()),
+    () => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()),
     () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
     () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
     () => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()),
@@ -650,7 +653,7 @@ test("financial owner admission requires original bytes and unambiguous UTF-8 me
 });
 
 test("financial owner byte admission rejects invalid UTF-8 without normalizing it", async t => {
-  const {readCurrentCustomerWallet} = await import("./wallet-balance.ts");
+  const {readCurrentCustomerWallet} = await import("./wallet-read.ts");
   const valid = { actorId: "wallet-one", currency: "YER", balanceYer: "12", availableYer: "12" };
   const prefix = Buffer.from('{"actorId":"wallet-');
   const suffix = Buffer.from('","currency":"YER","balanceYer":"12","availableYer":"12"}');
@@ -658,11 +661,11 @@ test("financial owner byte admission rejects invalid UTF-8 without normalizing i
   t.mock.method(globalThis, "fetch", async () => response);
   for (const bytes of [[0xff], [0xc0,0xaf], [0xed,0xa0,0x80], [0xe2,0x82]]) {
     response = new Response(Buffer.concat([prefix,Buffer.from(bytes),suffix]),opts);
-    await assert.rejects(() => readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)), {status:502});
+    await assert.rejects(() => readCurrentCustomerWallet(origin,token,"wallet-one",AbortSignal.timeout(2000)), {status:502});
     assert.equal(response.body.locked,false);
   }
   response = Response.json(valid,opts);
-  assert.deepEqual(await readCurrentCustomerWallet(origin,token,AbortSignal.timeout(2000)),valid);
+  assert.deepEqual(await readCurrentCustomerWallet(origin,token,"wallet-one",AbortSignal.timeout(2000)),valid);
 });
 
 test("WLT reader finalization cannot replace established success, denial or cancellation", async t => {
@@ -803,4 +806,114 @@ test("Captain funding read binds exact actor and excludes spendability", async t
   const calls = fetch.mock.callCount();
   await assert.rejects(() => read(""), {status:400});
   assert.equal(fetch.mock.callCount(), calls);
+});
+
+test("WLT never admits a response or a dispatch callback after monotonic regression", async t => {
+  const { readOwner, readBrowserOwner } = await import("./transport.ts");
+  let now = 100;
+  let ownerSignal;
+  let cancelled = 0;
+  let calls = 0;
+  t.mock.method(performance, "now", () => now);
+  t.mock.method(globalThis, "fetch", async (_url, init) => {
+    calls++;
+    ownerSignal = init.signal;
+    now = 90;
+    return new Response(new ReadableStream({ cancel() { cancelled++; } }), opts);
+  });
+  const caller = new AbortController();
+  await assert.rejects(readOwner(origin, token, "GET", "/v1/wallets/me", caller.signal, value => value), { status: 503 });
+  assert.equal(ownerSignal.aborted, true);
+  assert.equal(caller.signal.aborted, false);
+  assert.equal(cancelled, 1);
+  now = 100;
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  await assert.rejects(readBrowserOwner("http://wlt.bthwani.localhost:3213", grant, "customer", "/v1/wallets/me", caller.signal, value => value,
+    undefined, () => { now = 90; }), { status: 503 });
+  assert.equal(calls, 1);
+});
+
+test("all WLT native operations settle domain evidence within the original exchange lifetime", async t => {
+  const sdk = await import("./index.ts");
+  const actor = "wallet-one";
+  const balance = {actorId:actor,currency:"YER",balanceYer:"12",availableYer:"12"};
+  const personal = {actorId:actor,currency:"YER",postedPersonalFundingYer:"12"};
+  const history = {actorId:actor,currency:"YER",items:[],hasMore:false,nextCursor:null};
+  const decision = {version:1,proposalOperationId:"proposal-0001",operationId:"decision-0001",decision:"ACCEPTED",reason:"consent"};
+  const proposal = {expectedVersion:0,operationId:"proposal-0001",feeModel:"COMMISSION",collector:"STORE_MANAGED",commissionBasisPoints:0,fulfillmentModes:["CUSTOMER_PICKUP"],proposedEffectiveAt:"2027-01-01T00:00:00Z",reason:"proposal"};
+  const decisionReceipt = {storeId:"store-a",version:1,proposalOperationId:decision.proposalOperationId,operationId:decision.operationId,state:"RECORDED"};
+  const proposalReceipt = {storeId:"store-a",version:1,operationId:proposal.operationId,state:"RECORDED"};
+  const cases = [
+    ["customer balance",s=>sdk.readCurrentCustomerWallet(origin,token,actor,s),balance],
+    ["captain balance",s=>sdk.readCurrentCaptainPersonalFunding(origin,token,actor,s),personal],
+    ["customer history",s=>sdk.readCurrentCustomerWalletTransactions(origin,token,actor,s),history],
+    ["captain history",s=>sdk.readCurrentCaptainPersonalFundingTransactions(origin,token,actor,s),history],
+    ["allocation",s=>sdk.readCurrentCustomerOrderPaymentAllocation(origin,token,actor,"checkout-0001",s),allocation],
+    ["merchant review",s=>sdk.readOwnedMerchantCommercialAgreementReview(origin,token,"store-a",s),agreement],
+    ["operator review",s=>sdk.readOperatorCommercialAgreementReview(origin,token,"store-a",s),agreement],
+    ["merchant decision",s=>sdk.recordIsolatedMerchantAgreementDecision(origin,token,"store-a",decision,s),decisionReceipt,true],
+    ["finance decision",s=>sdk.recordIsolatedFinanceAgreementDecision(origin,token,"store-a",{...decision,decision:"FINANCE_APPROVED"},s),decisionReceipt,true],
+    ["finance proposal",s=>sdk.recordIsolatedFinanceAgreementProposal(origin,token,"store-a",proposal,s),proposalReceipt,true],
+  ];
+  for (const [name, invoke, reply, command] of cases) {
+    await t.test(name, async t => {
+      let elapsed = 0, phase = "current", settlements = 0, requests = 0;
+      let caller = new AbortController();
+      const freeze = Object.freeze;
+      t.mock.method(performance,"now",()=>elapsed);
+      t.mock.method(Object,"freeze", value => {
+        if (value && typeof value === "object" &&
+            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"state")))) {
+          settlements++;
+          if (phase === "deadline") elapsed = 12000;
+          if (phase === "cancel") caller.abort();
+        }
+        return freeze(value);
+      });
+      t.mock.method(globalThis,"fetch",async()=>{requests++;return Response.json(reply,opts);});
+      assert.deepEqual(await invoke(caller.signal),reply);
+      assert.equal(settlements,1);
+      for (phase of ["deadline","cancel"]) {
+        elapsed = 0;
+        caller = new AbortController();
+        await assert.rejects(()=>invoke(caller.signal),command ? {status:503,outcome:"UNCONFIRMED"} : {status:503});
+        assert.equal(getEventListeners(caller.signal,"abort").length,0);
+      }
+      assert.equal(settlements,3);
+      assert.equal(requests,3);
+
+      // Rejection evidence is private too: a definitive rejection cannot
+      // escape after the original lifetime has been withdrawn.
+      const descriptors = Object.getOwnPropertyDescriptors;
+      let denials = 0;
+      t.mock.method(Object, "getOwnPropertyDescriptors", value => {
+        const fields = descriptors(value);
+        if (fields.error?.value === "UNAUTHORIZED") {
+          denials++;
+          if (phase === "deadline") elapsed = 12000;
+          if (phase === "cancel") caller.abort();
+        }
+        return fields;
+      });
+      globalThis.fetch.mock.mockImplementation(async () => {
+        requests++;
+        return Response.json({error:"UNAUTHORIZED"}, {status:401,headers:{...opts.headers,"WWW-Authenticate":'Bearer realm="wlt"'}});
+      });
+      phase = "current";
+      elapsed = 0;
+      caller = new AbortController();
+      await assert.rejects(()=>invoke(caller.signal), command ? {status:401,outcome:"REJECTED"} : {status:401});
+      for (phase of ["deadline","cancel"]) {
+        elapsed = 0;
+        caller = new AbortController();
+        await assert.rejects(()=>invoke(caller.signal),command ? {status:503,outcome:"UNCONFIRMED"} : {status:503});
+        assert.equal(getEventListeners(caller.signal,"abort").length,0);
+      }
+      assert.equal(denials,3);
+      assert.equal(requests,6);
+    });
+  }
 });

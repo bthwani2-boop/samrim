@@ -1,12 +1,23 @@
-import { parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
+import { identitySessionClock, identitySessionExpiryMilliseconds, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 
-/** Presentation check for an Identity-verified session; never an authentication authority. */
+/** Detached presentation evidence; only Identity decides session authority. */
 export type CaptainSessionView = Readonly<VerifiedIdentitySession & { role: "captain" }>;
+type Evidence = Readonly<{ session: CaptainSessionView; expiresAt: number; now: () => number }>;
+
+export function captureCaptainSession(value: unknown, admittedNow?: () => number): Evidence | null {
+  try {
+    const parsed = parseVerifiedIdentitySession(value, admittedNow);
+    if (parsed.role !== "captain") return null;
+    const session = parsed as CaptainSessionView;
+    const expiresAt = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
+    const now = identitySessionClock(session);
+    if (expiresAt === null || expiresAt <= now()) return null;
+    return Object.freeze({ session, expiresAt, now });
+  } catch {
+    return null;
+  }
+}
 
 export function hasActiveCaptainSession(value: unknown): value is CaptainSessionView {
-  try {
-    return parseVerifiedIdentitySession(value).role === "captain";
-  } catch {
-    return false;
-  }
+  return captureCaptainSession(value) !== null;
 }

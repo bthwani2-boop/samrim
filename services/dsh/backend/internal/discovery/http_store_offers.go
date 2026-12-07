@@ -3,10 +3,10 @@ package discovery
 import (
 	"context"
 	"database/sql"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"net/http"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 func (s *Server) visibleStore(ctx context.Context, query func(context.Context, string, ...any) (*sql.Rows, error), id string) (publicStore, error) {
@@ -49,7 +49,7 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 	if includeProfile {
 		// The description and publication decision share the same owner
 		// snapshot. Directory and older detail clients keep the base projection.
-		err = tx.QueryRowContext(ctx, "SELECT description FROM "+pq.QuoteIdentifier(s.Owner.Schema)+".stores WHERE id=$1", id).
+		err = tx.QueryRowContext(ctx, "SELECT description FROM stores WHERE id=$1", id).
 			Scan(&detail.Description)
 		if err != nil {
 			errorJSON(w, 503, "OWNER_UNAVAILABLE")
@@ -60,27 +60,21 @@ func (s *Server) storeDetail(ctx context.Context, w http.ResponseWriter, id stri
 		publicOfferReadError(w, err)
 		return
 	}
-	jsonResponse(w, 200, detail)
+	jsonwire.WriteJSON(w, 200, detail, jsonwire.ErrorResponse)
 }
 
-func (s *Server) visibleOffersFromSQL() string {
-	return ` FROM ` + pq.QuoteIdentifier(s.Owner.Schema) + `.customer_offer_states o WHERE o.eligible`
-}
+const visibleOffersFromSQL = ` FROM customer_offer_states o WHERE o.eligible`
 
-func (s *Server) publicOfferProjectionSQL() string {
-	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer` + s.visibleOffersFromSQL() + " AND o.store_id=$1"
-}
+const publicOfferProjectionSQL = `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer` + visibleOffersFromSQL + " AND o.store_id=$1"
 
 // The list projection also supplies the zero-row readiness probe.
-func (s *Server) publicOffersSQL() string {
-	return `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer,o.store_name,o.city_id,o.vertical_id` + s.visibleOffersFromSQL() + `
+const publicOffersSQL = `SELECT o.id,o.store_id,o.name,o.variant_id,o.price_yer,o.store_name,o.city_id,o.vertical_id` + visibleOffersFromSQL + `
             AND (($1<>'' AND o.store_id=$1) OR ($1='' AND o.relation='MARKETPLACE'
                 AND o.city_id=$7 AND ($8='' OR o.vertical_id=$8)))
             AND o.id>$2
 			AND ($4='' OR strpos(translate(lower(normalize(o.name)), $5, $6),
 				NULLIF(translate(lower(normalize($4)), $5, $6), ''))>0)
 		ORDER BY o.id LIMIT $3`
-}
 
 func scanPublicOffer(scan func(...any) error, extra ...any) (publicOffer, error) {
 	var offer publicOffer
@@ -100,7 +94,7 @@ func (s *Server) offerDetail(ctx context.Context, w http.ResponseWriter, storeID
 		publicOfferReadError(w, err)
 		return
 	}
-	offer, err := scanPublicOffer(tx.QueryRowContext(ctx, s.publicOfferProjectionSQL()+" AND o.id=$2", storeID, offerID).Scan)
+	offer, err := scanPublicOffer(tx.QueryRowContext(ctx, publicOfferProjectionSQL+" AND o.id=$2", storeID, offerID).Scan)
 	if err != nil {
 		publicOfferReadError(w, err)
 		return
@@ -109,7 +103,7 @@ func (s *Server) offerDetail(ctx context.Context, w http.ResponseWriter, storeID
 		publicOfferReadError(w, err)
 		return
 	}
-	jsonResponse(w, http.StatusOK, offer)
+	jsonwire.WriteJSON(w, http.StatusOK, offer, jsonwire.ErrorResponse)
 }
 
 type marketplaceOffer struct {
@@ -119,62 +113,11 @@ type marketplaceOffer struct {
 	VerticalID string      `json:"verticalId"`
 }
 
-type offerListSelection struct {
-	marketplace                         bool
-	kind, city, vertical, search, scope string
-	limit                               int
-	cursor                              pageCursor
-}
-
-// Admit the complete query and cursor scope before opening an owner snapshot.
-func readOfferListSelection(w http.ResponseWriter, r *http.Request, id string) (offerListSelection, bool) {
-	sel := offerListSelection{marketplace: id == "", kind: "offers"}
-	scopeID := id
-	if sel.marketplace {
-		sel.kind = "marketplace-offers"
-		sel.city = r.URL.Query().Get("city_id")
-		if !publicid.Valid(sel.city) {
-			errorJSON(w, 400, "INVALID_CITY")
-			return sel, false
-		}
-		var valid bool
-		sel.vertical, valid = publicVertical(r)
-		if !valid {
-			errorJSON(w, 400, "INVALID_VERTICAL")
-			return sel, false
-		}
-		scopeID = sel.city
-	}
-	var valid bool
-	sel.search, sel.scope, valid = publicSearch(r, scopeID)
-	if !valid {
-		errorJSON(w, 400, "INVALID_SEARCH")
-		return sel, false
-	}
-	if !validPublicListSelectors(r, sel.marketplace) {
-		errorJSON(w, 400, "INVALID_REQUEST")
-		return sel, false
-	}
-	sel.limit, valid = limitParam(r)
-	if !valid {
-		errorJSON(w, 400, "INVALID_LIMIT")
-		return sel, false
-	}
-	if sel.marketplace {
-		sel.scope = scopedStoreCursor(sel.scope, sel.vertical)
-	}
-	var err error
-	sel.cursor, err = readPublicCursor(r, sel.kind, sel.scope)
-	if err != nil {
-		cursorError(w, err)
-		return sel, false
-	}
-	return sel, true
-}
-
-func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, id string) {
-	sel, ok := readOfferListSelection(w, r, id)
-	if !ok {
+func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.Request, route publicRoute) {
+	id := route.storeID
+	sel, code := readPublicListSelection(r.URL.RawQuery, route.kind, id)
+	if code != "" {
+		errorJSON(w, 400, code)
 		return
 	}
 	tx, err := s.Owner.viewTx(ctx)
@@ -183,7 +126,7 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 		return
 	}
 	defer tx.Rollback()
-	if !sel.marketplace {
+	if id != "" {
 		if _, err = s.visibleStore(ctx, tx.QueryContext, id); err != nil {
 			publicOfferReadError(w, err)
 			return
@@ -213,8 +156,8 @@ func (s *Server) listOffers(ctx context.Context, w http.ResponseWriter, r *http.
 
 // Search, cursor and paging are bound values. All rows are read and closed
 // before the snapshot commits; partial pages never leave the owner.
-func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string, sel offerListSelection) ([]marketplaceOffer, error) {
-	rows, err := tx.QueryContext(ctx, s.publicOffersSQL(), id, after, sel.limit+1, sel.search, searchArabicVariants, searchArabicReplacements, sel.city, sel.vertical)
+func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string, sel publicListSelection) ([]marketplaceOffer, error) {
+	rows, err := tx.QueryContext(ctx, publicOffersSQL, id, after, sel.limit+1, sel.search, searchArabicVariants, searchArabicReplacements, sel.city, sel.vertical)
 	if err != nil {
 		return nil, err
 	}
@@ -234,19 +177,19 @@ func (s *Server) readOfferPage(ctx context.Context, tx *sql.Tx, id, after string
 	return items, rows.Close()
 }
 
-func writeOfferPage(w http.ResponseWriter, sel offerListSelection, items []marketplaceOffer, rev int64) {
+func writeOfferPage(w http.ResponseWriter, sel publicListSelection, items []marketplaceOffer, rev int64) {
 	next := ""
 	if len(items) > sel.limit {
 		items = items[:sel.limit]
 		next = makeCursor(pageCursor{Kind: sel.kind, Scope: sel.scope, After: items[sel.limit-1].Offer.ID, Revision: rev})
 	}
-	if sel.marketplace {
-		jsonResponse(w, 200, page[marketplaceOffer]{Items: items, Revision: rev, NextCursor: next})
+	if sel.kind == "marketplace-offers" {
+		jsonwire.WriteJSON(w, 200, page[marketplaceOffer]{Items: items, Revision: rev, NextCursor: next}, jsonwire.ErrorResponse)
 		return
 	}
 	offers := make([]publicOffer, 0, len(items))
 	for _, hit := range items {
 		offers = append(offers, hit.Offer)
 	}
-	jsonResponse(w, 200, page[publicOffer]{Items: offers, Revision: rev, NextCursor: next})
+	jsonwire.WriteJSON(w, 200, page[publicOffer]{Items: offers, Revision: rev, NextCursor: next}, jsonwire.ErrorResponse)
 }

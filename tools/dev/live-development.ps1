@@ -1,8 +1,8 @@
 #Requires -Version 7.2
 param([switch]$Once)
 
-# pnpm/Expo/Next.js own the runtimes. This file integrates Surface launch,
-# the three owner API forwards and Android reconnect only.
+# Native tools own application execution on demand. This file maintains shared connections,
+# existing backend containers and native Watch, and observes application ownership.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -168,125 +168,318 @@ function Start-Forward($Ssh) {
     [pscustomobject]@{ Process = $process; ErrorRead = $process.StandardError.ReadToEndAsync() }
 }
 
-function Get-HttpReady([int]$Port, [string]$Path) {
+function Get-OwnerHealthReady([int]$Port) {
     try {
-        $response = Invoke-WebRequest -Uri "http://localhost:$Port$Path" -TimeoutSec 3 -SkipHttpErrorCheck -NoProxy
-        if ($response.StatusCode -ne 200) { return $false }
-        if ($Path -eq '/status') {
-            $content = if ($response.Content -is [byte[]]) { [Text.Encoding]::UTF8.GetString($response.Content) } else { $response.Content }
-            return $content -match 'packager-status:running'
-        }
-        return $true
+        # Observe only the admitted IPv4 listener's original health endpoint.
+        $response = Invoke-WebRequest -Uri "http://127.0.0.1:$Port/health" -TimeoutSec 3 -SkipHttpErrorCheck -NoProxy -MaximumRedirection 0
+        return ($response.StatusCode -eq 200)
     } catch { return $false }
 }
 
-function Open-AndroidApp($Adb, $Device, $App) {
-    # Expo SDK 58 supplies the development-client URL; do not invent a scheme.
-    $link = Invoke-RestMethod -Uri "http://127.0.0.1:$($App.Port)/_expo/open?platform=android&runtime=custom" -TimeoutSec 5 -NoProxy
-    if ($link.appId -cne $App.AppId -or $link.runtime -ne 'custom' -or
-        $link.url -notmatch '^[a-zA-Z][a-zA-Z0-9+.-]*://[^\s''"<>]+$') {
-        throw "Expo launch identity mismatch: $($App.Folder)"
-    }
-    $expectedUrl = [regex]::Escape([uri]::EscapeDataString("http://127.0.0.1:$($App.Port)"))
-    if ($link.url -notmatch "[?&]__expo_url=$expectedUrl(?:&|$)") { throw "Expo launch origin mismatch: $($App.Folder)" }
-    $installed = & $Adb -s $Device shell pm path $App.AppId 2>$null
-    if ($LASTEXITCODE -ne 0 -or !($installed -match '^package:')) { throw "Missing installed development client: $($App.Folder)" }
-    $result = & $Adb -s $Device shell am start -W -a android.intent.action.VIEW -d "'$($link.url)'" -p $App.AppId 2>&1
-    if ($LASTEXITCODE -ne 0 -or !($result -match '^Status:\s+ok\s*$') -or ($result -match 'Error:|Exception')) {
-        throw "Android launch not confirmed: $($App.Folder)"
+# Native Windows Task Scheduler owns Chrome startup at logon and on demand.
+function Get-DevelopmentChromeConfiguration($Operator) {
+    $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
+    $developmentProfile = Join-Path $env:LOCALAPPDATA 'BThwani\Chrome-Development'
+    $url = "http://localhost:$($Operator.Port)/"
+    [pscustomobject]@{
+        TaskName = 'BThwani-Chrome-Development'
+        Executable = $chrome
+        Profile = $developmentProfile
+        Port = 9222
+        Endpoint = 'http://127.0.0.1:9222'
+        Url = $url
+        Arguments = ('--remote-debugging-port=9222 --user-data-dir="{0}" --no-first-run --no-default-browser-check {1}' -f $developmentProfile,$url)
     }
 }
 
-function Get-ChromeProfileDirectory($ProfileCache, [string]$Account) {
-    if ([string]::IsNullOrWhiteSpace($Account)) { throw 'Configure the local BTHWANI_OPERATOR_CHROME_ACCOUNT user environment variable.' }
-    $profiles = @($ProfileCache.PSObject.Properties | Where-Object { $_.Value.user_name -ieq $Account })
-    if ($profiles.Count -ne 1 -or $profiles[0].Name -notmatch '^(Default|Profile \d+)$') {
-        throw 'The configured Chrome account must match exactly one existing standard profile.'
+function Get-DevelopmentChromeState($Config, $Task, $Processes, $Listeners, [int]$SessionId) {
+    if (!$Task) { return 'task missing; explicit setup required' }
+    if ($Task.Actions.Count -ne 1 -or
+        $Task.Actions[0].Execute -ine $Config.Executable -or
+        $Task.Actions[0].Arguments -cne $Config.Arguments -or
+        $Task.Settings.MultipleInstances.ToString() -ne 'IgnoreNew' -or
+        $Task.Principal.LogonType.ToString() -ne 'Interactive' -or
+        $Task.State.ToString() -notin 'Ready', 'Running') { return 'conflict' }
+    $bindings = @($Listeners | Where-Object LocalPort -eq $Config.Port)
+    $pattern = '--user-data-dir=(?:"' + [regex]::Escape($Config.Profile) + '"|' +
+        [regex]::Escape($Config.Profile) + ')(?:\s|$)'
+    $owners = @($Processes | Where-Object {
+        $_.Name -ieq 'chrome.exe' -and $_.CommandLine -notmatch '(?:^|\s)--type=' -and $_.CommandLine -match $pattern
+    })
+    if ($owners.Count -gt 1) { return 'conflict' }
+    if (!$owners.Count) {
+        if ($bindings.Count) { return 'conflict' }
+        if ($Task.State.ToString() -eq 'Running') { return 'starting' }
+        return 'missing'
     }
-    return $profiles[0].Name
+    $owner = $owners[0]
+    $expected = '"' + $Config.Executable + '" ' + $Config.Arguments
+    if ($owner.ExecutablePath -ine $Config.Executable -or $owner.SessionId -ne $SessionId -or
+        $owner.CommandLine -cne $expected) { return 'conflict' }
+    if (!$bindings.Count) { return 'starting' }
+    if (@($bindings | Where-Object {
+        $_.OwningProcess -ne $owner.ProcessId -or $_.LocalAddress -notin '127.0.0.1', '::1'
+    }).Count -or !(@($bindings | Where-Object LocalAddress -eq '127.0.0.1').Count)) { return 'conflict' }
+    return 'ready'
 }
 
-function Open-OperatorWeb($Operator) {
-    $account = [Environment]::GetEnvironmentVariable('BTHWANI_OPERATOR_CHROME_ACCOUNT', 'User')
-    $chromeRoot = Join-Path $env:LOCALAPPDATA 'Google/Chrome/User Data'
-    $state = Get-Content (Join-Path $chromeRoot 'Local State') -Raw | ConvertFrom-Json
-    $profile = Get-ChromeProfileDirectory $state.profile.info_cache $account
-    if (!(Test-Path -LiteralPath (Join-Path $chromeRoot $profile) -PathType Container)) {
-        throw 'The configured Chrome profile directory is missing.'
+function Get-DevelopmentChromeObservation($Config, $Processes, $Listeners, [int]$SessionId) {
+    $task = Get-ScheduledTask -TaskName $Config.TaskName -TaskPath '\' -ErrorAction SilentlyContinue
+    $state = Get-DevelopmentChromeState $Config $task $Processes $Listeners $SessionId
+    if ($state -ne 'ready') { return $state }
+    $version = Invoke-RestMethod "$($Config.Endpoint)/json/version" -NoProxy -MaximumRedirection 0 -TimeoutSec 3
+    if ($version.Browser -notmatch '^Chrome/' -or $version.webSocketDebuggerUrl -notmatch '^ws://127\.0\.0\.1:9222/devtools/browser/') {
+        return 'CDP identity not confirmed'
     }
-    $chrome = @(
-        (Join-Path $env:ProgramFiles 'Google/Chrome/Application/chrome.exe')
-        (Join-Path $env:LOCALAPPDATA 'Google/Chrome/Application/chrome.exe')
-    ) | Where-Object { Test-Path -LiteralPath $_ -PathType Leaf } | Select-Object -First 1
-    if (!$chrome) { throw 'Google Chrome is not installed in its standard location.' }
-    $info = [Diagnostics.ProcessStartInfo]::new($chrome)
+    return 'CDP ready; open owned contexts on demand'
+}
+
+function Get-ComposeArguments {
+    '--context'; 'bthwani-lenovo'; 'compose'; '--project-name'; 'bthwani-live'
+    '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
+}
+
+function Get-ComposeWatchArguments {
+    Get-ComposeArguments
+    'watch'; '--no-up'; '--prune=false'; 'identity'; 'dsh'; 'wlt'
+}
+
+# The selected executable comes from Docker's own CLI plugin inventory.
+# Do not infer it from a process name, a directory convention or argv[0].
+function Read-ComposePluginPath([string]$Json) {
+    $plugins = ConvertFrom-Json -InputObject $Json -NoEnumerate
+    if ($plugins -isnot [array]) { throw 'Invalid Docker client plugin inventory' }
+    $selected = @($plugins | Where-Object { $_.Name -ceq 'compose' })
+    if ($selected.Count -ne 1) { throw 'Docker Compose selection is absent or ambiguous' }
+    $path = $selected[0].Path
+    if ($path -isnot [string] -or !$path -or $selected[0].Err -or
+        ![IO.Path]::IsPathFullyQualified($path) -or
+        [IO.Path]::GetFileName($path) -ine 'docker-compose.exe' -or
+        [IO.Path]::GetFullPath($path) -ine $path) {
+        throw 'Invalid selected Docker Compose executable'
+    }
+    return $path
+}
+
+function Get-ComposeWatchState($Processes, [string]$Docker, [string]$ComposePlugin) {
+    if (!$Docker -or !$ComposePlugin) { return 'unverified' }
+    $related = @($Processes | Where-Object {
+        $_.Name -in 'docker.exe','docker-compose.exe' -and
+        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+        $_.CommandLine -match '(?:^|\s)(?:watch|--watch)(?:\s|$)'
+    })
+    if (!$related.Count) { return 'missing' }
+    $tail = (Get-ComposeWatchArguments) -join ' '
+    $native = @($related | Where-Object {
+        $_.Name -ieq 'docker.exe' -and $_.ExecutablePath -ieq $Docker -and
+        $_.ProcessId -gt 0 -and
+        ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
+    })
+    if ($native.Count -ne 1) { return 'conflict' }
+    if ($related.Count -eq 1) { return 'starting' }
+    $plugin = @($related | Where-Object {
+        $_.Name -ieq 'docker-compose.exe' -and $_.ExecutablePath -ieq $ComposePlugin -and
+        $_.ProcessId -gt 0 -and $_.ProcessId -ne $native[0].ProcessId -and
+        $_.ParentProcessId -eq $native[0].ProcessId -and
+        ([regex]::Match([string]$_.CommandLine, '^(?:"[^"]+"|\S+)\s+(.+)$').Groups[1].Value) -ceq $tail
+    })
+    if ($related.Count -eq 2 -and $plugin.Count -eq 1) { return 'ready' }
+    return 'conflict'
+}
+function Get-ComposeStartPlan($Rows, [string]$Directory) {
+    $required = @('postgres','identity','dsh','wlt')
+    $optional = @('mailpit','payment-mock')
+    $rows = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
+    $start = @()
+    $waiting = $false
+    foreach ($row in $rows) {
+        if ($row.Project -cne 'bthwani-live' -or $row.Service -cnotin ($required + $optional) -or
+            $row.Name -cne "bthwani-live-$($row.Service)-1" -or
+            "com.docker.compose.project.working_dir=$Directory" -notin ($row.Labels -split ',') -or
+            'com.docker.compose.oneoff=False' -notin ($row.Labels -split ',') -or
+            @($rows | Where-Object Service -ceq $row.Service).Count -ne 1) {
+            return [pscustomobject]@{ State = 'conflict'; Start = @() }
+        }
+        if ($row.State -eq 'running' -and $row.Health -eq 'healthy') { continue }
+        if ($row.State -eq 'exited' -and $row.ExitCode -in 0,143) { $start += $row.Service; continue }
+        if ($row.State -eq 'restarting' -or ($row.State -eq 'running' -and $row.Health -eq 'starting')) {
+            $waiting = $true; continue
+        }
+        return [pscustomobject]@{ State = 'needs native diagnosis'; Start = @() }
+    }
+    if (@($required | Where-Object { $_ -cnotin $rows.Service }).Count) {
+        return [pscustomobject]@{ State = 'missing provisioned container; explicit owner procedure required'; Start = @() }
+    }
+    if ($waiting) { return [pscustomobject]@{ State = 'waiting for native readiness'; Start = @() } }
+    [pscustomobject]@{ State = $(if ($start.Count) { 'start' } else { 'ready' }); Start = $start }
+}
+
+function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture) {
+    $info = [Diagnostics.ProcessStartInfo]::new($Docker)
+    $info.WorkingDirectory = $root
     $info.UseShellExecute = $false
-    $info.ArgumentList.Add("--profile-directory=$profile")
-    $info.ArgumentList.Add("http://localhost:$($Operator.Port)/")
+    $info.RedirectStandardOutput = [bool]$Capture
+    $info.RedirectStandardError = [bool]$Capture
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($info)
-    $process.Dispose()
+    [pscustomobject]@{
+        Process = $process; Since = [datetime]::UtcNow
+        Output = $(if ($Capture) { $process.StandardOutput.ReadToEndAsync() })
+        ErrorRead = $(if ($Capture) { $process.StandardError.ReadToEndAsync() })
+    }
 }
 
-function Start-LiveDevelopment {
-    if (!$IsWindows) { throw 'The daily connected-device development environment is on Surface (Windows).' }
+function New-ComposeSession {
+    [pscustomobject]@{
+        Inventory = $null; InventoryKind = $null; PluginPath = $null
+        Startup = $null; Watch = $null; NextProbe = [datetime]::MinValue
+        Blocked = $false; State = 'not checked'
+    }
+}
+
+function Update-ComposeSession($Session, $Processes, [string]$Docker) {
+    if (!$Docker -or !(Test-Path -LiteralPath (Join-Path $root 'infra/.env.live') -PathType Leaf)) {
+        $Session.State = 'Docker CLI or private live configuration unavailable'; return
+    }
+    if ($Session.Watch -and $Session.Watch.Process.HasExited) {
+        $Session.Watch.Process.Dispose(); $Session.Watch = $null
+        $Session.Blocked = $true
+        $Session.State = 'Watch exited; inspect native output and reconcile missed changes before restarting pnpm dev'
+    }
+    if ($Session.Startup) {
+        if (!$Session.Startup.Process.HasExited) { $Session.State = 'starting existing containers'; return }
+        $code = $Session.Startup.Process.ExitCode
+        $Session.Startup.Process.Dispose(); $Session.Startup = $null
+        if ($code -ne 0) {
+            $Session.Blocked = $true; $Session.State = 'Compose start failed; inspect native output'; return
+        }
+        $Session.NextProbe = [datetime]::MinValue
+    }
+    if ($Session.Blocked) { return }
+    # The observation slot owns both native read-only phases. Refresh the
+    # selected plugin before each container inventory; never act on old selection.
+    if ($Session.Inventory) {
+        $job = $Session.Inventory
+        $kind = $Session.InventoryKind
+        if (!$job.Process.HasExited) {
+            if (([datetime]::UtcNow - $job.Since).TotalSeconds -lt 15) { return }
+            $job.Process.Kill($true)
+            $job.Process.Dispose(); $Session.Inventory = $null
+            $Session.InventoryKind = $null; $Session.PluginPath = $null
+            $Session.State = 'Docker observation timed out'; $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15); return
+        }
+        $code = $job.Process.ExitCode
+        $output = $job.Output.GetAwaiter().GetResult()
+        $errorText = $job.ErrorRead.GetAwaiter().GetResult()
+        $job.Process.Dispose(); $Session.Inventory = $null; $Session.InventoryKind = $null
+        $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15)
+        if ($code -ne 0) {
+            $Session.PluginPath = $null
+            $Session.State = 'Docker observation unavailable'
+            if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited' -or
+                $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted') {
+                $Session.Blocked = $true; $Session.State = 'Docker observation rejected; inspect native CLI before restarting pnpm dev'
+            }
+            return
+        }
+        if ($kind -ceq 'plugin') {
+            try { $Session.PluginPath = Read-ComposePluginPath $output }
+            catch {
+                $Session.PluginPath = $null; $Session.Blocked = $true
+                $Session.State = 'Native Compose executable selection unverified'; return
+            }
+            $Session.Inventory = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--format','json')) -Capture
+            $Session.InventoryKind = 'containers'
+            $Session.State = 'checking existing native containers'; return
+        }
+        if ($kind -cne 'containers' -or !$Session.PluginPath) {
+            $Session.Blocked = $true; $Session.State = 'Invalid native Docker observation sequence'; return
+        }
+        try {
+            $rows = @(($output -split '\r?\n') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
+            $plan = Get-ComposeStartPlan $rows (Join-Path $root 'infra')
+        } catch { $Session.Blocked = $true; $Session.State = 'Invalid native Compose inventory'; return }
+        $watchState = Get-ComposeWatchState $Processes $Docker $Session.PluginPath
+        if ($watchState -in 'conflict','unverified') {
+            $Session.State = 'conflicting or unverified Watch; no duplicate started'; return
+        }
+        $Session.State = $plan.State
+        if ($plan.State -in 'start','ready' -and $watchState -eq 'missing') {
+            $mutations = @($Processes | Where-Object {
+                $_.Name -in 'docker.exe','docker-compose.exe' -and
+                $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+                $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create)(?:\s|$)'
+            })
+            if ($mutations.Count) { $Session.State = 'Native Compose operation active; no competing mutation'; return }
+        }
+        if ($plan.State -eq 'start') {
+            if ($watchState -ne 'missing') { $Session.State = 'Watch active; stopped service requires native diagnosis'; return }
+            $Session.Startup = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','start','--wait','--wait-timeout','45') + $plan.Start)
+            $Session.State = 'starting existing containers'; return
+        }
+        if ($plan.State -eq 'ready') {
+            if ($watchState -eq 'missing' -and !$Session.Watch) {
+                Write-Warning 'Watch --no-up monitors future edits; reconcile source changes missed while Watch was absent using the native owner procedure.'
+                $Session.Watch = Start-NativeCompose $Docker (Get-ComposeWatchArguments)
+                $Session.State = 'starting native Watch'
+            } else { $Session.State = "containers ready; Watch $watchState" }
+        }
+        return
+    }
+    if ([datetime]::UtcNow -ge $Session.NextProbe) {
+        $Session.PluginPath = $null
+        $Session.Inventory = Start-NativeCompose $Docker @('--context','bthwani-lenovo','info','--format','{{json .ClientInfo.Plugins}}') -Capture
+        $Session.InventoryKind = 'plugin'
+        $Session.State = 'checking native Compose executable selection'
+    }
+}
+function Invoke-LiveConnections([switch]$Once) {
     $apps = @(Get-AppDefinitions)
-    $ports = @($apps | Where-Object Mobile | ForEach-Object Port) + $apiPorts
-    $allPorts = @($apps.Port) + $apiPorts
+    $mobileApps = @($apps | Where-Object Mobile)
+    $ports = @($mobileApps.Port) + $apiPorts
+    $browserConfig = Get-DevelopmentChromeConfiguration ($apps | Where-Object Folder -eq 'control-panel')
+    $browserSession = (Get-Process -Id $PID).SessionId
+    $allPorts = @($apps.Port) + $apiPorts + @($browserConfig.Port)
     if (@($allPorts | Select-Object -Unique).Count -ne $allPorts.Count) { throw 'Duplicate development port' }
     $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
-    $pnpm = (Get-Command pnpm.cmd -ErrorAction Stop).Source
     $node = (Get-Command node.exe -ErrorAction Stop).Source
-    $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
-    $acquired = $false
+    $docker = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
+    $forward = $null
+    $compose = New-ComposeSession
     try {
-        try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
-        if (!$acquired) { Write-Host 'The live development connection session is already active.'; return }
         $reported = @{}
         function Report-State($Key, $Value) {
             if ($reported[$Key] -ne $Value) { Write-Host "$Key : $Value"; $reported[$Key] = $Value }
         }
-        $starts = @{}
-        $launchers = @{}
-        $opened = @{}
         $selectedDevice = $env:ANDROID_SERIAL
-        $forward = $null
         $sshBlocked = $false
         $nextForward = [datetime]::MinValue
-        $browserOpened = $false
         do {
-            $processes = @(Get-CimInstance Win32_Process)
-            $listeners = @(Get-NetTCPConnection -State Listen | Where-Object LocalPort -in $allPorts)
-            $states = @{}
-            $missing = @()
+            # Never launch into ambiguous ownership. Transient inventory errors
+            # defer only this iteration; no process is killed or replaced.
+            try {
+                $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+                $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -in $allPorts)
+                Report-State 'Local process inventory' 'available'
+            } catch {
+                Report-State 'Local process inventory' 'unavailable; no ownership-dependent writes'
+                if ($Once) { throw }
+                Start-Sleep -Seconds 5
+                continue
+            }
             foreach ($app in $apps) {
                 $state = Get-AppState $app $processes $listeners $node
-                $states[$app.Folder] = $state
                 Report-State $app.Folder $state
-                $launcher = $launchers[$app.Folder]
-                if ($launcher -and $launcher.HasExited) {
-                    $launcher.Dispose()
-                    $launchers.Remove($app.Folder)
-                    $launcher = $null
-                }
-                if ($state -eq 'missing' -and !$launcher) {
-                    if ([int]$starts[$app.Folder] -lt 2) { $missing += $app }
-                    else { Report-State "$($app.Folder) startup" 'retry budget exhausted; inspect native pnpm output' }
-                }
             }
-            foreach ($app in $missing) {
-                # Independent native pnpm processes: a slow or failed start cannot duplicate another app.
-                $starts[$app.Folder] = [int]$starts[$app.Folder] + 1
-                try {
-                    $launchers[$app.Folder] = Start-Process -FilePath $pnpm -ArgumentList @('--filter', $app.Name, 'run', 'dev') -WorkingDirectory $root -PassThru
-                } catch { Report-State "$($app.Folder) startup" 'native pnpm launch failed; inspect the executable and console' }
-            }
+            # Maintain one admitted SSH forward. Never retry a known security,
+            # authentication, host-key or otherwise unclassified denial.
             if ($forward -and $forward.Process.HasExited) {
                 $errorText = $forward.ErrorRead.GetAwaiter().GetResult()
                 if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited|forwarding disabled' -or
                     ($forward.Process.ExitCode -ne 0 -and $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted')) {
                     $sshBlocked = $true
-                    Write-Warning 'SSH failed with a non-transient or unclassified error; inspect the native SSH connection before retrying.'
+                    Write-Warning 'SSH blocked by a non-transient or unclassified error; inspect the native connection.'
                 }
                 $forward.Process.Dispose()
                 $forward = $null
@@ -299,23 +492,15 @@ function Start-LiveDevelopment {
                     try { $forward = Start-Forward $ssh }
                     catch {
                         $sshBlocked = $true
-                        Report-State 'Owner SSH startup' 'native SSH launch failed; inspect the executable and configuration'
+                        Report-State 'Owner SSH startup' 'native launch failed; inspect executable and configuration'
                     }
                 } else { Report-State 'Owner SSH startup' 'ssh.exe not installed' }
             }
-            if ($forwardState -eq 'ready') {
-                foreach ($port in $apiPorts) { Report-State "API $port" $(if (Get-HttpReady $port '/health') { 'HTTP 200' } else { 'unavailable' }) }
-            }
-            if (!$browserOpened -and $states['control-panel'] -eq 'ready') {
-                $operator = $apps | Where-Object Folder -eq 'control-panel'
-                # The verified listener owns the route; Chrome may display its initial compile
-                # or an application error without delaying the other development surfaces.
-                try {
-                    Open-OperatorWeb $operator
-                    $browserOpened = $true
-                    Report-State 'Operator Web' 'Chrome profile opened'
-                } catch { Report-State 'Operator Web' $_.Exception.Message }
-            }
+            # Observe the native Chrome task; never open or focus a work surface implicitly.
+            try {
+                $browserState = Get-DevelopmentChromeObservation $browserConfig $processes $listeners $browserSession
+                Report-State 'Development Web' $browserState
+            } catch { Report-State 'Development Web' 'CDP unavailable; inspect the native Chrome task' }
             if ($adb) {
                 $deviceLines = @(& $adb devices 2>$null)
                 $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }
@@ -324,7 +509,9 @@ function Start-LiveDevelopment {
                     Report-State 'Android' 'authorized device connected'
                     $lines = @(& $adb -s $device reverse --list 2>$null)
                     if ($LASTEXITCODE -eq 0) {
-                        foreach ($item in @(Get-ReversePlan $lines $ports)) {
+                        $initialPlan = @(Get-ReversePlan $lines $ports)
+                        # Re-establish only missing forwards, never launch an application.
+                        foreach ($item in $initialPlan) {
                             if ($item.State -eq 'missing') {
                                 & $adb -s $device reverse --no-rebind "tcp:$($item.Port)" "tcp:$($item.Port)" 2>$null | Out-Null
                             }
@@ -333,27 +520,46 @@ function Start-LiveDevelopment {
                         if ($LASTEXITCODE -eq 0) {
                             $plan = @(Get-ReversePlan $lines $ports)
                             foreach ($item in $plan) { Report-State "ADB $($item.Port)" $item.State }
-                            foreach ($app in @($apps | Where-Object Mobile)) {
-                                $key = "$device/$($app.Folder)"
-                                if ($opened[$key] -or $states[$app.Folder] -ne 'ready' -or
-                                    @($plan | Where-Object { $_.Port -in (@($app.Port) + $apiPorts) -and $_.State -ne 'ready' }).Count) { continue }
-                                if (!(Get-HttpReady $app.Port '/status')) { continue }
-                                try {
-                                    Open-AndroidApp $adb $device $app
-                                    $opened[$key] = $true
-                                    Report-State "$($app.Folder) Android" 'opened'
-                                } catch { Report-State "$($app.Folder) Android" $_.Exception.Message }
-                            }
-                        }
-                    }
-                } else { Report-State 'Android' 'waiting for one authorized device (ANDROID_SERIAL selects among multiple)' }
+                        } else { Report-State 'ADB forwards' 'unavailable' }
+                    } else { Report-State 'ADB forwards' 'unavailable' }
+                } else { Report-State 'Android' 'waiting for authorized selected device' }
             } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
+            # Native Compose commands run independently of app/SSH/ADB startup.
+            try {
+                Update-ComposeSession $compose $processes $docker
+                Report-State 'Docker' $compose.State
+            } catch {
+                $compose.Blocked = $true
+                Report-State 'Docker' 'native integration failed; inspect native CLI'
+            }
+            # Health is observational and does not block starting independent apps.
+            foreach ($port in $apiPorts) {
+                Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
+            }
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
+    } finally {
+        # Dispose process handles; do not stop healthy native runtimes.
+        if ($forward) { $forward.Process.Dispose() }
+        if ($compose.Inventory -and !$compose.Inventory.Process.HasExited) { $compose.Inventory.Process.Kill($true) }
+        foreach ($job in @($compose.Inventory, $compose.Startup, $compose.Watch)) {
+            if ($job) { $job.Process.Dispose() }
+        }
+    }
+}
+
+function Start-LiveDevelopment([switch]$Once) {
+    if (!$IsWindows) { throw 'The daily connected-device development environment is on Surface (Windows).' }
+    $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
+    $acquired = $false
+    try {
+        try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }
+        if (!$acquired) { Write-Host 'The live development connection session is already active.'; return }
+        Invoke-LiveConnections -Once:$Once
     } finally {
         if ($acquired) { $mutex.ReleaseMutex() }
         $mutex.Dispose()
     }
 }
 
-if ($MyInvocation.InvocationName -ne '.') { Start-LiveDevelopment }
+if ($MyInvocation.InvocationName -ne '.') { Start-LiveDevelopment -Once:$Once }

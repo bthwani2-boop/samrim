@@ -4,9 +4,11 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"math"
 	"net/http"
 	"net/url"
-	"strconv"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 )
 
 type offerEstimate struct {
@@ -23,9 +25,8 @@ func estimateQuantity(rawQuery string) (int64, bool) {
 	if err != nil || len(parameters) != 1 || len(parameters["quantity"]) != 1 {
 		return 0, false
 	}
-	raw := parameters.Get("quantity")
-	quantity, err := strconv.ParseInt(raw, 10, 32)
-	return quantity, err == nil && quantity > 0 && strconv.FormatInt(quantity, 10) == raw
+	quantity, valid := jsonwire.ParseCanonicalNonnegativeInt64(parameters.Get("quantity"))
+	return quantity, valid && quantity > 0 && quantity <= math.MaxInt32
 }
 
 func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *http.Request, storeID, offerID string) {
@@ -47,9 +48,9 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 	result := offerEstimate{StoreID: storeID, OfferID: offerID, Quantity: quantity}
 	var available bool
 	// The estimate shares the same Store, product and Offer eligibility as listing.
-	query := `SELECT o.variant_id, o.price_yer::text,
+	const query = `SELECT o.variant_id, o.price_yer::text,
 		(o.price_yer::numeric * $3::integer)::text, o.stock_units >= $3::integer` +
-		s.visibleOffersFromSQL() + " AND o.store_id=$1 AND o.id=$2"
+		visibleOffersFromSQL + " AND o.store_id=$1 AND o.id=$2"
 	if err := tx.QueryRowContext(ctx, query, storeID, offerID, quantity).
 		Scan(&result.VariantID, &result.UnitYER, &result.SubtotalYER, &available); err != nil {
 		publicOfferReadError(w, err)
@@ -63,7 +64,7 @@ func (s *Server) estimateOffer(ctx context.Context, w http.ResponseWriter, r *ht
 		errorJSON(w, http.StatusConflict, "INSUFFICIENT_AVAILABLE_QUANTITY")
 		return
 	}
-	jsonResponse(w, http.StatusOK, result)
+	jsonwire.WriteJSON(w, http.StatusOK, result, jsonwire.ErrorResponse)
 }
 
 func publicOfferReadError(w http.ResponseWriter, err error) {

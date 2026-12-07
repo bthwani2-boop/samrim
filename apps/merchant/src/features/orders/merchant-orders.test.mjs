@@ -1,9 +1,13 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
 import { createMerchantOrders } from "./merchant-orders.ts";
 
 const id = "order-" + "a".repeat(32);
 const other = "order-" + "b".repeat(32);
+const firstTarget = { kind: "list" };
+const secondTarget = { kind: "list", after: id, previous: firstTarget };
 function fixture() {
   const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
@@ -12,8 +16,8 @@ function fixture() {
   const listeners = new Set();
   const source = { getSnapshot: () => state, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
   const calls = [];
-  const owner = createMerchantOrders("actor-a", "store-a", (target, signal) =>
-    new Promise((resolve, reject) => calls.push({ target, signal, resolve, reject })));
+  const owner = createMerchantOrders("actor-a", "store-a", (target, signal, receipt) =>
+    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve, reject })));
   const close = owner.bindWorkspace(source);
   return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
 }
@@ -25,6 +29,51 @@ const detail = (orderId = id) => ({ kind: "detail", preparation: {
   orderId, storeId: "store-a", fulfillmentMode: "CUSTOMER_PICKUP", stage: "CREATED", version: 1,
 } });
 const settle = async () => { await Promise.resolve(); await Promise.resolve(); };
+
+test("exact lookup reads orders outside the current page and returns to the same directory position", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  const first = owner.getSnapshot();
+  owner.next(first);
+  calls[1].resolve(page([], null)); await settle();
+  const second = owner.getSnapshot();
+  owner.lookup(first, other);
+  owner.lookup(second, `${other}x`);
+  owner.open(second, other);
+  assert.equal(calls.length, 2);
+  owner.lookup(second, other);
+  owner.lookup(second, id);
+  assert.equal(calls.length, 3);
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, returnTo: secondTarget });
+  calls[2].resolve(detail(other)); await settle();
+  assert.equal(owner.getSnapshot().content.preparation.orderId, other);
+  owner.back(owner.getSnapshot());
+  assert.deepEqual(calls[3].target, secondTarget);
+});
+
+test("lookup distinguishes the owner's scoped miss from outage and conceals revoked results", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  owner.lookup(owner.getSnapshot(), other);
+  calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other, returnTo: firstTarget }, notFound: true });
+  owner.back(owner.getSnapshot());
+  calls[2].resolve(page()); await settle();
+  owner.lookup(owner.getSnapshot(), other);
+  calls[3].reject(new DshPublicError(503, "OWNER_UNAVAILABLE")); await settle();
+  assert.equal(owner.getSnapshot().kind, "unavailable");
+  assert.equal(owner.getSnapshot().notFound, undefined);
+  owner.refresh();
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: firstTarget });
+  f.publish({ ...admitted, foreground: false });
+  assert.equal(calls[4].signal.aborted, true);
+  calls[4].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  assert.deepEqual(owner.getSnapshot(), { kind: "hidden" });
+});
 
 test("selected Store owner reads, pagination, detail and return use only verified current results", async t => {
   const f = fixture(); t.after(f.close);
@@ -43,19 +92,19 @@ test("selected Store owner reads, pagination, detail and return use only verifie
   owner.open(first, other);
   assert.equal(calls.length, 1);
   owner.next(first);
-  assert.deepEqual(calls[1].target, { kind: "list", after: id });
+  assert.deepEqual(calls[1].target, secondTarget);
   owner.open(first, id);
   assert.equal(calls.length, 2);
   calls[1].resolve(page([other], null)); await settle();
   const second = owner.getSnapshot();
   owner.next(second); assert.equal(calls.length, 2);
   owner.open(second, other);
-  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, after: id });
+  assert.deepEqual(calls[2].target, { kind: "detail", orderId: other, returnTo: secondTarget });
   calls[2].resolve(detail(other)); await settle();
   const selected = owner.getSnapshot();
   assert.equal(selected.content.preparation.orderId, other);
   owner.back(selected);
-  assert.deepEqual(calls[3].target, { kind: "list", after: id });
+  assert.deepEqual(calls[3].target, secondTarget);
   calls[3].resolve(page([], null)); await settle();
   assert.equal(owner.getSnapshot().content.page.orders.length, 0);
   assert.ok(observed.includes("loading"));
@@ -106,11 +155,60 @@ test("wrong actor, store, row and detail are refused; network failure is not an 
   owner.open(owner.getSnapshot(), id);
   calls[6].resolve(detail(other)); await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
-  owner.refresh();
+  owner.back(owner.getSnapshot());
   calls[7].resolve(page()); await settle();
   owner.open(owner.getSnapshot(), id);
   calls[8].resolve({ kind: "detail", preparation: { ...detail().preparation, storeId: "store-b" } }); await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
+});
+
+test("retry preserves the failed page or detail and recovery can return to that page", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls, admitted } = f;
+  f.publish(admitted);
+  calls[0].resolve(page()); await settle();
+  owner.next(owner.getSnapshot());
+  calls[1].reject(new Error("unavailable")); await settle();
+  owner.refresh();
+  assert.deepEqual(calls[2].target, secondTarget);
+  calls[2].resolve(page([other], null)); await settle();
+  owner.open(owner.getSnapshot(), other);
+  calls[3].reject(new Error("unavailable")); await settle();
+  owner.refresh();
+  assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: secondTarget });
+  calls[4].reject(new Error("unavailable")); await settle();
+  owner.back(owner.getSnapshot());
+  assert.deepEqual(calls[5].target, secondTarget);
+});
+
+test("previous page rechecks the owner from a current verified or failed page", async t => {
+  const f = fixture(); t.after(f.close);
+  const { owner, calls } = f;
+  f.publish(f.admitted);
+  calls[0].resolve(page()); await settle();
+  const first = owner.getSnapshot();
+  owner.previous(first);
+  assert.equal(calls.length, 1);
+  owner.next(first);
+  calls[1].resolve(page([other], null)); await settle();
+  const second = owner.getSnapshot();
+  owner.previous(second);
+  owner.previous(second);
+  assert.deepEqual(calls[2].target, firstTarget);
+  assert.equal(calls.length, 3);
+  assert.equal(owner.getSnapshot().kind, "loading");
+  calls[2].resolve(page()); await settle();
+  owner.next(owner.getSnapshot());
+  calls[3].reject(new Error("owner unavailable")); await settle();
+  const failedPage = owner.getSnapshot();
+  owner.previous(failedPage);
+  assert.deepEqual(calls[4].target, firstTarget);
+  f.publish({ ...f.admitted, foreground: false });
+  assert.equal(calls[4].signal.aborted, true);
+  calls[4].resolve(page()); await settle();
+  owner.previous(failedPage);
+  assert.equal(calls.length, 5);
+  assert.equal(owner.getSnapshot().kind, "hidden");
 });
 
 test("request timeout hides noncooperative results and permits a fresh owner read", async t => {
@@ -169,7 +267,7 @@ test("subscription failure, rebind and obsolete cleanup fail closed", async t =>
   assert.equal(f.owner.getSnapshot().kind, "ready");
   f.owner.back(f.owner.getSnapshot());
   f.owner.open(f.owner.getSnapshot(), id);
-  assert.deepEqual(f.calls[1].target, { kind: "detail", orderId: id });
+  assert.deepEqual(f.calls[1].target, { kind: "detail", orderId: id, returnTo: firstTarget });
   f.calls[1].resolve(detail()); await settle();
   f.owner.next(f.owner.getSnapshot());
   f.owner.open(f.owner.getSnapshot(), id);
@@ -280,4 +378,72 @@ test("new admission during old visit revocation owns the replacement read", asyn
   assert.equal(f.owner.getSnapshot().kind, "loading");
   f.calls[1].resolve(page()); await settle();
   assert.equal(f.owner.getSnapshot().kind, "ready");
+});
+
+test("old order evidence cannot resurrect after the initiating session expires and the clock rolls back", async t => {
+  const start = Date.parse("2026-12-01T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+  let mono = 0;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  const old = f.owner.getSnapshot();
+  assert.equal(old.kind, "ready");
+  mono = 120001;
+  t.mock.timers.setTime(start - 10000);
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+  f.owner.open(old, id);
+  assert.equal(f.calls.length, 1);
+});
+
+test("a replacement session family within the same route cannot reuse an earlier order projection",async t=>{
+  const f=fixture();t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page());await settle();
+  const old=f.owner.getSnapshot();
+  const session={...f.admitted.session,familyId:"22222222-2222-4222-a222-222222222222"};
+  const replacement={...f.admitted,session,standing:{...f.admitted.standing,session}};
+  f.silent(replacement);
+  assert.equal(f.owner.getSnapshot().kind,"hidden");
+  f.owner.open(old,id);
+  assert.equal(f.calls.length,1);
+  f.publish(replacement);
+  assert.equal(f.calls.length,2);
+  f.calls[1].resolve(page([],null));await settle();
+  assert.equal(f.owner.getSnapshot().content.page.orders.length,0);
+});
+
+test("each Order read receives its initiating admitted receipt, not a renewed replacement", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  assert.equal(f.calls[0].receipt, f.admitted.session);
+  const session = { ...f.admitted.session, sessionExpiresAt: new Date(Date.now() + 240000).toISOString() };
+  f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+  assert.equal(f.calls[0].receipt, f.admitted.session);
+  f.calls[0].resolve(page()); await settle();
+  f.owner.open(f.owner.getSnapshot(), id);
+  assert.equal(f.calls[1].receipt, session);
+});
+
+test("orders own their platform availability and renderer does not implement owner transport", () => {
+  const source = path => readFileSync(new URL(path, import.meta.url), "utf8");
+  const screen = source("./merchant-orders-screen.tsx");
+  const navigation = source("../navigation/merchant-workspace.tsx");
+  assert.doesNotMatch(screen, /withNativeMerchantSession|listCurrentMerchantStoreOrders|readOrderPreparation/);
+  assert.match(screen, /Platform\.OS === "web"/);
+  assert.match(screen, /merchantOrderReader\(actorId, storeId\)/);
+  assert.doesNotMatch(navigation, /section === "orders" && !web|merchant-section-unavailable/);
+  const transport = source("./merchant-orders-transport.ts");
+  assert.match(transport, /merchantSessionRemaining\(session\)/);
+  assert.match(transport, /withNativeMerchantSession/);
+});
+
+test("orders reject a corrupt initial elapsed window before DSH dispatch", async t => {
+  t.mock.method(performance, "now", () => -100);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  await settle();
+  assert.equal(f.calls.length, 0);
+  assert.notEqual(f.owner.getSnapshot().kind, "ready");
 });

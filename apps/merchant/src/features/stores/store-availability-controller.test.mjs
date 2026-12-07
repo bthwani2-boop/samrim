@@ -2,10 +2,10 @@ import assert from "node:assert/strict";
 import { createHash, randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { DshPublicError } from "@bthwani/dsh";
-import { withMutationRecoveryLock } from "../mutation-recovery/recovery-lock.ts";
+import { DshPublicError, parseStoreOperationalAvailability } from "@bthwani/dsh";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { createStoreAvailabilityController } from "./store-availability-controller.ts";
-import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-availability-recovery.ts";
+import { executeAvailabilityChange, openAvailabilityRecovery } from "./store-command-recovery.ts";
 
 const actorId = "merchant-a", storeId = "store-a";
 const snapshot = { storeId, timezone: "Asia/Aden", version: 3, actingActorId: actorId,
@@ -19,7 +19,7 @@ function storage() {
   return { values, port: {
     read: async key => values.get(key) ?? null,
     write: async (key, raw) => { values.set(key, raw); },
-    lock: (key, action) => withMutationRecoveryLock("android", key, action),
+    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } };
 }
@@ -32,7 +32,13 @@ function fixture(t) {
   const source = { getSnapshot: () => parent, subscribe(fn) { listeners.add(fn); return () => listeners.delete(fn); } };
   const publish = next => { parent = next; for (const fn of [...listeners]) fn(); };
   const create = () => createStoreAvailabilityController({ actorId, storeId, port,
-    read: (id, signal, actor) => new Promise((resolve, reject) => reads.push({ id, actor, signal, resolve, reject })),
+    read: (id, signal, actor) => new Promise((resolve, reject) => {
+      const request = { id, actor, signal, reject, resolve(value) {
+        try { request.admitted = parseStoreOperationalAvailability(value, id); resolve(request.admitted); }
+        catch (error) { reject(error); }
+      } };
+      reads.push(request);
+    }),
     save: (id, actor, command, signal) => new Promise((resolve, reject) => saves.push({ id, actor, command, signal, resolve, reject })),
   });
   const owner = create(), stop = owner.bindWorkspace(source);
@@ -51,7 +57,7 @@ test("availability renderer consumes the admitted parent and no independent list
   assert.match(source("./store-availability.tsx"), /controller\.bindWorkspace\(access\)/);
   assert.match(source("./store-availability.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./store-availability.tsx"), /AppState|addEventListener|new AbortController|useState\(/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<StoreAvailability[^>]*access=\{access\}/);
+  assert.match(source("./merchant-store-directory.tsx"), /<StoreAvailability[^>]*access=\{access\}/);
 });
 
 test("exact recovery metadata retains only fingerprint, version and original pause instant across unknown outcomes", async () => {
@@ -146,6 +152,8 @@ test("actor/Store/foreground withdrawal suppresses old reads, edits and callback
   assert.equal(f.view(), initial);
   await f.open();
   const prior = f.view();
+  assert.equal(prior.snapshot, f.reads.at(-1).admitted);
+  assert.ok(Object.isFrozen(prior.snapshot));
   assert.ok(Object.isFrozen(prior.snapshot.weekly));
   f.edit({ minutes: "٣٠", reason: "first" });
   f.publish({ ...f.admitted, busy: true });
@@ -270,6 +278,22 @@ test("recovery canonicalizes window ordering and fails closed on bad scope, fing
   }
 });
 
+test("sub-millisecond owner pause remains active until its exact expiry", async t => {
+  const now = Date.parse("2026-12-07T00:00:00Z");
+  t.mock.timers.enable({ apis: ["Date"], now });
+  const f = fixture(t);
+  await f.open({ ...snapshot, pausedUntil: "2026-12-07T00:00:00.000001Z" });
+  f.edit({ reason: "Resume" });
+  assert.equal(f.owner.canSave(f.view(), true), true);
+  t.mock.timers.setTime(now + 1);
+  assert.equal(f.owner.canSave(f.view(), true), false);
+  const shown = f.view();
+  await f.owner.commit(shown, true);
+  assert.equal(f.saves.length, 0);
+  assert.notEqual(f.view(), shown, "stale intent republishes the current view for explicit review");
+  assert.ok(f.view().notice);
+});
+
 test("valid resume and schedule preserve explicit pause intent; reject stale displayed pause, invalid time or overlapping windows", async t => {
   const f = fixture(t);
   const paused = { ...snapshot, pausedUntil: new Date(Date.now() + 120_000).toISOString() };
@@ -350,7 +374,7 @@ test("owner read errors, mismatched Store, stale refresh and interrupted save hi
 
 test("subscription failure, stale stop and reentrant edit cannot cross replacement visit", async t => {
   const f = fixture(t);
-  assert.throws(() => f.owner.bindWorkspace(f.source), /already mounted/);
+  assert.throws(() => f.owner.bindWorkspace(f.source), /STORE_VIEW_ALREADY_BOUND/);
   const retained = [...f.listeners][0];
   f.stop();
   assert.throws(() => f.owner.bindWorkspace({ getSnapshot: f.source.getSnapshot, subscribe() { throw Error("setup failed"); } }), /setup failed/);
@@ -408,4 +432,22 @@ test("availability recovery rejects noncanonical calendar values before admittin
   const pausedUntil = "2099-01-01T00:00:00.123456789012+03:00";
   values.set(opened.key, JSON.stringify({ expectedVersion: 3, pausedUntil, attempt }));
   assert.equal((await openAvailabilityRecovery(port, actorId, storeId)).record.pausedUntil, pausedUntil);
+});
+
+test("a same-family replacement workspace visit cannot retain the old availability projection", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  await f.answer();
+  const retained = f.view();
+  const replacement = { ...first, visit: {} };
+  f.setParent(replacement);
+  assert.equal(f.view().snapshot, null);
+  f.publish(replacement);
+  await turn();
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.reads.length, 2);
+  await f.answer({ ...snapshot, version: 4 });
+  f.owner.edit(retained, () => ({ reason: "stale edit" }));
+  assert.equal(f.view().reason, "");
 });

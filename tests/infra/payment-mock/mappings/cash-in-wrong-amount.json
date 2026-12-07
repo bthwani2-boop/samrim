@@ -14,6 +14,7 @@
     "jsonBody": {
       "reference": "cash-in-wrong-amount",
       "actorId": "wallet-two",
+      "purpose": "CUSTOMER_BALANCE_FUNDING",
       "amountYer": "12",
       "feeYer": "0",
       "currency": "YER",

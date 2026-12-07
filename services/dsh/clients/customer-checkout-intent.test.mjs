@@ -187,3 +187,27 @@ test("composition rejects invalid caller scopes and incomplete owner success", a
   f.mock.mockImplementation(async () => json(value));
   await assert.rejects(checkout.recordCurrentCustomerCheckoutComposition(origin,bearer,actor,parent,[...selection,{storeId:"store-c",operationId:"third-child"}]), {code:"OPERATION_RESULT_UNKNOWN"});
 });
+
+test("canonical checkout identity is the same for receipt admission and public consumers", () => {
+  assert.equal(checkout.isCustomerCheckoutId(receipt.checkoutId),true);
+  for (const id of [null,undefined,123,{},new String(receipt.checkoutId),"",receipt.checkoutId+"\n",receipt.checkoutId.slice(0,-1),receipt.checkoutId+"0",receipt.checkoutId.toUpperCase(),"multi-"+receipt.checkoutId,receipt.checkoutId.replace(/.$/,"g")]) {
+    assert.equal(checkout.isCustomerCheckoutId(id),false);
+    assert.throws(()=>checkout.parseCustomerCheckoutIntentReceipt({...receipt,checkoutId:id},actor,store,operation),{status:502,code:"OWNER_RESPONSE_INVALID"});
+  }
+});
+
+test("composition owner parser binds the entire original canonical selection", () => {
+  const second = {...receipt, storeId:"store-b", operationId:"another-child", checkoutId:"checkout-1123456789abcdef0123456789abcdef"};
+  const children = [receipt,second];
+  const parent = "parent-operation";
+  const value = {parentCheckoutId:"multi-checkout-0123456789abcdef0123456789abcdef",actorId:actor,operationId:parent,children,status:"COMPOSITION_RECORDED"};
+  const selection = children.map(({storeId,operationId}) => ({storeId,operationId}));
+  assert.deepEqual(checkout.parseCustomerCheckoutComposition(value,actor,parent,selection.slice().reverse()),value);
+  let reads = 0;
+  const accessor = {...selection[0], get operationId(){ reads++; return selection[0].operationId; }};
+  for (const bad of [null, [], [selection[0]], [accessor,selection[1]], [selection[0],{...selection[1],operationId:"different-child"}],
+    [selection[0],{...selection[1],storeId:"store-c"}], [...selection,{storeId:"store-c",operationId:"third-child"}]]) {
+    assert.throws(()=>checkout.parseCustomerCheckoutComposition(value,actor,parent,bad),{code:"OWNER_RESPONSE_INVALID"});
+  }
+  assert.equal(reads,0);
+});

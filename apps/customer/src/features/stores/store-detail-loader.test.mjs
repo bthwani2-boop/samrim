@@ -1,38 +1,11 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { readLinkedOffer, recoverPublicStoreDetail, resolvePublicStoreDetail } from "./store-detail-loader.ts";
+import { readLinkedOffer, resolvePublicStoreDetail } from "./store-detail-loader.ts";
 
 const store = Object.freeze({ id: "store-1", name: "متجر", cityId: "sanaa", verticalId: "grocery", orderabilityStatus: "OPERATIONALLY_UNAVAILABLE", orderingAvailable: false });
 const offer = Object.freeze({ id: "offer-1", storeId: store.id, name: "منتج", variantId: "variant-1", priceYer: "1500", available: true });
 const page = Object.freeze({ items: Object.freeze([offer]), nextCursor: "opaque-cursor", revision: 3 });
-const cached = Object.freeze({ scope: store.id, loading: false, store, offers: page.items, cursor: "page-2", offersRevision: 3, more: true });
-
-test("publication denial withdraws Store and entire cached Offer snapshot without mutation", () => {
-  assert.deepEqual(recoverPublicStoreDetail(cached, new DshPublicError(404, "NOT_FOUND")), {
-    scope: store.id, loading: false, offers: [], error: "NOT_FOUND",
-  });
-  assert.equal(cached.store, store);
-  assert.equal(cached.offers, page.items);
-  assert.equal(cached.cursor, "page-2");
-});
-
-test("only explicit temporary owner outages retain the verified continuation", () => {
-  for (const code of ["OWNER_NETWORK_UNAVAILABLE", "OWNER_UNAVAILABLE"]) {
-    const recovered = recoverPublicStoreDetail(cached, new DshPublicError(code === "OWNER_UNAVAILABLE" ? 503 : 0, code));
-    assert.deepEqual(recovered, { ...cached, more: false, offersError: code });
-    assert.equal(recovered.offers, cached.offers);
-  }
-});
-
-test("all other continuation errors clear prices, revision and cursor", () => {
-  for (const reason of [new DshPublicError(409, "STALE_CURSOR"), new DshPublicError(400, "INVALID_CURSOR"), new DshPublicError(502, "OWNER_RESPONSE_INVALID"), new DshPublicError(400, "INVALID_REQUEST"), new DshPublicError(0, "OWNER_RESPONSE_STALE"), new Error(""), new Error("OWNER_UNAVAILABLE"), new Error("OWNER_NETWORK_UNAVAILABLE"), null]) {
-    assert.deepEqual(recoverPublicStoreDetail(cached, reason), {
-      scope: store.id, loading: false, store, offers: [], more: false, offersError: reason instanceof DshPublicError ? reason.code : "UNKNOWN",
-    });
-  }
-});
-
 test("verified Store and Offer reads preserve the current revision and cursor", async () => {
   assert.deepEqual(await resolvePublicStoreDetail(Promise.resolve(store), Promise.resolve(page)), {
     store, offers: page.items, nextCursor: page.nextCursor, offersRevision: page.revision,

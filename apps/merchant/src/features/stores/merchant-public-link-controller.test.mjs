@@ -7,15 +7,15 @@ test("every Merchant link consumer binds verified workspace access before OS han
   assert.match(source("./merchant-public-link.tsx"), /controller\.bindWorkspace\(access\)/);
   assert.match(source("./merchant-public-link.tsx"), /useSyncExternalStore\(controller.subscribe, controller.getSnapshot, controller.getServerSnapshot\)/);
   assert.doesNotMatch(source("./merchant-public-link.tsx"), /useRef\(|new AbortController|useEffect\(/);
-  assert.match(source("../navigation/merchant-store-directory.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
+  assert.match(source("./merchant-store-directory.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
   assert.match(source("../catalog/merchant-private-catalog.tsx"), /<MerchantPublicLink[^>]*access=\{access\}/);
   assert.match(source("../navigation/merchant-workspace.tsx"), /<MerchantPrivateCatalog[^>]*access=\{access\}/);
 });
 
 import { createMerchantPublicLinkController } from "./merchant-public-link-controller.ts";
 
-const actorId = "merchant-a", storeId = "store-a", customerOrigin = "https://customer.example", dshOrigin = "https://dsh.example";
-const scope = { actorId, storeId, customerOrigin, dshOrigin };
+const actorId = "merchant-a", storeId = "store-a", customerOrigin = "https://customer.example";
+const scope = { actorId, storeId, customerOrigin };
 const targetLink = `${customerOrigin}/storefront/store-a`;
 const turn = () => new Promise(resolve => setImmediate(resolve));
 function fixture(t, opts = {}) {
@@ -26,7 +26,7 @@ function fixture(t, opts = {}) {
   const source = {getSnapshot:()=>parent, subscribe(fn){listeners.add(fn);return()=>listeners.delete(fn);}};
   const publish = next => {parent=next;for(const fn of [...listeners]) fn();};
   const owner = createMerchantPublicLinkController(opts.scope??scope,opts.published??true,opts.native??false,
-    (scope,signal)=>new Promise((resolve,reject)=>reads.push({scope,signal,resolve,reject})),
+    (scope,signal)=>new Promise((resolve,reject)=>reads.push({scope,signal,resolve:(value,expiresAt=Date.parse(session.sessionExpiresAt))=>resolve({value,expiresAt}),reject})),
     (action,link,target)=>new Promise((resolve,reject)=>handoffs.push({action,link,target,resolve,reject})));
   const stop = owner.bindWorkspace(source);t.after(stop);
   return {owner,source,admitted,reads,handoffs,publish,stop,listeners,view:owner.getSnapshot,setParent(next){parent=next;}};
@@ -113,7 +113,7 @@ test("publication withdrawal cancels owner proof; renewed publication requires f
 });
 test("binding has one writer and teardown or failed subscription cannot retain old admission",async t=>{
   const f=fixture(t);f.publish(f.admitted);
-  assert.throws(()=>f.owner.bindWorkspace(f.source),/already mounted/);
+  assert.throws(()=>f.owner.bindWorkspace(f.source),/STORE_VIEW_ALREADY_BOUND/);
   f.stop();assert.equal(f.listeners.size,0);assert.equal(f.view().foreground,false);
   assert.throws(()=>f.owner.bindWorkspace({getSnapshot:f.source.getSnapshot,subscribe(){throw Error("subscription");}}),/subscription/);
   const stop=f.owner.bindWorkspace(f.source);t.after(stop);
@@ -125,4 +125,70 @@ test("binding has one writer and teardown or failed subscription cannot retain o
 test("server snapshot remains hidden and immutable before or during live admission",t=>{
   const f=fixture(t);const initial=f.owner.getServerSnapshot();assert.equal(initial.foreground,false);assert.equal(Object.isFrozen(initial),true);
   f.publish(f.admitted);assert.equal(f.view().foreground,true);assert.equal(f.owner.getServerSnapshot(),initial);
+});
+
+test("a replaced workspace visit cannot deliver a previously verified public link", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  const retained = f.view();
+  const pending = f.owner.act(retained, "copy");
+  f.setParent({ ...first, visit: {} });
+  f.reads[0].resolve(targetLink);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(f.handoffs.length, 0);
+  assert.notEqual(f.view(), retained);
+  await f.owner.act(retained, "open");
+  assert.equal(f.reads.length, 1);
+});
+
+test("unnotified publication withdrawal conceals a previously actionable link", async t => {
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const old = f.view();
+  f.setParent({ ...f.admitted, standing: { ...f.admitted.standing, value: { actorId, stores: [{ id: storeId, published: false }] } } });
+  assert.equal(f.view().available, false);
+  await f.owner.act(old, "copy");
+  assert.equal(f.reads.length, 0);
+});
+
+test("public link handoff rejects elapsed owner proof even while workspace remains admitted", async t => {
+  const start = Date.now();
+  let mono = 0;
+  t.mock.timers.enable({ apis: ["Date"], now: start });
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const pending = f.owner.act(f.view(), "copy");
+  mono = 1001;
+  t.mock.timers.setTime(start - 10000);
+  f.reads[0].resolve(targetLink, start + 1000);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(f.handoffs.length, 0);
+  assert.equal(f.view().available, true);
+  assert.match(f.view().notice, /تعذّر/);
+});
+
+test("replacement Identity receipt retires a pending public link proof even within the same workspace visit", async t => {
+  const f = fixture(t);
+  const first = { ...f.admitted, visit: {} };
+  f.publish(first);
+  const retained = f.view();
+  const pending = f.owner.act(retained, "copy");
+  const session = { ...first.session };
+  f.publish({ ...first, session, standing: { ...first.standing, session } });
+  const aborted = f.reads[0].signal.aborted;
+  f.reads[0].resolve(targetLink);
+  await turn();
+  for (const handoff of f.handoffs) handoff.resolve("unexpected");
+  await pending;
+  assert.equal(aborted, true);
+  assert.equal(f.handoffs.length, 0);
+  assert.equal(f.view().available, true);
+  await f.owner.act(retained, "copy");
+  assert.equal(f.reads.length, 1);
 });
