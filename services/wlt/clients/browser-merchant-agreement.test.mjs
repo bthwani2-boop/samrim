@@ -577,3 +577,49 @@ test("financial browser settlement never confirms a receipt or denial invalidate
     }
   }
 });
+
+test("all financial command settlements require the original presentation through final retirement", async t => {
+  for (const operation of ["merchant-decision", "finance-decision", "finance-proposal"]) {
+    for (const denied of [false, true]) await t.test(operation + "/" + denied, async t => {
+      const merchant = operation === "merchant-decision";
+      const session = setup(t, merchant ? "merchant" : "operator");
+      const { familyId: family, ...proof } = session;
+      const owner = merchant ? createBrowserMerchantAgreement(identity, wlt, session) : createBrowserFinanceAgreement(identity, wlt, session);
+      const proposal = { expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION", collector: "STORE_MANAGED",
+        commissionBasisPoints: 150, fulfillmentModes: ["CUSTOMER_PICKUP"], proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "propose" };
+      const decision = merchant ? command : { ...command, decision: "FINANCE_APPROVED" };
+      const result = operation === "finance-proposal"
+        ? { storeId, version: 1, operationId: proposal.operationId, state: "RECORDED" } : receipt;
+      let observed = false, armed = false, allowed = true, writes = 0, grants = 0, retirements = 0;
+      const clear = globalThis.clearTimeout;
+      t.mock.method(globalThis, "clearTimeout", timer => {
+        clear(timer);
+        if (armed) { armed = false; allowed = false; retirements++; }
+      });
+      t.mock.method(globalThis, "fetch", async (raw, init) => {
+        const url = String(raw);
+        if (url === identity + "/v1/browser/sessions/current") {
+          if (writes) observed = true;
+          return json({ enabled: true, renewalRequired: false, session: proof, familyId: family });
+        }
+        if (url === identity + "/v1/browser/sessions/owner-grant") {
+          grants++;
+          return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+        }
+        assert.equal(init.method, "POST");
+        writes++;
+        return denied ? json({ error: operation === "finance-proposal" ? "PROPOSAL_CONFLICT" : "DECISION_CONFLICT" }, 409) : json(result);
+      });
+      const admit = () => {
+        if (observed && allowed) armed = true;
+        return allowed;
+      };
+      const invoke = operation === "finance-proposal"
+        ? owner.propose(storeId, proposal, signal(), admit) : owner.decide(storeId, decision, signal(), admit);
+      await assert.rejects(invoke, { outcome: "UNCONFIRMED" });
+      assert.equal(writes, 1);
+      assert.equal(grants, 1);
+      assert.equal(retirements, 1);
+    });
+  }
+});

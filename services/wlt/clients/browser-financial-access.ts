@@ -9,11 +9,12 @@ type FinancialCommandBoundary = Readonly<{
   notSent: () => Error;
   unconfirmed: () => Error;
 }>;
+type Result<T> = { ok: true; value: T } | { ok: false; error: unknown };
+type Completion<T> = { settled: true; result: Result<T> } | { settled: false; error: unknown };
 
-/** A single browser financial exchange owns admission, dispatch and settlement.
- * The caller's presentation callback is not authority and may synchronously
- * invalidate the operation. Recheck the same lifetime after it returns.
- * Never retry an already dispatched command or relabel unknown effects. */
+/** The financial browser boundary owns one grant, dispatch and settlement
+ * observation. The original Identity clock and monotonic request budget
+ * survive every stage, including timer retirement. */
 export function createBrowserFinancialAccess(identityOrigin: string, origin: string,
   input: BrowserIdentitySession, roles: readonly BrowserIdentitySession["role"][]) {
   let session: BrowserIdentitySession;
@@ -27,89 +28,96 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
   const identity = createBrowserIdentitySession(identityOrigin, role, session);
 
   async function execute<T>(operation: FinancialOperation, caller: AbortSignal,
-    exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>, command?: FinancialCommandBoundary): Promise<{ value: T; expiresAt: number }> {
-    const deadline = new AbortController();
+    exchange: (grant: string, signal: AbortSignal, dispatch: () => void) => Promise<T>,
+    command?: FinancialCommandBoundary): Promise<Readonly<{ value: T; expiresAt: number }>> {
     const budget = createHttpDeadline(financialExchangeBudgetMs);
+    const deadline = new AbortController();
     const signal = AbortSignal.any([caller, deadline.signal]);
     let timer: ReturnType<typeof setTimeout> | undefined;
-    let dispatched = false;
     let grantExpiry: number | undefined;
     let observedExpiry: number | undefined;
+    // Dispatch permission is ephemeral; the dispatch fact survives retirement.
+    let dispatchOpen = false;
+    let dispatched = false;
 
-    // The original deadline bounds authorization, dispatch and settlement.
-    // A grant can only shorten the lifetime.
-    function narrowDeadline(): void {
+    function assertBudget() {
+      if (budget.remaining() <= 0) deadline.abort();
+      signal.throwIfAborted();
+    }
+    function current(): number {
+      assertBudget();
+      if (!identity.configured() || !browserWalletOriginAdmitted(origin, role)) throw new WltReadError(503);
+      const now = expiryNow();
+      if (expiry === null || !Number.isFinite(now) || expiry <= now ||
+          (observedExpiry !== undefined && observedExpiry <= now)) {
+        throw new IdentityClientError(401, "UNAUTHORIZED");
+      }
+      if (grantExpiry !== undefined && grantExpiry <= now) throw new WltReadError(503);
+      assertBudget();
+      return observedExpiry === undefined ? expiry : Math.min(expiry, observedExpiry);
+    }
+    function admit(): number {
+      current();
+      if (!financialRoleAdmitted(operation, role) ||
+          (command !== undefined && command.admitted() !== true)) throw new WltReadError(403);
+      return current();
+    }
+    function retireTimer() {
+      const previous = timer;
+      timer = undefined;
+      clearTimeout(previous);
+    }
+    function arm() {
+      retireTimer();
+      current();
       const now = expiryNow();
       const sessionRemaining = (expiry ?? -Infinity) - now;
       const grantRemaining = grantExpiry === undefined ? Infinity : grantExpiry - now;
-      const budgetRemaining = budget.remaining();
-      const remaining = Math.min(sessionRemaining, grantRemaining, budgetRemaining);
-      const reason = remaining === sessionRemaining
-        ? new IdentityClientError(401, "UNAUTHORIZED")
+      const remaining = Math.min(sessionRemaining, grantRemaining, budget.remaining());
+      const reason = remaining === sessionRemaining ? new IdentityClientError(401, "UNAUTHORIZED")
         : remaining === grantRemaining ? new WltReadError(503) : undefined;
-      clearTimeout(timer);
       if (remaining <= 0 || !Number.isFinite(remaining)) {
         deadline.abort(reason);
         signal.throwIfAborted();
-      } else {
-        timer = setTimeout(() => deadline.abort(reason), Math.ceil(remaining));
       }
-    }
-
-    function current(): number {
-      if (budget.remaining() <= 0) deadline.abort();
-      signal.throwIfAborted();
-      const now = expiryNow();
-      if (expiry === null || expiry <= now || (observedExpiry !== undefined && observedExpiry <= now)) {
-        throw new IdentityClientError(401, "UNAUTHORIZED");
-      }
-      if (!identity.configured() || !browserWalletOriginAdmitted(origin, role) ||
-          (grantExpiry !== undefined && grantExpiry <= now)) throw new WltReadError(503);
-      return observedExpiry === undefined ? expiry : Math.min(expiry, observedExpiry);
-    }
-
-    // Presentation cannot confer authority. It may revoke the initiating
-    // visit, including synchronously during the admission callback.
-    function admit(): number {
+      timer = setTimeout(() => deadline.abort(reason), Math.ceil(remaining));
       current();
-      if (!financialRoleAdmitted(operation, role) || (command !== undefined && command.admitted() !== true)) {
-        throw new WltReadError(403);
-      }
-      return current();
     }
 
-    type Receipt = { value: T; expiresAt: number };
-    let outcome: { ok: true; receipt: Receipt } | { ok: false; error: unknown };
-    try {
+    async function observeOwner(): Promise<Completion<T>> {
       let authorization: Awaited<ReturnType<typeof identity.authorizeOwner>>;
       try {
         admit();
-        narrowDeadline();
+        arm();
         authorization = await identity.authorizeOwner(signal, family, operation);
         grantExpiry = authorization.expiresAt;
         admit();
-        narrowDeadline();
+        arm();
       } catch (error) {
-        if (command) throw command.notSent();
-        throw error;
+        return { settled: false, error: command ? command.notSent() : error };
       }
 
-      let result: { ok: true; value: T } | { ok: false; error: unknown };
+      let result: Result<T>;
+      dispatchOpen = true;
       try {
         const value = await exchange(authorization.grant, signal, () => {
-          if (dispatched) throw new WltReadError(503);
+          if (!dispatchOpen) throw new WltReadError(503);
+          // Retire the one-shot capability before calling external code.
+          dispatchOpen = false;
           admit();
           dispatched = true;
         });
         result = { ok: true, value };
-      } catch (error) { result = { ok: false, error }; }
+      } catch (error) {
+        result = { ok: false, error };
+      } finally {
+        dispatchOpen = false;
+      }
       if (!dispatched) {
-        if (command) throw command.notSent();
-        if (!result.ok) throw result.error;
-        throw new WltReadError(503);
+        return { settled: false, error: command ? command.notSent()
+          : result.ok ? new WltReadError(503) : result.error };
       }
 
-      let expiresAt: number;
       try {
         current();
         const state = await identity.observe(signal, family);
@@ -119,32 +127,36 @@ export function createBrowserFinancialAccess(identityOrigin: string, origin: str
         const observed = identitySessionExpiryMilliseconds(state.session.sessionExpiresAt);
         if (observed === null) throw new WltReadError(503);
         observedExpiry = observed;
-        expiresAt = admit();
+        admit();
+        return { settled: true, result };
       } catch (error) {
-        if (command) throw command.unconfirmed();
-        throw error;
+        return { settled: false, error: command ? command.unconfirmed() : error };
       }
-      if (!result.ok) throw result.error;
-      outcome = { ok: true, receipt: { value: result.value, expiresAt } };
-    } catch (error) {
-      outcome = { ok: false, error };
-    } finally {
-      clearTimeout(timer);
     }
 
-    // Once dispatched, neither a receipt nor an owner rejection is final
-    // until the original authorization and budget survive cleanup.
-    if (dispatched) {
-      try { current(); }
-      catch (error) {
-        if (command) throw command.unconfirmed();
-        throw error;
-      }
-    } else if (budget.remaining() <= 0) {
-      deadline.abort();
+    let completion: Completion<T>;
+    try {
+      completion = await observeOwner();
+    } finally {
+      dispatchOpen = false;
+      retireTimer();
     }
-    if (!outcome.ok) throw outcome.error;
-    return outcome.receipt;
+
+    // A successful owner observation only makes settlement eligible. The
+    // final admission after cleanup governs receipts AND owner refusals.
+    // Preserve an already failed admission rather than replay its callback.
+    if (!completion.settled) {
+      if (dispatched) {
+        try { current(); }
+        catch (error) { throw command ? command.unconfirmed() : error; }
+      }
+      throw completion.error;
+    }
+    let expiresAt: number;
+    try { expiresAt = admit(); }
+    catch (error) { throw command ? command.unconfirmed() : error; }
+    if (!completion.result.ok) throw completion.result.error;
+    return Object.freeze({ value: completion.result.value, expiresAt });
   }
 
   return Object.freeze({ session, execute });

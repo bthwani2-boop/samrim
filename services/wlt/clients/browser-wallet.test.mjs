@@ -263,3 +263,38 @@ test("WLT retains the time observed by Identity throughout the same browser gran
     assert.equal(sent,phase==="dispatch"?0:1);
   });
 });
+
+test("financial dispatch capability cannot escape its original exchange, even without dispatch", async t => {
+  const { createBrowserFinancialAccess } = await import("./browser-financial-access.ts");
+  const old = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => old ? Object.defineProperty(globalThis, "location", old) : Reflect.deleteProperty(globalThis, "location"));
+  const proof = { actorId, role: "customer", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  t.mock.method(globalThis, "fetch", async raw => {
+    const url = String(raw);
+    if (url === identity + "/v1/browser/sessions/current") return json({ enabled: true, renewalRequired: false, session: proof, familyId });
+    if (url === identity + "/v1/browser/sessions/owner-grant") return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    assert.fail("unexpected transport");
+  });
+  const owner = createBrowserFinancialAccess(identity, wallet, { ...proof, familyId }, ["customer"]);
+  for (const refused of [false, true]) {
+    let retained;
+    await assert.rejects(owner.execute("getCurrentCustomerWalletBalance", signal(), async (_grant, _signal, dispatch) => {
+      retained = dispatch;
+      if (refused) throw Error("transport refused before dispatch");
+      return { actorId };
+    }));
+    assert.throws(() => retained(), { status: 503 });
+  }
+  let retained;
+  const result = await owner.execute("getCurrentCustomerWalletBalance", signal(), async (_grant, _signal, dispatch) => {
+    retained = dispatch;
+    dispatch();
+    assert.throws(() => dispatch(), { status: 503 });
+    return Object.freeze({ actorId });
+  });
+  assert.throws(() => retained(), { status: 503 });
+  assert.equal(Reflect.set(result, "expiresAt", Infinity), false);
+  assert.equal(Reflect.set(result, "value", { actorId: "foreign" }), false);
+  assert.equal(result.expiresAt, Date.parse(proof.sessionExpiresAt));
+});
