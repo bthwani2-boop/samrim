@@ -1,13 +1,13 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmdirSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { requestWebHttp } from "../dev/web-http.mjs";
-import { assertAssetResponse, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 import { assertExpoSpaDocument, documentAssets } from "./expo-spa-document.mjs";
+import { assertAssetResponse, spaApplication, verifySpaExport, withLoopback } from "./verify-expo-web-http.mjs";
 
 const page = { route: "merchant/", title: "بثواني — التاجر", body: "تسجيل الدخول أو الانضمام" };
 const document = (body, title = page.title, attrs = 'lang="ar" dir="rtl"') =>

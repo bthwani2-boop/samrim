@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { csvPreviewByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data.ts";
+import { catalogImportByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data.ts";
 
 const header = "name,price_yer,stock_units\n";
 const catalogOffer = (id, name, extra = {}) => ({
@@ -46,7 +46,7 @@ test("bounded file reader preserves UTF-8, rejects inconsistent size and never r
   assert.equal(withBom.source, `\uFEFF${csv}`);
   assert.deepEqual(withBom.bytes,bom);
   await assert.rejects(readCatalogCsv(new Blob([new Uint8Array([0xff])]), signal), /CSV_FORMAT/);
-  await assert.rejects(readCatalogCsv({ size: csvPreviewByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
+  await assert.rejects(readCatalogCsv({ size: catalogImportByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
   for (const [size, data, pattern] of [[1, [1,2], /CSV_LIMIT/], [2,[1],/CSV_FORMAT/]]) {
     await assert.rejects(readCatalogCsv({size, stream: () => new ReadableStream({start(c) {
       c.enqueue(new Uint8Array(data)); c.close();

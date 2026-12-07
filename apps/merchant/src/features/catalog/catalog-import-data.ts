@@ -3,7 +3,6 @@ import { type CatalogReader, collectMerchantCatalogOffers } from "./catalog-read
 
 // Local file preflight is not DSH import admission or identity resolution.
 export const catalogImportByteLimit = 8 * 1024 * 1024;
-export const csvPreviewByteLimit = catalogImportByteLimit;
 const rowLimit = 5000;
 
 export async function readCatalogFileBytes(
@@ -98,7 +97,7 @@ export function catalogImportNameKey(name: string): string {
 }
 
 export function previewCatalogCsv(input: string): PreviewRow[] {
-  if (input.length > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
+  if (input.length > catalogImportByteLimit) throw new Error("CSV_LIMIT");
   if (input.includes("\u0000")) throw new Error("CSV_FORMAT");
 
   const rows: string[][] = [];

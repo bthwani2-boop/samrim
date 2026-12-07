@@ -297,7 +297,8 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
         bytes = new Uint8Array(0);
       } else {
         if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
-        const acquired = reader = body.getReader();
+        const acquired = body.getReader();
+        reader = acquired;
         assertCurrent();
         const buffer = new Uint8Array(frame.ceiling);
         let used = 0;

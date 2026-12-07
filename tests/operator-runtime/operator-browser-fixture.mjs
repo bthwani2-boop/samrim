@@ -30,8 +30,11 @@ if (live) {
  * Native owner integration tests remain responsible for real authorization. */
 export async function withOperatorBrowser(run, { bootstrap = false, recovery = false } = {}) {
   const verify = async () => {
+    if (live && !developmentAttachment) {
+      developmentAttachment = chromium.connectOverCDP("http://127.0.0.1:9222", { noDefaults: true });
+    }
     const browser = live
-      ? await (developmentAttachment ??= chromium.connectOverCDP("http://127.0.0.1:9222", { noDefaults: true }))
+      ? await developmentAttachment
       : await chromium.launch({ headless: true });
     let context;
     try {

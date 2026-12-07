@@ -5,8 +5,8 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
-import { assertExpoSpaDocument } from "./expo-spa-document.mjs";
 import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { assertExpoSpaDocument } from "./expo-spa-document.mjs";
 
 const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));

@@ -1,8 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { elements, htmlElement, isExecutableScriptEntry, javascriptMimes, parseDocument } from "./web-document.mjs";
 import { documentAssets } from "../mobile/expo-spa-document.mjs";
 import { assertAssetResponse } from "../mobile/verify-expo-web-http.mjs";
+import { elements, htmlElement, isExecutableScriptEntry, javascriptMimes, parseDocument } from "./web-document.mjs";
 
 const origin = "http://127.0.0.1:32123";
 const script = "/_expo/static/js/web/index-abc.js";

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, readOrderStageTarget, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation, settleDshOwnerRefusal } from "./index.ts";
+import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation, readOrderStageTarget, settleDshOwnerRefusal } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");

@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { BlobWriter, TextReader, ZipWriter } from "@zip.js/zip.js";
-import { csvPreviewByteLimit } from "./catalog-import-data.ts";
+import { catalogImportByteLimit } from "./catalog-import-data.ts";
 import { previewCatalogXlsx } from "./catalog-import-xlsx.ts";
 
 const contentTypes = `<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types">
@@ -93,7 +93,7 @@ test("XLSX external relationships, macro payloads and unsupported package parts 
 });
 
 test("XLSX archive size, expansion and malformed package bounds reject before preview", async () => {
-  await assert.rejects(preview(new Uint8Array(csvPreviewByteLimit + 1)), /XLSX_LIMIT/);
+  await assert.rejects(preview(new Uint8Array(catalogImportByteLimit + 1)), /XLSX_LIMIT/);
   const oversizedPart = `<Properties>${"x".repeat(8 * 1024 * 1024)}</Properties>`;
   await assert.rejects(preview(await workbookBytes({ extraParts: [["docProps/core.xml", oversizedPart]] })), /XLSX_LIMIT/);
   await assert.rejects(preview(new Uint8Array([0, 1, 2, 3])), /XLSX_FORMAT/);

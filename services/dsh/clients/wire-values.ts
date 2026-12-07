@@ -88,7 +88,7 @@ export const orderReadyStages = {
   PARTNER_CAPTAIN: "READY_FOR_STORE_CAPTAIN",
   CUSTOMER_PICKUP: "READY_FOR_PICKUP",
 } as const;
-export type OrderStageMode = keyof typeof orderReadyStages;
+type OrderStageMode = keyof typeof orderReadyStages;
 export type OrderStage = (typeof orderInitialStages)[number] | (typeof orderReadyStages)[OrderStageMode];
 export function isOrderStageScope(mode: unknown, stage: unknown): boolean {
   return typeof mode === "string" && Object.hasOwn(orderReadyStages, mode) &&

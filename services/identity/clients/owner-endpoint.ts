@@ -1,6 +1,6 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
-import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
 import type { BrowserOperatorWorkspaceAccess } from "./browser-sessions.ts";
+import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
 import type { IdentityRole } from "./identity-evidence.ts";
 import { IdentityClientError, type Method } from "./owner-response.ts";
 

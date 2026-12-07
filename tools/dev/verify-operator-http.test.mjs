@@ -5,9 +5,9 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
+import { assertOperatorDocument, assertOperatorPolicy, availableLoopbackPort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
 import { requestWebHttp } from "./web-http.mjs";
 import { isolatedWebEnvironment } from "./web-smoke-environment.mjs";
-import { assertOperatorDocument, assertOperatorPolicy, availableLoopbackPort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
 
 const nonce = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
 const route = "/";

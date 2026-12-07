@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { PassThrough } from "node:stream";
+import { test } from "node:test";
 import React from "react";
 import { renderToPipeableStream } from "react-dom/server";
 import { assertHtmlDocument } from "./operator-ssr-document.mjs";
