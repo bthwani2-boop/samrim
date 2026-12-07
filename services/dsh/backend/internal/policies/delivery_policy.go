@@ -12,7 +12,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // CityDeliveryPolicy carries the effective radius/version used by checkout.
@@ -35,19 +34,24 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 	if source == nil || source.db == nil {
 		return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
+	tx, err := source.beginPolicyTransaction(ctx, false)
+	if err != nil {
+		return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
+	}
+	defer tx.Rollback()
 	var p CityDeliveryPolicy
 	var version, radius sql.NullInt64
 	var updated sql.NullTime
 	var raw []byte
-	err := source.db.QueryRowContext(ctx, `SELECT c.id,p.version,p.radius_metres,p.updated_at,p.distance_bands
-		FROM `+pq.QuoteIdentifier(source.schema)+`.service_cities c
-		LEFT JOIN `+pq.QuoteIdentifier(source.schema)+`.service_city_delivery_policies p ON p.city_id=c.id
+	err = tx.QueryRowContext(ctx, `SELECT c.id,p.version,p.radius_metres,p.updated_at,p.distance_bands
+		FROM service_cities c
+		LEFT JOIN service_city_delivery_policies p ON p.city_id=c.id
 		WHERE c.id=$1 AND c.active`, city).Scan(&p.CityID, &version, &radius, &updated, &raw)
 	if err != nil || p.CityID != city {
 		return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
 	if !version.Valid {
-		if radius.Valid || updated.Valid || raw != nil {
+		if radius.Valid || updated.Valid || raw != nil || tx.Commit() != nil {
 			return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
 		}
 		return CityDeliveryPolicy{CityID: city}, nil
@@ -56,7 +60,7 @@ func (source *PostgresPolicySource) ReadCityDeliveryPolicy(ctx context.Context, 
 		return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
 	p.Version, p.RadiusMetres, p.UpdatedAt = version.Int64, radius.Int64, updated.Time.UTC()
-	if !decodeDeliveryProjection(&p, raw, city) {
+	if !decodeDeliveryProjection(&p, raw, city) || tx.Commit() != nil {
 		return CityDeliveryPolicy{}, storeaccess.ErrPolicyUnavailable
 	}
 	return p, nil

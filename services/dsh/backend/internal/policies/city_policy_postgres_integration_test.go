@@ -42,6 +42,112 @@ func TestRealPostgresVersionedCityPolicyWriterAndConcurrency(t *testing.T) {
 	if !validInitial {
 		t.Fatal("invalid fixture")
 	}
+	t.Run("CanonicalPolicyNamespace", func(t *testing.T) {
+		const probeCity = "policy-namespace-a02"
+		const actor = "operator-namespace-a02"
+		const reason = "Synthetic owner namespace proof"
+		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES ($1,true,'Asia/Aden')", probeCity); err != nil {
+			t.Fatal(err)
+		}
+		initial := CityPolicyChange{CityID: probeCity, OperationID: "namespace-city-initial", MaxPauseSeconds: 1800, MaxPreparationMinutes: 60, Reason: reason}
+		if p, replay, err := owner.ApplyCityPolicy(ctx, actor, initial); err != nil || replay || p.Version != 1 {
+			t.Fatalf("clean operational seed: %+v %v %v", p, replay, err)
+		}
+		if p, replay, err := owner.ApplyCityDeliveryPolicy(ctx, actor, probeCity, "namespace-delivery-initial", 0, 30000, initialBands, reason); err != nil || replay || p.Version != 1 {
+			t.Fatalf("clean delivery seed: %+v %v %v", p, replay, err)
+		}
+		registration := StoreRegistrationPolicyChange{CityID: probeCity, Relation: "DIRECT", OperationID: "namespace-registration-initial", Enabled: true, TermsVersion: "namespace-terms-v1", TermsText: "Synthetic terms", Reason: reason}
+		if p, err := owner.ApplyRegistrationPolicy(ctx, actor, registration); err != nil || p.Replay || p.Policy.Version != 1 {
+			t.Fatalf("clean registration seed: %+v %v", p, err)
+		}
+		if p, replay, err := owner.ApplyCityFulfillmentPolicy(ctx, actor, probeCity, "DIRECT", "namespace-fulfillment-initial", 0, []string{"CUSTOMER_PICKUP"}, reason); err != nil || replay || p.Version != 1 {
+			t.Fatalf("clean fulfillment seed: %+v %v %v", p, replay, err)
+		}
+		probe, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		probe.SetMaxOpenConns(1)
+		probe.SetMaxIdleConns(1)
+		var database, role string
+		if err = probe.QueryRowContext(ctx, "SELECT current_database(),current_user").Scan(&database, &role); err != nil || database != testfixture.OrderabilityDatabase || role != testfixture.OrderabilityRole {
+			t.Fatalf("wrong disposable owner: %v", err)
+		}
+		if _, err = probe.ExecContext(ctx, "CREATE TEMP TABLE policy_namespace_probe(id integer)"); err != nil {
+			t.Fatal(err)
+		}
+		var temp bool
+		if err = probe.QueryRowContext(ctx, "SELECT pg_catalog.pg_my_temp_schema()<>0").Scan(&temp); err != nil || !temp {
+			t.Fatalf("temporary namespace fixture: %v %v", temp, err)
+		}
+		dirty, err := NewPostgresPolicySource(probe, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err = dirty.ReadCityPolicy(ctx, probeCity); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+			t.Errorf("temporary namespace admitted operational current read: %v", err)
+		}
+		if _, err = dirty.ReadCityPolicyHistory(ctx, probeCity, 20, 0); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+			t.Errorf("temporary namespace admitted operational history: %v", err)
+		}
+		if _, err = dirty.ReadCityDeliveryPolicy(ctx, probeCity); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+			t.Errorf("temporary namespace admitted delivery current read: %v", err)
+		}
+		hash, err := policyCommandHash(actor, initial)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if p, found, err := dirty.committedCityPolicy(ctx, actor, initial, hash); err == nil || found || p != (CityPolicy{}) {
+			t.Errorf("temporary namespace admitted operational recovery: %+v %v %v", p, found, err)
+		}
+		changed := initial
+		changed.ExpectedVersion, changed.OperationID, changed.MaxPauseSeconds = 1, "namespace-city-change", 900
+		if p, replay, err := dirty.ApplyCityPolicy(ctx, actor, changed); !errors.Is(err, storeaccess.ErrPolicyUnavailable) || replay || p != (CityPolicy{}) {
+			t.Errorf("temporary namespace admitted operational write: %+v %v %v", p, replay, err)
+		}
+		if p, replay, err := dirty.ApplyCityDeliveryPolicy(ctx, actor, probeCity, "namespace-delivery-change", 1, 20000, initialBands, reason); !errors.Is(err, storeaccess.ErrPolicyUnavailable) || replay || p.Version != 0 {
+			t.Errorf("temporary namespace admitted delivery write: %+v %v %v", p, replay, err)
+		}
+		if _, err = dirty.ReadRegistrationPolicy(ctx, probeCity, "DIRECT"); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("temporary namespace admitted registration current read: %v", err)
+		}
+		if _, err = dirty.ReadRegistrationPolicyHistory(ctx, probeCity, "DIRECT", 20, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("temporary namespace admitted registration history: %v", err)
+		}
+		registration.ExpectedVersion, registration.OperationID, registration.Enabled = 1, "namespace-registration-change", false
+		if _, err = dirty.ApplyRegistrationPolicy(ctx, actor, registration); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+			t.Errorf("temporary namespace admitted registration write: %v", err)
+		}
+		if _, err = dirty.ReadCityFulfillmentPolicy(ctx, probeCity, "DIRECT"); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+			t.Errorf("temporary namespace admitted fulfillment current read: %v", err)
+		}
+		if _, _, err = dirty.ApplyCityFulfillmentPolicy(ctx, actor, probeCity, "DIRECT", "namespace-fulfillment-change", 1, []string{}, reason); !errors.Is(err, storeaccess.ErrPolicyUnavailable) {
+			t.Errorf("temporary namespace admitted fulfillment write: %v", err)
+		}
+		for _, table := range []string{"store_operational_limits", "store_operational_limits_audit", "store_operational_policy_commands", "service_city_delivery_policies", "service_city_delivery_policy_commands", "store_registration_policies", "store_registration_policy_commands", "city_fulfillment_policy_versions"} {
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+"."+table+" WHERE city_id=$1", probeCity).Scan(&count); err != nil || count != 1 {
+				t.Errorf("unexpected durable %s rows=%d err=%v", table, count, err)
+			}
+		}
+		if p, err := owner.ReadCityPolicy(ctx, probeCity); err != nil || p.Version != 1 || p.MaxPauseSeconds != 1800 {
+			t.Errorf("rejected command changed operational truth: %+v %v", p, err)
+		}
+		if p, err := owner.ReadCityDeliveryPolicy(ctx, probeCity); err != nil || p.Version != 1 || p.RadiusMetres != 30000 {
+			t.Errorf("rejected command changed delivery truth: %+v %v", p, err)
+		}
+		if p, err := owner.ReadRegistrationPolicy(ctx, probeCity, "DIRECT"); err != nil || p.Version != 1 || !p.Enabled {
+			t.Errorf("rejected command changed registration truth: %+v %v", p, err)
+		}
+		if p, err := owner.ReadRegistrationPolicyHistory(ctx, probeCity, "DIRECT", 20, 0); err != nil || len(p.Entries) != 1 || p.Entries[0].Version != 1 {
+			t.Errorf("registration history not retained: %+v %v", p, err)
+		}
+		if p, err := owner.ReadCityFulfillmentPolicy(ctx, probeCity, "DIRECT"); err != nil || p.Version != 1 || len(p.AllowedModes) != 1 || p.AllowedModes[0] != "CUSTOMER_PICKUP" {
+			t.Errorf("rejected command changed fulfillment truth: %+v %v", p, err)
+		}
+	})
+
 	t.Run("ExactActorAdmissionAndDurableReadback", func(t *testing.T) {
 		const actorCity = "policy-actor-a02"
 		if _, err := db.ExecContext(ctx, "INSERT INTO "+schema+".service_cities(id,active,timezone_name) VALUES ($1,true,'Asia/Aden')", actorCity); err != nil {

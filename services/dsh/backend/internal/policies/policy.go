@@ -35,7 +35,11 @@ func (s *PostgresPolicySource) beginPolicyTransaction(ctx context.Context, write
 	if s == nil || s.db == nil {
 		return nil, storeaccess.ErrStoreOwnerUnavailable
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: !write})
+	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
+	if write {
+		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
+	}
+	tx, err := s.db.BeginTx(ctx, options)
 	if err != nil {
 		return nil, storeaccess.ErrStoreOwnerUnavailable
 	}

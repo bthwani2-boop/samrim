@@ -50,19 +50,11 @@ func (source *PostgresPolicySource) beginFulfillmentPolicy(ctx context.Context, 
 	if source == nil || source.db == nil || !ownerschema.Isolated(source.schema) {
 		return nil, storeaccess.ErrPolicyUnavailable
 	}
-	options := &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true}
-	if write {
-		options = &sql.TxOptions{Isolation: sql.LevelReadCommitted}
-	}
-	tx, err := source.db.BeginTx(ctx, options)
+	tx, err := source.beginPolicyTransaction(ctx, write)
 	if err != nil {
 		return nil, storeaccess.ErrPolicyUnavailable
 	}
 	if err := ownerschema.VerifyCheckoutTransaction(ctx, tx); err != nil {
-		_ = tx.Rollback()
-		return nil, storeaccess.ErrPolicyUnavailable
-	}
-	if err := ownerschema.BindTransaction(ctx, tx, source.schema); err != nil {
 		_ = tx.Rollback()
 		return nil, storeaccess.ErrPolicyUnavailable
 	}
