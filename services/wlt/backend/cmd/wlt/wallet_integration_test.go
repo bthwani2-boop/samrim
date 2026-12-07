@@ -953,9 +953,9 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 }
 
-// Exercise name resolution in the actual PostgreSQL connection, not a mock
-// of the catalog. Both roles receive a harmless shadow routine whose NOTICE
-// records whether it was executed; all grants and objects are disposable.
+// Prove the complete connection-local namespace boundary on both roles with
+// actual PostgreSQL. Exercise unsafe name resolution and temporary namespace
+// lifetime independently; a revoked grant cannot retire an existing session.
 func verifyFinancialCatalogResolution(t *testing.T, ctx context.Context, owner *sql.DB, runtimeDSN, sandboxDSN, identityOrigin, dshOrigin, token string) {
 	t.Helper()
 	executeFixture(t, ctx, owner, "CREATE SCHEMA fixture_catalog_shadow")
@@ -970,10 +970,6 @@ BEGIN RAISE NOTICE 'WLT_FIXTURE_SHADOW_EXECUTED'; RETURN 'bthwani_wlt_dev'::name
 		{"bthwani_wlt_runtime", runtimeDSN, false}, {"bthwani_wlt_sandbox", sandboxDSN, true},
 	} {
 		t.Run(role.name, func(t *testing.T) {
-			executeFixture(t, ctx, owner, "GRANT USAGE ON SCHEMA fixture_catalog_shadow TO "+role.name)
-			defer executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA fixture_catalog_shadow FROM "+role.name)
-			executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION fixture_catalog_shadow.current_database() TO "+role.name)
-			defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION fixture_catalog_shadow.current_database() FROM "+role.name)
 			connector, err := pq.NewConnector(role.dsn + "&search_path=fixture_catalog_shadow%2Cpg_catalog")
 			if err != nil {
 				t.Fatal(err)
@@ -986,67 +982,102 @@ BEGIN RAISE NOTICE 'WLT_FIXTURE_SHADOW_EXECUTED'; RETURN 'bthwani_wlt_dev'::name
 			}))
 			defer db.Close()
 			db.SetMaxOpenConns(1)
-			assertPath := func() {
+			assertPath := func(t *testing.T, connection *sql.DB) {
 				t.Helper()
 				var got string
-				if err := db.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&got); err != nil || got != path {
+				if err := connection.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&got); err != nil || got != path {
 					t.Fatal("pooled session was changed", got, err)
 				}
 			}
-			assertPath()
-			if role.sandbox {
-				var database string
-				if err := db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || database != "bthwani_wlt_dev" || notices.Load() == 0 {
-					t.Fatal("sandbox shadow fixture not established", database, notices.Load(), err)
+			assertAdmission := func(t *testing.T, connection *sql.DB, admit bool) {
+				t.Helper()
+				assertPath(t, connection)
+				if role.sandbox {
+					state, err := wallet.ReadSandboxFundingStatus(ctx, connection, identityOrigin, token, "customer", "catalog-shadow-status", 9, "SYNTHETIC")
+					if admit {
+						if err != nil || state != "UNAVAILABLE" {
+							t.Fatal("sandbox baseline refused", state, err)
+						}
+					} else if err == nil || state != "" || !strings.Contains(err.Error(), "database role is not admitted") {
+						t.Fatal("sandbox accepted catalog drift or unrelated error", state, err)
+					}
+				} else {
+					if err := wallet.VerifyRuntimeAdmission(ctx, connection); (err == nil) != admit {
+						t.Fatal("startup admission mismatch", admit, err)
+					}
+					handler, err := wallet.NewHandler(connection, identityOrigin, dshOrigin, false, "", "")
+					if err != nil {
+						t.Fatal(err)
+					}
+					server := httptest.NewServer(handler)
+					defer server.Close()
+					want := http.StatusServiceUnavailable
+					if admit {
+						want = http.StatusOK
+					}
+					response, err := server.Client().Get(server.URL + "/health")
+					if err != nil {
+						t.Fatal(err)
+					}
+					response.Body.Close()
+					if response.StatusCode != want {
+						t.Fatal("health admission mismatch", response.StatusCode, want)
+					}
+					readWallet(t, ctx, server.URL, token, "/v1/wallets/me", want)
 				}
-			} else {
-				var admitted bool
-				if err := db.QueryRowContext(ctx, wallet.RuntimeAdmissionSQL).Scan(&admitted); err != nil || admitted || notices.Load() == 0 {
-					t.Fatal("unsafe previous statement did not reproduce name resolution", admitted, notices.Load(), err)
+				if notices.Load() != 0 {
+					t.Fatal("catalog executed shadow routine")
 				}
+				assertPath(t, connection)
 			}
-			notices.Store(0)
-			if role.sandbox {
-				if _, err := wallet.ReadSandboxFundingStatus(ctx, db, identityOrigin, token, "customer", "catalog-shadow-status", 9, "SYNTHETIC"); err == nil || !strings.Contains(err.Error(), "database role is not admitted") {
-					t.Fatal("sandbox accepted catalog drift or unrelated error", err)
+			assertAdmission(t, db, true)
+			t.Run("shadow routine", func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT USAGE ON SCHEMA fixture_catalog_shadow TO "+role.name)
+				defer executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA fixture_catalog_shadow FROM "+role.name)
+				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION fixture_catalog_shadow.current_database() TO "+role.name)
+				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION fixture_catalog_shadow.current_database() FROM "+role.name)
+				if role.sandbox {
+					var database string
+					if err := db.QueryRowContext(ctx, "SELECT current_database()").Scan(&database); err != nil || database != "bthwani_wlt_dev" || notices.Load() == 0 {
+						t.Fatal("sandbox shadow fixture not established", database, notices.Load(), err)
+					}
+				} else {
+					var admitted bool
+					if err := db.QueryRowContext(ctx, wallet.RuntimeAdmissionSQL).Scan(&admitted); err != nil || admitted || notices.Load() == 0 {
+						t.Fatal("unsafe previous statement did not reproduce name resolution", admitted, notices.Load(), err)
+					}
 				}
-			} else {
-				if err := wallet.VerifyRuntimeAdmission(ctx, db); err == nil {
-					t.Fatal("startup accepted catalog drift")
+				notices.Store(0)
+				assertAdmission(t, db, false)
+			})
+			assertAdmission(t, db, true)
+			t.Run("retired temporary namespace", func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT TEMP ON DATABASE bthwani_wlt_dev TO "+role.name)
+				defer executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM "+role.name)
+				assertAdmission(t, db, false)
+				executeFixture(t, ctx, db, "CREATE TEMP TABLE fixture_catalog_temp (value integer)")
+				executeFixture(t, ctx, db, "DROP TABLE pg_temp.fixture_catalog_temp")
+				executeFixture(t, ctx, owner, "REVOKE TEMP ON DATABASE bthwani_wlt_dev FROM "+role.name)
+				var namespace int64
+				var mayCreate bool
+				if err := db.QueryRowContext(ctx, "SELECT pg_catalog.pg_my_temp_schema(),pg_catalog.has_database_privilege(pg_catalog.current_database(),'TEMP')").Scan(&namespace, &mayCreate); err != nil || namespace == 0 || mayCreate {
+					t.Fatal("retained temporary namespace not established", namespace, mayCreate, err)
 				}
-				handler, err := wallet.NewHandler(db, identityOrigin, dshOrigin, false, "", "")
-				if err != nil {
-					t.Fatal(err)
+				assertAdmission(t, db, false)
+				// The clean connection proves the owner baseline was restored;
+				// the rejected one must not poison another pool or be reused.
+				clean := sql.OpenDB(pq.ConnectorWithNoticeHandler(connector, func(n *pq.Error) {
+					if n.Message == "WLT_FIXTURE_SHADOW_EXECUTED" {
+						notices.Add(1)
+					}
+				}))
+				defer clean.Close()
+				if err := clean.QueryRowContext(ctx, "SELECT pg_catalog.pg_my_temp_schema()").Scan(&namespace); err != nil || namespace != 0 {
+					t.Fatal("new connection not clean", namespace, err)
 				}
-				server := httptest.NewServer(handler)
-				defer server.Close()
-				response, err := server.Client().Get(server.URL + "/health")
-				if err != nil {
-					t.Fatal(err)
-				}
-				response.Body.Close()
-				if response.StatusCode != http.StatusServiceUnavailable {
-					t.Fatal("health accepted catalog drift", response.StatusCode)
-				}
-				readWallet(t, ctx, server.URL, token, "/v1/wallets/me", http.StatusServiceUnavailable)
-			}
-			if notices.Load() != 0 {
-				t.Fatal("catalog evaluated a shadow routine before refusal")
-			}
-			assertPath()
-			executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION fixture_catalog_shadow.current_database() FROM "+role.name)
-			executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA fixture_catalog_shadow FROM "+role.name)
-			if role.sandbox {
-				if state, err := wallet.ReadSandboxFundingStatus(ctx, db, identityOrigin, token, "customer", "catalog-shadow-status", 9, "SYNTHETIC"); err != nil || state != "UNAVAILABLE" {
-					t.Fatal("restored sandbox refused", state, err)
-				}
-			} else if err := wallet.VerifyRuntimeAdmission(ctx, db); err != nil {
-				t.Fatal("restored runtime refused", err)
-			}
-			assertPath()
-			if notices.Load() != 0 {
-				t.Fatal("shadow routine ran after restoration")
-			}
+				assertAdmission(t, clean, true)
+				assertAdmission(t, db, false)
+			})
 		})
 	}
 }
