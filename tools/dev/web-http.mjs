@@ -107,7 +107,11 @@ export async function requestWebHttp(reference, {
   // switched protocol. Node emits upgrade instead of response for HTTP 101.
   // Reject that terminal path and own the detached socket's disposal.
   assert.ok(method.toUpperCase() !== "CONNECT", "Web HTTP CONNECT is not admitted");
-  const message = await new Promise((resolve, reject) => {
+  // A response event is only the beginning of admission. A native parser
+  // error may arrive after the headers and even after message.complete.
+  // Publish only after both the representation and the native request
+  // have completed; the one request owns every rejection path.
+  return new Promise((resolve, reject) => {
     // Bound the native parser by bytes, not its lossy default field-count
     // cap: a truncated field section can conceal a conflicting singleton
     // or critical trailer before any application admission sees it.
@@ -115,17 +119,36 @@ export async function requestWebHttp(reference, {
       method, headers, signal, agent: false, maxHeaderSize: fieldSectionLimit,
     });
     request.maxHeadersCount = 0;
-    request.once("response", resolve);
+    let received = false;
+    let closed = false;
+    let admitted;
+    const publish = () => {
+      if (closed && admitted !== undefined) resolve(admitted);
+    };
+    request.once("response", async message => {
+      received = true;
+      try {
+        admitted = await admitResponse(message, method, maxBytes);
+        publish();
+      } catch (error) {
+        reject(error);
+      }
+    });
     request.once("error", reject);
     request.once("upgrade", (_response, socket) => {
       socket.destroy();
       reject(new Error("Web HTTP protocol upgrade is not admitted"));
     });
-    // Close before a final response is failure; after response, the
-    // settled promise is unchanged and the body reader owns completion.
-    request.once("close", () => reject(new Error("Web HTTP HTTP request closed before final response")));
+    request.once("close", () => {
+      closed = true;
+      if (!received) reject(new Error("Web HTTP HTTP request closed before final response"));
+      else publish();
+    });
     request.end();
   });
+}
+
+async function admitResponse(message, method, maxBytes) {
   try {
     const status = message.statusCode;
     const distinct = message.headersDistinct;

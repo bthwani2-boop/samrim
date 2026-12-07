@@ -374,3 +374,34 @@ test("Web HTTP admits complete field sections or rejects them without silent cou
     ["/oversize", /Header overflow/i],
   ]) await assert.rejects(() => requestWebHttp(base + route), expected, route);
 });
+
+test("Web HTTP cannot publish a successful response when the native request reports a terminal parse error", async t => {
+  const framed = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\nok";
+  const empty = "HTTP/1.1 204 No Content\r\nConnection: close\r\n\r\n";
+  const chunked = "HTTP/1.1 200 OK\r\nTransfer-Encoding: chunked\r\nConnection: close\r\n\r\n2\r\nok\r\n0\r\n\r\n";
+  const head = "HTTP/1.1 200 OK\r\nContent-Length: 2\r\nConnection: close\r\n\r\n";
+  const responses = new Map([
+    ["/valid", framed], ["/valid-empty", empty], ["/valid-chunked", chunked], ["/valid-head", head],
+    ["/trailing", framed + "extra"], ["/trailing-empty", empty + "extra"],
+    ["/trailing-chunked", chunked + "extra"], ["/trailing-head", head + "extra"],
+  ]);
+  const server = createTcpServer(socket => {
+    socket.once("data", bytes => {
+      socket.end(responses.get(bytes.toString("ascii").split(" ")[1]));
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = `http://127.0.0.1:${server.address().port}`;
+  for (const [path, method, expected] of [
+    ["/valid", "GET", "ok"], ["/valid-empty", "GET", ""],
+    ["/valid-chunked", "GET", "ok"], ["/valid-head", "HEAD", ""],
+  ]) assert.equal(await (await requestWebHttp(base + path, { method })).text(), expected);
+  for (const [path, method] of [
+    ["/trailing", "GET"], ["/trailing-empty", "GET"],
+    ["/trailing-chunked", "GET"], ["/trailing-head", "HEAD"],
+  ]) await assert.rejects(() => requestWebHttp(base + path, { method }), { code: "HPE_CLOSED_CONNECTION" }, path);
+});
