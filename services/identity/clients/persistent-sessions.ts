@@ -3,7 +3,7 @@ import { identityOperations } from "./generated/identity-operations.ts";
 import type { IdentityRole, IssuedRoleSession, VerifiedIdentitySession } from "./identity-evidence.ts";
 import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential, issuedSessionFrom, sessionExpiryMilliseconds, validSessionExpiry } from "./identity-evidence.ts";
 import { IdentityClientError } from "./owner-response.ts";
-import { isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
+import { createNativeIdentitySettlement, isIdentitySessionDenied, readVerifiedIdentitySession } from "./sessions.ts";
 import { ownerRequest } from "./transport.ts";
 
 export type PersistentIdentityGrant = {
@@ -135,12 +135,12 @@ function publishRead(session: VerifiedIdentitySession, bearer: string, signal: A
 async function acknowledgeGrant(
   origin: string, received: PersistedIdentityCredentials, grant: PersistentIdentityGrant,
   previous: string, rotated: boolean, verify: () => Promise<VerifiedIdentitySession>,
-  commit: CredentialHandoff, issued?: IssuedRoleSession, view?: AbortSignal,
+  commit: CredentialHandoff, view: AbortSignal, issued?: IssuedRoleSession,
 ): Promise<VerifiedIdentitySession> {
   let admitted: VerifiedIdentitySession;
   try {
     const session = await verify();
-    if (view?.aborted) throw staleView();
+    if (!rotated && view.aborted) throw staleView();
     requireLivePersistentGrant(grant);
     if (!validSessionExpiry(session.sessionExpiresAt, identitySessionClock(session)())) throw staleView();
     admitted = issued ? constrainIdentitySessionLifetime(session, issued, "OPERATION_RESULT_UNKNOWN") : session;
@@ -149,9 +149,21 @@ async function acknowledgeGrant(
     await revokeFamily(origin, grant.refreshToken, undefined, true).catch(() => undefined);
     throw error;
   }
-  // An acknowledged generation stays installed even if local time elapsed.
-  try { requireLivePersistentGrant(grant); } catch { throw staleView(); }
-  return admitted;
+  // An acknowledged generation belongs to installed recovery, not mutation
+  // compensation. Settle the exact received bearer at the original owner;
+  // the storage owner separately confirms its installed snapshot.
+  const requireGrant = async () => {
+    try { requireLivePersistentGrant(grant); } catch { throw staleView(); }
+  };
+  const settlement = createNativeIdentitySettlement(admitted, view, identitySessionClock(admitted), requireGrant,
+    () => readVerifiedIdentitySession(origin, received.accessToken, view));
+  try {
+    return (await settlement.confirm()).session;
+  } catch (error) {
+    // A late refusal cannot authorize retiring a possibly replaced family.
+    if (isIdentitySessionDenied(error)) throw staleView();
+    throw error;
+  }
 }
 
 async function enrollCurrent(
@@ -169,7 +181,7 @@ async function enrollCurrent(
     return publishRead(current, bearer, signal);
   }
   const session = await acknowledgeGrant(origin, { accessToken: bearer, refreshToken: grant.refreshToken },
-    grant, bearer, false, async () => current, commit, undefined, signal);
+    grant, bearer, false, async () => current, commit, signal);
   return publishRead(session, bearer, signal);
 }
 
@@ -187,7 +199,7 @@ async function rotateVerified(
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     return verified;
-  }, commit, received);
+  }, commit, signal, received);
   return publishRead(session, received.accessToken, signal);
 }
 

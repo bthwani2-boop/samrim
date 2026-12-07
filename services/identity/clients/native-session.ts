@@ -1,13 +1,13 @@
 import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, sessionFrom } from "./identity-evidence.ts";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
 import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { establishPersistentIdentitySession, type readPersistentIdentityRole, requireLivePersistentGrant, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
-import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { confirmIdentityRevocation, createNativeIdentitySettlement, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 
 type Binding = Readonly<{ origin: string; actorId: string }>;
 
@@ -24,56 +24,6 @@ export function parseNativeIdentityBinding(raw: string, origin: string | null | 
   } catch {
     return null;
   }
-}
-
-// One observation-only settlement foundation for every installed native role.
-// The app supplies its exact installed-snapshot check and the original owner
-// observation. Neither the peer result nor a local clock can renew authority.
-export function createNativeIdentitySettlement(
-  receipt: VerifiedIdentitySession,
-  signal: AbortSignal,
-  now: () => number,
-  requireInstalled: () => Promise<unknown>,
-  verify: () => Promise<VerifiedIdentitySession>,
-) {
-  function admit(value: unknown): VerifiedIdentitySession {
-    try { return sessionFrom(value, now); } catch { throw stale(); }
-  }
-  const initial = admit(receipt);
-  const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
-  function requireLifetime(expiresAt: number | null, evidence = initial): number {
-    const observed = identitySessionClock(evidence)();
-    if (signal.aborted || !Number.isFinite(observed) || observed < 0 || expiresAt === null || expiresAt <= observed) throw stale();
-    return expiresAt;
-  }
-  async function requireCurrent() {
-    requireLifetime(firstExpiry);
-    await requireInstalled();
-    requireLifetime(firstExpiry);
-  }
-  async function confirm() {
-    await requireCurrent();
-    let latest: VerifiedIdentitySession;
-    try {
-      latest = admit(await verify());
-    } catch (error) {
-      // An exact owner refusal must still belong to the initiating snapshot.
-      if (isIdentitySessionDenied(error)) await requireCurrent();
-      throw error;
-    }
-    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
-    if (latest.role !== initial.role || latest.actorId !== initial.actorId ||
-        latestExpiry === null || firstExpiry === null) throw stale();
-    let session: VerifiedIdentitySession;
-    try { session = constrainIdentitySessionLifetime(initial, latest); }
-    catch { throw stale(); }
-    const expiresAt = Math.min(firstExpiry, latestExpiry);
-    requireLifetime(expiresAt, session);
-    await requireInstalled();
-    requireLifetime(expiresAt, session);
-    return Object.freeze({ session, expiresAt });
-  }
-  return { requireCurrent, confirm };
 }
 
 type Current = Awaited<ReturnType<typeof readPersistentIdentityRole>>;

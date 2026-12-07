@@ -1278,7 +1278,7 @@ test("rotation reads the exact actor and role; disagreement never exposes the re
       if (valid) assert.deepEqual(await run(), { session: verified, bearer: rotatedBearer });
       else await rejectsAs(run, 502, "OWNER_RESPONSE_INVALID");
     });
-    assert.deepEqual(trace, ["current", "quarantine", "rotate", "readback", ...(valid ? ["handoff"] : ["revoke"])]);
+    assert.deepEqual(trace, ["current", "quarantine", "rotate", "readback", ...(valid ? ["handoff", "readback"] : ["revoke"])]);
   }
 });
 
@@ -2583,7 +2583,7 @@ test("rotation publishes only the earliest owner access deadline and preserves a
       });
     } finally { Date.now = originalNow; }
     assert.equal(committed, 1);
-    assert.deepEqual(calls, ["GET", "POST", "GET"]);
+    assert.deepEqual(calls, elapsed ? ["GET", "POST", "GET"] : ["GET", "POST", "GET", "GET"]);
   }
 });
 
@@ -3226,6 +3226,53 @@ test("Identity final exchange handoff never confirms an invalidated receipt or r
           kind === "read" ? invalidation === "cancelled" ? "OWNER_RESPONSE_STALE" : "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN");
         assert.equal(transport.aborted, true);
         assert.equal(caller.signal.aborted, invalidation === "cancelled");
+      });
+    }
+  }
+});
+
+test("persistent handoff settles current owner only after acknowledged credentials", async t => {
+  for (const rotated of [false, true]) {
+    for (const scenario of ["denied", "unavailable", "foreign", "shorter"]) {
+      await t.test((rotated ? "rotation" : "enrollment") + ":" + scenario, async () => {
+        const previous = Buffer.alloc(32, 35).toString("base64url");
+        const next = Buffer.alloc(32, 39).toString("base64url");
+        const current = { ...principal(), sessionExpiresAt: new Date(Date.now() + 30_000).toISOString() };
+        const shorter = new Date(Date.now() + 5_000).toISOString();
+        const acceptedBearer = rotated ? rotatedBearer : bearer;
+        let acknowledged = false, commits = 0;
+        const trace = [];
+        await withFetch(async (url, options) => {
+          const path = new URL(url).pathname;
+          if (options.method === "DELETE") assert.fail("acknowledged family must not be compensated");
+          if (path === "/v1/sessions/current") {
+            trace.push(acknowledged ? "final" : "before");
+            if (acknowledged) {
+              assert.equal(options.headers.Authorization, "Bearer " + acceptedBearer);
+              if (scenario === "denied") return response({ error: "UNAUTHORIZED" }, 401);
+              if (scenario === "unavailable") return response({ error: "OWNER_UNAVAILABLE" }, 503);
+              if (scenario === "foreign") return response({ ...current, actorId: "foreign" });
+              return response({ ...current, sessionExpiresAt: shorter });
+            }
+            return response(current);
+          }
+          trace.push("mutation");
+          return rotated ? response({ ...admission(), refreshToken: next, refreshExpiresAt: expires() }) :
+            response({ refreshToken: next, refreshExpiresAt: expires() }, 201);
+        }, async () => {
+          const run = () => readPersistentIdentityRole(origin, bearer, rotated ? previous : null, "customer",
+            new AbortController().signal, async () => { assert.equal(rotated, true); }, async () => {
+              commits++; acknowledged = true; trace.push("handoff"); return true;
+            }, current.actorId);
+          if (scenario === "shorter") {
+            const result = await run();
+            assert.equal(result.bearer, acceptedBearer);
+            assert.equal(result.session.sessionExpiresAt, shorter);
+          } else await assert.rejects(run, { code: scenario === "unavailable" ? "OWNER_UNAVAILABLE" : "OWNER_RESPONSE_STALE" });
+        });
+        assert.equal(commits, 1);
+        assert.equal(trace.at(-1), "final");
+        assert.equal(trace.filter(value => value === "mutation").length, 1);
       });
     }
   }
