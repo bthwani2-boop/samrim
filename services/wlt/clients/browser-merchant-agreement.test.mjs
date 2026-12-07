@@ -532,3 +532,48 @@ test("every browser agreement command requires explicit boolean admission throug
     }
   }
 });
+
+test("financial browser settlement never confirms a receipt or denial invalidated during outer cleanup", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    for (const refused of [false, true]) {
+      await t.test(`${invalidation}:${refused ? "denial" : "receipt"}`, async t => {
+        const session = setup(t);
+        const caller = new AbortController();
+        let mono = 100, writes = 0, finalObservation = false, armed = false, invalidated = false;
+        const start = Date.now();
+        t.mock.method(Date, "now", () => start);
+        t.mock.method(performance, "now", () => mono);
+        const clear = globalThis.clearTimeout;
+        t.mock.method(globalThis, "clearTimeout", timer => {
+          clear(timer);
+          if (!armed) return;
+          armed = false;
+          invalidated = true;
+          if (invalidation === "cancelled") caller.abort();
+          else mono = invalidation === "elapsed" ? 12100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        t.mock.method(globalThis, "fetch", async (url, init) => {
+          const address = String(url);
+          if (address === identity + "/v1/browser/sessions/current") {
+            if (writes) finalObservation = true;
+            return json({ enabled: true, renewalRequired: false, session: { actorId, role: "merchant", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+          }
+          if (address === identity + "/v1/browser/sessions/owner-grant") {
+            return json({ grant, expiresAt: new Date(start + 15000).toISOString() });
+          }
+          assert.equal(address, wlt + path + "/decisions");
+          assert.equal(init.method, "POST");
+          writes++;
+          return refused ? json({ error: "DECISION_CONFLICT" }, 409) : json(receipt);
+        });
+        const owner = createBrowserMerchantAgreement(identity, wlt, session);
+        await assert.rejects(owner.decide(storeId, command, caller.signal, () => {
+          if (finalObservation) armed = true;
+          return true;
+        }), { outcome: "UNCONFIRMED" });
+        assert.equal(invalidated, true);
+        assert.equal(writes, 1);
+      });
+    }
+  }
+});

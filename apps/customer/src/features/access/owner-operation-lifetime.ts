@@ -25,7 +25,6 @@ export async function runCustomerOwnerOperation<T>(
   const evidenceClocks = new Set<OwnerOperationClock>();
   let timer: ReturnType<typeof setTimeout> | undefined;
   const remaining = () => {
-    if (retired) return 0;
     const elapsedRemaining = elapsedBudget.remaining();
     let instant = now();
     if (!Number.isFinite(instant) || instant < 0) return 0;
@@ -42,7 +41,8 @@ export async function runCustomerOwnerOperation<T>(
     return !signal.aborted;
   };
   const check = () => {
-    current();
+    if (retired) deadline.abort();
+    else current();
     signal.throwIfAborted();
   };
   const arm = () => {
@@ -55,8 +55,7 @@ export async function runCustomerOwnerOperation<T>(
     check();
     if (!Number.isFinite(expiresAt)) deadline.abort();
     signal.throwIfAborted();
-    // Receipt clocks can include this operation's original clock. Retain
-    // them separately rather than creating a recursive time dependency.
+    // Retain evidence clocks independently of the original time anchor.
     if (session) evidenceClocks.add(identitySessionClock(session));
     evidenceExpiry = Math.min(evidenceExpiry, expiresAt);
     check();
@@ -69,6 +68,7 @@ export async function runCustomerOwnerOperation<T>(
     interrupt = () => resolve({ kind: "stopped" });
     signal.addEventListener("abort", interrupt, { once: true });
   });
+  let outcome: { ok: true; value: T } | { ok: false; cause: unknown };
   try {
     check();
     arm();
@@ -79,8 +79,7 @@ export async function runCustomerOwnerOperation<T>(
     if (settled.kind === "stopped") throw signal.reason;
     const expiry = expiryOf(settled.value);
     if (expiry !== null) {
-      // A final expired receipt is distinct from transport interruption:
-      // the feature decides its presentation/refusal, not the clock.
+      // Expired final evidence remains distinct from transport interruption.
       if (!Number.isFinite(expiry) || expiry <= now()) {
         expired = true;
         deadline.abort();
@@ -89,12 +88,18 @@ export async function runCustomerOwnerOperation<T>(
       constrainExpiry(expiry);
     }
     check();
-    return settled.value;
+    outcome = { ok: true, value: settled.value };
   } catch (cause) {
-    return failure(cause, !current(), expired);
+    outcome = { ok: false, cause };
   } finally {
     retired = true;
     clearTimeout(timer);
     signal.removeEventListener("abort", interrupt);
   }
+  // Retiring callbacks is not the same as admitting their outcome. The
+  // original clocks still determine settlement after all cleanup.
+  const admitted = current();
+  if (!outcome.ok) return failure(outcome.cause, !admitted, expired);
+  if (!admitted) return failure(signal.reason, true, expired);
+  return outcome.value;
 }

@@ -107,3 +107,25 @@ test("catalog traversal consumes the original monotonic deadline and retires on 
   assert.equal(result, page);
   assert.equal(controller.signal.aborted, false);
 });
+
+test("catalog read final handoff cannot publish after its original lifetime is invalidated", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    await t.test(invalidation, async t => {
+      let now = 100, saved;
+      const controller = new AbortController();
+      t.mock.method(performance, "now", () => now);
+      const remove = controller.signal.removeEventListener.bind(controller.signal);
+      t.mock.method(controller.signal, "removeEventListener", (...args) => {
+        remove(...args);
+        if (invalidation === "cancelled") controller.abort();
+        else now = invalidation === "elapsed" ? 120100 : invalidation === "rollback" ? 99 : NaN;
+      });
+      await assert.rejects(runCatalogRead(controller, async () => page, scope => {
+        saved = scope;
+        return readPage(scope, controller.signal);
+      }), invalidation === "cancelled" ? { name: "AbortError" } : /CATALOG_READ_TIMEOUT/);
+      assert.equal(controller.signal.aborted, true);
+      assert.throws(saved.check, /CATALOG_READ_RETIRED/);
+    });
+  }
+});

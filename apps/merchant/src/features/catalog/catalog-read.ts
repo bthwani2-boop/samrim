@@ -28,10 +28,13 @@ export async function runCatalogRead<T>(
     if (active && !failure) failure = { cause };
   }
   const expire = () => controller.abort(new Error("CATALOG_READ_TIMEOUT"));
-  function check() {
-    if (!active) throw new Error("CATALOG_READ_RETIRED");
+  function requireLifetime() {
     if (!signal.aborted && deadline.remaining() <= 0) expire();
     signal.throwIfAborted();
+  }
+  function check() {
+    if (!active) throw new Error("CATALOG_READ_RETIRED");
+    requireLifetime();
     if (failure) throw failure.cause;
   }
   function refuse(cause: unknown): Promise<never> {
@@ -70,6 +73,7 @@ export async function runCatalogRead<T>(
     signal.addEventListener("abort", interrupt, { once: true });
   });
   const timer = setTimeout(expire, Math.ceil(deadline.remaining()));
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     const result = await Promise.race([interrupted, Promise.resolve().then(() => {
       check();
@@ -77,7 +81,9 @@ export async function runCatalogRead<T>(
     })]);
     check();
     if (inFlight) throw new Error("CATALOG_READ_INCOMPLETE");
-    return result;
+    outcome = { ok: true, value: result };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     active = false;
     clearTimeout(timer);
@@ -86,6 +92,11 @@ export async function runCatalogRead<T>(
     // extend this bounded review. Abort its actual transport signal.
     if (inFlight) controller.abort(new Error("CATALOG_READ_INCOMPLETE"));
   }
+  // Scope retirement prevents further reads. Settlement still requires
+  // the original lifetime, without reviving the retired scope.
+  requireLifetime();
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }
 
 // One consumer-side traversal boundary for interactive and complete catalog

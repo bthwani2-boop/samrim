@@ -148,3 +148,32 @@ test("binding Identity evidence arms the earliest deadline and retains its clock
   assert.equal(captured.aborted,true);
   pending.resolve("late");
 });
+
+test("Customer settlement is classified only after cleanup of the original lifetime", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    for (const refusal of [false, true]) {
+      await t.test(`${invalidation}:${refusal ? "refusal" : "receipt"}`, async t => {
+        let mono = 100, ownedSignal, check;
+        const caller = new AbortController();
+        const failure = new Error("owner refusal");
+        t.mock.method(performance, "now", () => mono);
+        const remove = AbortSignal.prototype.removeEventListener;
+        t.mock.method(AbortSignal.prototype, "removeEventListener", function (...args) {
+          remove.apply(this, args);
+          if (this !== ownedSignal) return;
+          if (invalidation === "cancelled") caller.abort();
+          else mono = invalidation === "elapsed" ? 1100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        const result = await runCustomerOwnerOperation(caller.signal, 1000, async (signal, current) => {
+          ownedSignal = signal;
+          check = current;
+          if (refusal) throw failure;
+          return "receipt";
+        }, fail);
+        assert.equal(result.interrupted, true);
+        assert.equal(ownedSignal.aborted, true);
+        assert.throws(check, { name: "AbortError" });
+      });
+    }
+  }
+});
