@@ -34,9 +34,34 @@ var ErrPersistentContextChanged = errors.New("refresh family context changed")
 var ErrPersistenceExists = errors.New("persistent session already registered")
 var ErrRecentRefreshConflict = errors.New("refresh credential was just consumed")
 
-// Reject a racing duplicate without revoking a legitimate successful rotation.
-// A later reuse remains evidence of credential replay and revokes the family.
+// Consumption is a durable state; its age is evidence only when the owner
+// clock can order the observation after that consumption. Both refresh
+// mutations must use the same classification before any irreversible effect.
 const refreshReplayGrace = time.Minute
+
+type refreshUse uint8
+
+const (
+	refreshCurrent refreshUse = iota
+	refreshSettlement
+	refreshReplay
+	refreshChronologyUncertain
+)
+
+var errRefreshChronologyUncertain = errors.New("refresh consumption chronology unavailable")
+
+func classifyRefreshUse(consumed sql.NullTime, now time.Time) refreshUse {
+	if !consumed.Valid {
+		return refreshCurrent
+	}
+	if now.Before(consumed.Time) {
+		return refreshChronologyUncertain
+	}
+	if now.Sub(consumed.Time) < refreshReplayGrace {
+		return refreshSettlement
+	}
+	return refreshReplay
+}
 
 func randomPersistentToken() (string, [32]byte, error) {
 	var secret [32]byte
@@ -212,12 +237,17 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 	if !familyRevoked.Valid && !expected.matches(actor, role, familyID) {
 		return PersistentRotation{}, ErrPersistentContextChanged
 	}
-	// A consumed refresh token is a confirmed replay. Revoke the whole family
-	// including the replacement access token; do not expose the new credential.
-	if consumed.Valid && !familyRevoked.Valid {
-		if !now.Before(consumed.Time) && now.Sub(consumed.Time) < refreshReplayGrace {
-			return PersistentRotation{}, ErrRecentRefreshConflict
-		}
+	if familyRevoked.Valid {
+		return PersistentRotation{}, ErrUnauthorized
+	}
+	// Only a chronologically established late reuse compromises the family.
+	// A racing duplicate or an unavailable clock must preserve the winner.
+	switch classifyRefreshUse(consumed, now) {
+	case refreshChronologyUncertain:
+		return PersistentRotation{}, errRefreshChronologyUncertain
+	case refreshSettlement:
+		return PersistentRotation{}, ErrRecentRefreshConflict
+	case refreshReplay:
 		if _, err = tx.ExecContext(ctx, `UPDATE auth_session_families SET revoked_at=clock_timestamp()
         WHERE id=$1::uuid AND revoked_at IS NULL`, familyID); err != nil {
 			return PersistentRotation{}, err
@@ -230,7 +260,7 @@ func (r *PostgresReader) rotatePersistent(ctx context.Context, digest [32]byte, 
 		}
 		return PersistentRotation{}, ErrUnauthorized
 	}
-	if consumed.Valid || familyRevoked.Valid || !now.Before(idleExpiry) || !now.Before(absoluteExpiry) {
+	if !now.Before(idleExpiry) || !now.Before(absoluteExpiry) {
 		return PersistentRotation{}, ErrUnauthorized
 	}
 	err = tx.QueryRowContext(ctx, `SELECT a.status,ar.status,a.auth_version,ar.version,
@@ -346,12 +376,18 @@ func (r *PostgresReader) endPersistent(ctx context.Context, digest [32]byte, exp
 	if revoked.Valid || !bytes.Equal(currentAccess, observedAccess) {
 		return ErrUnauthorized
 	}
+	// Current refresh credentials may retire their own family regardless of
+	// expiry. A consumed credential may settle only within a proven window;
+	// clock uncertainty is not an authoritative refusal or completed logout.
 	if consumed.Valid {
 		var now time.Time
 		if err = tx.QueryRowContext(ctx, "SELECT clock_timestamp()").Scan(&now); err != nil {
 			return err
 		}
-		if now.Before(consumed.Time) || now.Sub(consumed.Time) >= refreshReplayGrace {
+		switch classifyRefreshUse(consumed, now) {
+		case refreshChronologyUncertain:
+			return errRefreshChronologyUncertain
+		case refreshReplay:
 			return ErrUnauthorized
 		}
 	}

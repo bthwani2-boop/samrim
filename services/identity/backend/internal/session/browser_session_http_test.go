@@ -508,6 +508,34 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal("rotation for lost-response recovery failed", next.Code)
 	}
 	secondContext := "customer:" + secondState.Session.ActorID + ":" + *secondState.FamilyID
+	// A refresh-only retry after a clock regression must not turn an uncertain
+	// chronology into replay revocation or clear the browser's installed pair.
+	browserScope := browserSessionScope{origin: browserTestOrigin, owner: browserTestOwner, role: "customer"}
+	oldRefresh, err := browserScope.credential(second[1].Value, browserRefreshPurpose)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var settledAt time.Time
+	if err = db.QueryRowContext(ctx, "SELECT consumed_at FROM "+schema+".auth_refresh_tokens WHERE token_digest=$1", oldRefresh[:]).Scan(&settledAt); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".auth_refresh_tokens SET consumed_at=clock_timestamp()+interval '2 minutes' WHERE token_digest=$1", oldRefresh[:]); err != nil {
+		t.Fatal(err)
+	}
+	for _, operation := range []struct{ method, path string }{{"DELETE", BrowserSessionPath}, {"POST", BrowserRefreshPath}} {
+		w := request(operation.method, operation.path, secondContext, second[1:])
+		if w.Code != 503 || len(w.Result().Cookies()) != 0 || !strings.Contains(w.Body.String(), "OWNER_UNAVAILABLE") {
+			t.Errorf("uncertain browser chronology %s: status=%d cookie changes=%d", operation.method, w.Code, len(w.Result().Cookies()))
+		}
+		var winner browserState
+		w = request("GET", BrowserSessionPath, "", next.Result().Cookies())
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &winner) != nil || winner.Session == nil || winner.FamilyID == nil || *winner.FamilyID != *secondState.FamilyID {
+			t.Fatal("uncertain chronology lost winning browser family")
+		}
+	}
+	if _, err = db.ExecContext(ctx, "UPDATE "+schema+".auth_refresh_tokens SET consumed_at=$2 WHERE token_digest=$1", oldRefresh[:], settledAt); err != nil {
+		t.Fatal(err)
+	}
 	if w := request("DELETE", BrowserSessionPath, secondContext, []*http.Cookie{replacement[0], second[1]}); w.Code != 409 || len(w.Result().Cookies()) != 0 {
 		t.Fatal("recovery accepted a current access credential from another family", w.Code)
 	}

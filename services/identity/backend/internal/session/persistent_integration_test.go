@@ -4,12 +4,38 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/sha256"
+	"database/sql"
 	"encoding/base64"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"sync"
 	"testing"
 	"time"
 )
+
+func TestRefreshUseChronology(t *testing.T) {
+	settled := time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+	for _, tc := range []struct {
+		name     string
+		consumed sql.NullTime
+		now      time.Time
+		want     refreshUse
+	}{
+		{"current", sql.NullTime{}, settled, refreshCurrent},
+		{"regression", sql.NullTime{Time: settled, Valid: true}, settled.Add(-time.Nanosecond), refreshChronologyUncertain},
+		{"same instant", sql.NullTime{Time: settled, Valid: true}, settled, refreshSettlement},
+		{"within window", sql.NullTime{Time: settled, Valid: true}, settled.Add(time.Minute - time.Nanosecond), refreshSettlement},
+		{"window boundary", sql.NullTime{Time: settled, Valid: true}, settled.Add(time.Minute), refreshReplay},
+		{"late replay", sql.NullTime{Time: settled, Valid: true}, settled.Add(time.Minute + time.Nanosecond), refreshReplay},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if got := classifyRefreshUse(tc.consumed, tc.now); got != tc.want {
+				t.Fatalf("refresh state=%d want=%d", got, tc.want)
+			}
+		})
+	}
+}
 
 func TestPersistentIdentityPostgres(t *testing.T) {
 	t.Run("browser-owner-family", testBrowserOwnerPostgres)
@@ -122,6 +148,34 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	}
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("duplicate cancelled the winner: %v", e)
+	}
+	// A regressed database clock is not evidence of confirmed replay or
+	// authoritative denial. Exercise the real native HTTP owner for both
+	// actions; the winning family and independent same-actor family survive.
+	var settledAt time.Time
+	if e = db.QueryRowContext(ctx, "SELECT consumed_at FROM "+schema+".auth_refresh_tokens WHERE token_digest=$1", grantDigest[:]).Scan(&settledAt); e != nil {
+		t.Fatal(e)
+	}
+	exec("UPDATE "+schema+".auth_refresh_tokens SET consumed_at=clock_timestamp()+interval '2 minutes' WHERE token_digest=$1", grantDigest[:])
+	for _, method := range []string{http.MethodDelete, http.MethodPost} {
+		req := httptest.NewRequest(method, PersistentRefreshPath, nil)
+		req.Header.Set("Authorization", "Bearer "+first.RefreshToken)
+		req.Header.Set("X-Session-Context", "customer:persistent-customer:"+exactFamily)
+		response := httptest.NewRecorder()
+		NewPersistentSessionHandler(owner).ServeHTTP(response, req)
+		if response.Code != http.StatusServiceUnavailable || response.Body.String() != "{\"error\":\"OWNER_UNAVAILABLE\"}\n" {
+			t.Errorf("uncertain refresh chronology (%s): status=%d body=%s", method, response.Code, response.Body.String())
+		}
+		if e = oldLookupErr(rotatedAccess); e != nil {
+			t.Fatalf("uncertain chronology retired winning access: %v", e)
+		}
+		if e = oldLookupErr(peerAccess); e != nil {
+			t.Fatalf("uncertain chronology retired independent access: %v", e)
+		}
+	}
+	exec("UPDATE "+schema+".auth_refresh_tokens SET consumed_at=$2 WHERE token_digest=$1", grantDigest[:], settledAt)
+	if _, e = owner.RotatePersistent(ctx, grantDigest, nil); !errors.Is(e, ErrRecentRefreshConflict) {
+		t.Fatalf("restored chronology did not retain duplicate semantics: %v", e)
 	}
 	// Age both fixture timestamps together so the database invariant
 	// consumed_at >= issued_at remains intact while exercising late replay.
