@@ -480,8 +480,44 @@ test("contains opaque global authority and admits explicit native fixture proper
     "Object.getOwnPropertyDescriptor(globalThis, 'location')",
     "Object.defineProperty(globalThis, 'window', descriptor)",
     "Reflect.deleteProperty(globalThis, 'document')",
-    "function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); }",
+    "import {test} from 'node:test'; function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); } test('fixture', t => fixture(t));",
   ]) assert.deepEqual(moduleReferences(source, "x.test.mjs", true).issues, [], source);
+});
+
+test("native fixture authority distinguishes browser state and timer methods from module loaders", () => {
+  const file = "fixture.test.mjs";
+  const native = 'import {test} from "node:test";';
+  const direct = body => native + 'test("fixture", t => {' + body + '});';
+  const admitted = [
+    ...["fetch","setTimeout","clearTimeout","setInterval","clearInterval","setImmediate","clearImmediate"]
+      .map(property => direct('t.mock.method(globalThis, ' + JSON.stringify(property) + ', () => {});')),
+    direct('t.test("child", child => {child.mock.method(globalThis,"clearTimeout",()=>{});});'),
+    native + 'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} test("fixture",t=>fixture(t));',
+    'import * as native from "node:test"; native.test("fixture", t=>t.mock.method(globalThis,"clearTimeout",()=>{}));',
+    'Object.getOwnPropertyDescriptor(globalThis,"location");',
+    'Object.defineProperty(globalThis,"fetch",descriptor);',
+    'Reflect.deleteProperty(globalThis,"document");',
+  ];
+  for (const source of admitted) {
+    assert.deepEqual(moduleReferences(source,file,true).issues,[],source);
+    assert.ok(moduleReferences(source,"runtime.mjs",false).issues.length,source);
+  }
+  const refused = [
+    'const fake={mock:{method(target){return target;}}};fake.mock.method(globalThis,"fetch",()=>{});',
+    'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} fixture(fake);',
+    native + 'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} test("valid",t=>fixture(t));fixture(fake);',
+    native + 'export function fixture(t){t.mock.method(globalThis,"fetch",()=>{});}',
+    'function test(name,fn){fn(fake)}test("fixture",t=>t.mock.method(globalThis,"clearTimeout",()=>{}));',
+    direct('t=fake;t.mock.method(globalThis,"fetch",()=>{});'),
+    direct('t.mock.method(globalThis,"require",()=>{});'),
+    direct('t.mock.method(globalThis,"module",()=>{});'),
+    direct('t.mock.method(globalThis,key,()=>{});'),
+    direct('t.mock.method(globalThis,"location",()=>{});'),
+    'Object.defineProperty(globalThis,"clearTimeout",descriptor);',
+    'Object.getOwnPropertyDescriptor(globalThis,"process");',
+    'Object.defineProperty(globalThis,"location",descriptor,other);',
+  ];
+  for (const source of refused) assert.ok(moduleReferences(source,file,true).issues.length,source);
 });
 
 test("explicit fixture roles never become runtime modules, exports or native routes", t => {

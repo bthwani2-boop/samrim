@@ -25,7 +25,9 @@ export function mockDsh(t, bound, handler, operation) {
   const owner = t.mock.fn(handler);
   let current = bound, admitted = 0, denied = false;
   const events = [];
-  t.mock.method(globalThis,"fetch",async (raw,init)=>{
+  const previousFetch = Object.getOwnPropertyDescriptor(globalThis,"fetch");
+  assert.ok(previousFetch, "native fetch descriptor required");
+  const fetch = t.mock.fn(async (raw,init)=>{
     const url = String(raw);
     if(url === identityDevelopmentBrowserOrigin + "/v1/browser/sessions/current") {
       assert.equal(init.credentials,"include");
@@ -51,5 +53,7 @@ export function mockDsh(t, bound, handler, operation) {
     events.push("dsh");
     return owner(url, init);
   });
+  Object.defineProperty(globalThis,"fetch",{...previousFetch,value:fetch});
+  t.after(()=>Object.defineProperty(globalThis,"fetch",previousFetch));
   return Object.assign(owner,{events,replaceFamily(){current={...current,familyId:replacementFamilyId}},deny(){denied=true}});
 }

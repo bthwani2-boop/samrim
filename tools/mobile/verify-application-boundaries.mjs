@@ -71,7 +71,12 @@ const globals = new Set(["global", "globalThis"]);
 const loaderHosts = new Set(["require", "module", "process"]);
 const processData = new Set(["argv", "env", "execPath"]);
 const metaData = new Set(["url", "dirname", "filename", "main"]);
-const fixtureGlobals = new Set(["document", "fetch", "location", "navigator", "window"]);
+// A fixture may replace a named browser property or mock a native callable,
+// but it must not transfer the global namespace to an authored lookalike.
+const fixtureBrowserProperties = new Set(["document", "fetch", "location", "navigator", "window"]);
+const fixtureCallableProperties = new Set([
+  "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate",
+]);
 const members = new Set(["MemberExpression", "OptionalMemberExpression"]);
 const calls = new Set(["CallExpression", "OptionalCallExpression"]);
 function memberName(node) {
@@ -123,19 +128,68 @@ function processDestructure(path) {
     p.type === "ObjectProperty" && processData.has(p.computed ? literal(p.key) : identifierName(p.key)));
 }
 
-// Existing native browser test fixtures may read, replace and restore specific
-// properties, never acquire or transfer an opaque global namespace.
+// Native test context is established by a direct node:test callback or by
+// a local helper whose every reference is a direct call with that context.
+// Exported fixture helpers use explicit native property operations instead
+// of receiving opaque global access through an external caller.
+function nativeTestImport(path, named) {
+  if (!path.isIdentifier()) return false;
+  const binding = path.scope.getBinding(path.node.name);
+  if (!binding?.constant || binding.path.parent?.source?.value !== "node:test") return false;
+  if (named === "namespace") return binding.path.isImportNamespaceSpecifier();
+  return binding.path.isImportDefaultSpecifier() ||
+    (binding.path.isImportSpecifier() && ["test", "it"].includes(identifierName(binding.path.node.imported)));
+}
+
+function nativeTestCallee(path, seen) {
+  if (nativeTestImport(path, "test")) return true;
+  if (!members.has(path.node.type) || memberName(path.node) !== "test") return false;
+  const receiver = path.get("object");
+  return nativeTestImport(receiver, "namespace") || nativeTestContext(receiver, seen);
+}
+
+function nativeTestContext(path, seen = new Set()) {
+  if (!path.isIdentifier()) return false;
+  const binding = path.scope.getBinding(path.node.name);
+  if (binding?.kind !== "param" || !binding.constant || seen.has(binding)) return false;
+  const fn = binding.path.getFunctionParent();
+  if (!fn || fn.node.params[0] !== binding.identifier) return false;
+  const next = new Set(seen).add(binding);
+  const parent = fn.parentPath;
+  if (parent?.isCallExpression() && parent.node.arguments.at(-1) === fn.node) {
+    return nativeTestCallee(parent.get("callee"), next);
+  }
+  if (!fn.isFunctionDeclaration() || !fn.node.id || parent?.isExportNamedDeclaration() ||
+      parent?.isExportDefaultDeclaration()) return false;
+  const helper = fn.scope.parent?.getBinding(fn.node.id.name);
+  return Boolean(helper?.constant && helper.referencePaths.length && helper.referencePaths.every(reference => {
+    const call = reference.parentPath;
+    return call.isCallExpression() && call.node.callee === reference.node &&
+      call.node.arguments.length > 0 && nativeTestContext(call.get("arguments")[0], next);
+  }));
+}
+
+// Only explicit native operations on the admitted property domain are
+// permitted. This is source admission, not a JavaScript execution sandbox.
 function fixtureGlobalUse(path) {
   const parent = path.parent;
-  if (!calls.has(parent.type) || parent.arguments[0] !== path.node || !fixtureGlobals.has(literal(parent.arguments[1]))) return false;
+  if (!calls.has(parent.type) || parent.arguments[0] !== path.node) return false;
+  const property = literal(parent.arguments[1]);
   const callee = path.parentPath.get("callee");
   if (!members.has(callee.node.type)) return false;
   const receiver = callee.get("object");
   const name = memberName(callee.node);
-  if (unbound(receiver, "Object")) return name === "defineProperty" || name === "getOwnPropertyDescriptor";
-  if (unbound(receiver, "Reflect")) return name === "deleteProperty";
-  return name === "method" && members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
-    receiver.get("object").isIdentifier() && !!receiver.get("object").scope.getBinding(receiver.node.object.name);
+  const count = parent.arguments.length;
+  if (unbound(receiver, "Object")) {
+    return fixtureBrowserProperties.has(property) &&
+      ((name === "defineProperty" && count === 3) || (name === "getOwnPropertyDescriptor" && count === 2));
+  }
+  if (unbound(receiver, "Reflect")) {
+    return fixtureBrowserProperties.has(property) && name === "deleteProperty" && count === 2;
+  }
+  return fixtureCallableProperties.has(property) && name === "method" && count >= 2 && count <= 4 &&
+    members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
+    nativeTestContext(receiver.get("object"));
 }
 
 export function moduleReferences(source, filename, testOnly = false) {
