@@ -42,25 +42,25 @@ WITH
     FROM pg_catalog.pg_class c JOIN owner_schema s ON s.oid = c.relnamespace
     WHERE c.relkind IN ('r','p','v','m','f','S')
   ),
-  required_relations(name, kind, readable) AS (
+  required_relations(name, kind, readable, fingerprint) AS (
     VALUES
-      ('captain_financial_relationship_events','r',false),
-      ('funding_intents','r',false),
-      ('wallet_funding_journal','r',false),
-      ('wallet_funding_entries','v',false),
-      ('wallet_funding_balances','v',false),
-      ('captain_personal_funding_balances','v',true),
-      ('customer_wallet_balances','v',true),
-      ('customer_wallet_availability','v',true),
-      ('customer_funding_history','v',true),
-      ('captain_funding_history','v',true),
-      ('store_commercial_agreement_proposals','r',false),
-      ('store_commercial_agreement_decisions','r',false),
-      ('commercial_agreement_review_states','v',false),
-      ('latest_commercial_agreement_reviews','v',true),
-      ('customer_order_payment_readback','v',true),
-      ('order_payment_allocations','r',false),
-      ('order_payment_releases','r',false)
+      ('captain_financial_relationship_events','r',false,NULL::text),
+      ('funding_intents','r',false,NULL::text),
+      ('wallet_funding_journal','r',false,NULL::text),
+      ('wallet_funding_entries','v',false,'fe88f8dabce757749405f286252eeae0498fab8a760cc3514b5fae9e12b54b0d'),
+      ('wallet_funding_balances','v',false,'de86e953c95596602ae4317de9e0a513a459ddcc1a310dae46ab7fb84503dc5d'),
+      ('captain_personal_funding_balances','v',true,'62b8ea670efe0ae71df11768c57d6b784a4f3204176eeaf38b2fd58a82ffa4c7'),
+      ('customer_wallet_balances','v',true,'3edd0d78a6bcc1718e8e22ad4e914dc2a67be531fd2b9838112b695ad05b365d'),
+      ('customer_wallet_availability','v',true,'9ea71f766bbe619139a11c17573d0e1424d902fdc2628d80bd981171938b07c6'),
+      ('customer_funding_history','v',true,'4825c705d74559d56d758d93038e5f34953fd9bd5fd78f6c44930360da2fb5e6'),
+      ('captain_funding_history','v',true,'2ea81e1a4f8f816f16e86952a08acc0922efd813cdf92aaf27f4838b07eb9db6'),
+      ('store_commercial_agreement_proposals','r',false,NULL::text),
+      ('store_commercial_agreement_decisions','r',false,NULL::text),
+      ('commercial_agreement_review_states','v',false,'59a8928a03e3351bc6588edd9b7741a917b79c6ae6a265cc482961698d4c244c'),
+      ('latest_commercial_agreement_reviews','v',true,'0229247011a88ccf2b6687942f330a2844d335107655d2d93e5faf437222979d'),
+      ('customer_order_payment_readback','v',true,'a006eff0400372cd76c25e0e7e4abcf7a2f76ff5575b05f408f49a258ee4793f'),
+      ('order_payment_allocations','r',false,NULL::text),
+      ('order_payment_releases','r',false,NULL::text)
   ),
   -- Native definition fingerprints are derived from the pinned PostgreSQL
   -- owner baseline; this is the sole routine identity and grant inventory.
@@ -258,6 +258,21 @@ SELECT
   AND NOT EXISTS (
     SELECT 1 FROM required_relations r LEFT JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
     WHERE o.oid IS NULL OR (r.readable AND NOT has_table_privilege(a.runtime_id,o.oid,'SELECT'))
+  )
+  -- A projection identity and SELECT grant do not establish its financial
+  -- semantics. Bind all public and internal views to their native definitions
+  -- and security options; reject nonbaseline rewrite rules on those views.
+  AND NOT EXISTS (
+    SELECT 1 FROM owner_objects o
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
+    WHERE o.kind='v' AND (
+      pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+        pg_catalog.jsonb_build_array(pg_catalog.pg_get_viewdef(c.oid,false),
+          COALESCE((SELECT array_agg(x ORDER BY x COLLATE "C") FROM unnest(c.reloptions) x),ARRAY[]::text[]))::text,'UTF8')),'hex')
+        IS DISTINCT FROM r.fingerprint
+      OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class=o.oid AND w.rulename<>'_RETURN')
+    )
   )
   AND NOT EXISTS (
     SELECT 1 FROM required_commands r LEFT JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(r.signature)

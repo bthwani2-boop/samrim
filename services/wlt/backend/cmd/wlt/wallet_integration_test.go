@@ -554,7 +554,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_order_payment_readback", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, base+"checkout-exact-big", nil)
 			request.Header.Set("Authorization", "Bearer "+pendingToken)
 			rec := httptest.NewRecorder()
@@ -645,7 +645,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 				t.Fatal(err)
 			}
-			pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+			pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 				req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
 				req.Header.Set("Authorization", "Bearer "+finance)
 				rec := httptest.NewRecorder()
@@ -693,6 +693,14 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 				if err := json.Unmarshal(body, &failure); err != nil || len(failure) != 1 || failure["error"] != "OWNER_UNAVAILABLE" {
 					t.Fatalf("invalid instant %q leaked an agreement: %s %v", stamp, body, err)
 				}
+				// The shared owner projection is no longer admitted for any Store.
+				otherBody := readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-b/commercial-agreement", http.StatusServiceUnavailable)
+				var otherFailure map[string]string
+				if err := json.Unmarshal(otherBody, &otherFailure); err != nil || len(otherFailure) != 1 || otherFailure["error"] != "OWNER_UNAVAILABLE" {
+					t.Fatalf("corrupt shared projection leaked another Store: %s %v", otherBody, err)
+				}
+				executeFixture(t, ctx, owner, replaceView+definition)
+				readWallet(t, ctx, server.URL, finance, path, http.StatusOK)
 				readWallet(t, ctx, server.URL, finance, "/v1/operators/stores/store-b/commercial-agreement", http.StatusOK)
 			}
 		})
@@ -711,7 +719,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 			request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
 			request.Header.Set("Authorization", "Bearer "+finance)
 			rec := httptest.NewRecorder()
@@ -862,12 +870,11 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			t.Fatal(err)
 		}
 		defer lock.Rollback()
-		// Lock the balance projection's reservation input, not the journal
-		// whose trigger definition is inspected during catalog admission.
+		// Lock the balance projection's reservation input during admission.
 		if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
 			req.Header.Set("Authorization", "Bearer "+one)
 			recorder := httptest.NewRecorder()
@@ -901,7 +908,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		if _, err = lock.ExecContext(ctx, "LOCK TABLE wlt.order_payment_allocations IN ACCESS EXCLUSIVE MODE"); err != nil {
 			t.Fatal(err)
 		}
-		pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.customer_wallet_availability", func(operationCtx context.Context) *httptest.ResponseRecorder {
+		pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 			req := httptest.NewRequestWithContext(operationCtx, http.MethodGet, "/v1/wallets/me", nil)
 			req.Header.Set("Authorization", "Bearer "+one)
 			recorder := httptest.NewRecorder()
@@ -971,9 +978,22 @@ func rejectDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *s
 	readWallet(t, ctx, origin, token, target, http.StatusOK)
 }
 
-// Observe the actual operation waiting on the exact fixture transaction.
-// Catalog admission queries and unrelated or stale sessions are not evidence.
+// Observe the named operation phase waiting on the exact fixture transaction.
+// Unrelated or stale sessions are not evidence.
 // Every started operation is cancelled and joined on fixture failure.
+// Catalog definition deparsing itself acquires native PostgreSQL relation
+// locks. For a pending financial read, observe that exact admission statement
+// instead of waiting for a projection SELECT that cannot yet be dispatched.
+// Authority changes still occur after the initial owner observation and
+// before the real transaction settles; command fixtures observe command SQL.
+func blockedWalletReadAdmission[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, run func(context.Context) T) <-chan T {
+	t.Helper()
+	const prefix = "\nWITH\n  owner_schema AS ("
+	if !strings.HasPrefix(wallet.RuntimeAdmissionSQL, prefix) {
+		t.Fatal("native admission statement changed")
+	}
+	return blockedWalletOperation(t, ctx, reader, lock, prefix, run)
+}
 func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, statement string, run func(context.Context) T) <-chan T {
 	t.Helper()
 	var blocker int
@@ -1013,7 +1033,7 @@ func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sq
 			SELECT 1 FROM pg_catalog.pg_stat_activity
 			WHERE usename=current_user AND datname=current_database()
 			AND pid<>pg_backend_pid() AND state='active' AND wait_event_type='Lock'
-			AND query LIKE 'SELECT %' AND strpos(query,$1)>0
+			AND (query LIKE 'SELECT %' AND strpos(query,$1)>0 OR left(query,length($1))=$1)
 			AND $2::integer=ANY(pg_catalog.pg_blocking_pids(pid)))`, statement, blocker).Scan(&blocked)
 		if err != nil {
 			cancelOperation()
@@ -1307,6 +1327,72 @@ func verifyFinancialRoutineDefinitions(t *testing.T, ctx context.Context, owner,
 	}
 }
 
+// Read the native installed inventory independently of the admission contract.
+// Preserve identities and grants while replacing each projection and its options.
+func verifyFinancialProjectionDefinitions(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
+	t.Helper()
+	rows, err := owner.QueryContext(ctx, `SELECT c.relname,pg_catalog.pg_get_viewdef(c.oid,false),
+        COALESCE(c.reloptions @> ARRAY['security_barrier=true'],false)
+		FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace
+		WHERE n.nspname='wlt' AND c.relkind='v' ORDER BY c.relname COLLATE "C"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	type projection struct {
+		name, definition string
+		barrier          bool
+	}
+	var views []projection
+	for rows.Next() {
+		var v projection
+		if err := rows.Scan(&v.name, &v.definition, &v.barrier); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		views = append(views, v)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(views) == 0 {
+		t.Fatal("empty financial projection inventory")
+	}
+	for _, v := range views {
+		qualified := "wlt." + pq.QuoteIdentifier(v.name)
+		t.Run(v.name+" altered projection", func(t *testing.T) {
+			// The original query retains its output contract in the replacement,
+			// but all genuine financial facts disappear from its result.
+			original := strings.TrimSuffix(strings.TrimSpace(v.definition), ";")
+			prefix := "CREATE OR REPLACE VIEW " + qualified
+			if v.barrier {
+				prefix += " WITH (security_barrier=true)"
+			}
+			prefix += " AS "
+			executeFixture(t, ctx, owner, prefix+"SELECT * FROM ("+original+") AS fixture_projection WHERE false")
+			defer executeFixture(t, ctx, owner, prefix+original)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted changed financial projection")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored financial projection refused", v.name, err)
+		}
+		t.Run(v.name+" altered security options", func(t *testing.T) {
+			executeFixture(t, ctx, owner, "ALTER VIEW "+qualified+" SET (security_invoker=true)")
+			defer executeFixture(t, ctx, owner, "ALTER VIEW "+qualified+" RESET (security_invoker)")
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted changed financial projection security")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored projection options refused", v.name, err)
+		}
+	}
+
+}
+
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
@@ -1542,6 +1628,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		t.Fatal("restored financial fee expression refused", err)
 	}
 	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, false)
+	verifyFinancialProjectionDefinitions(t, ctx, owner, reader)
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
 		const table = "wlt.wallet_funding_journal"
 		const key = "wallet_funding_journal_provider_id_provider_reference_key"
