@@ -522,6 +522,58 @@ test("browser session commands constrain the owner family even for the same acto
   }
 });
 
+test("initial browser entry settles definitively denied renewal for every role without manual logout", async () => {
+  const origin = "http://identity.bthwani.localhost:3211";
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  const guest = { enabled: true, renewalRequired: false, session: null, familyId: null };
+  try {
+    for (const role of ["customer", "merchant", "captain", "operator"]) {
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: role === "operator" ? "http://localhost:13000" : "http://" + role + ".bthwani.localhost:8081" } });
+      const client = createBrowserIdentitySession(origin, role);
+      const signal = new AbortController().signal;
+      const calls = [];
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (calls.length === 1) return response({ ...guest, renewalRequired: true });
+        if (calls.length === 2) return response({ error: "UNAUTHORIZED" }, 401);
+        assert.equal(calls.length, 3);
+        return response(guest);
+      }, async () => assert.deepEqual(await client.renew(signal), { enabled: true, session: null, renewalRequired: false }));
+      assert.deepEqual(calls, ["GET", "POST", "GET"]);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
+
+test("browser renewal never reports guest on unknown, changed, or still installed state", async () => {
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  const guest = { enabled: true, renewalRequired: false, session: null, familyId: null };
+  const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", "customer");
+  try {
+    for (const [status, body, after] of [
+      [401, { error: "UNAUTHORIZED" }, { ...guest, renewalRequired: true }],
+      [401, { error: "UNAUTHORIZED" }, { ...guest, session: principal(), familyId: "01234567-89ab-4def-8123-456789abcdef" }],
+      [503, { error: "OWNER_UNAVAILABLE" }, null],
+      [409, { error: "SESSION_CONTEXT_CHANGED" }, null],
+    ]) {
+      const calls = [];
+      await withFetch(async (_url, options) => {
+        calls.push(options.method);
+        if (calls.length === 1) return response({ ...guest, renewalRequired: true });
+        if (calls.length === 2) return response(body, status);
+        assert.ok(after);
+        return response(after);
+      }, () => assert.rejects(client.renew(new AbortController().signal)));
+      assert.deepEqual(calls, after ? ["GET", "POST", "GET"] : ["GET", "POST"]);
+    }
+  } finally {
+    if (previous) Object.defineProperty(globalThis, "location", previous);
+    else Reflect.deleteProperty(globalThis, "location");
+  }
+});
 test("browser cart grant admits only the exact contracted owner refusal", async () => {
   const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
   Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });

@@ -7,6 +7,7 @@ import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOri
 import { IdentityClientError } from "./owner-response.ts";
 import { captureIdentityFamilyContext, encodeFamilyContext, isIdentityFamilyId } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, normalizeYemeniMobile, validatePhoneProof } from "./phone-challenge.ts";
+import { isIdentitySessionDenied } from "./sessions.ts";
 import { browserSessionOwnerRequest } from "./transport.ts";
 
 export type BrowserIdentitySession = Readonly<VerifiedIdentitySession & { familyId: string }>;
@@ -209,7 +210,18 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         if (!observed.renewalRequired) return observed;
         const bound = family ?? observed.session ?? undefined;
         return mutate(signal, async () => {
-          const renewed = parseState(await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true);
+          let renewed: BrowserSessionState;
+          try {
+            renewed = parseState(await browserSessionOwnerRequest(baseUrl, role, "renewBrowserSession", undefined, undefined, encodeFamilyContext(bound)), true);
+          } catch (error) {
+            // Identity clears denied cookies only after independently denying
+            // the access credential. Confirm the resulting guest state under
+            // the same role lock; never retry rotation or adopt a replacement.
+            if (family || !isIdentitySessionDenied(error) || signal.aborted) throw error;
+            const after = await observe(signal);
+            if (!after.enabled || after.session || after.renewalRequired) throw error;
+            return after;
+          }
           const session = await settleIssued(renewed, signal, bound);
           return Object.freeze({ enabled: true, session, renewalRequired: false });
         });
