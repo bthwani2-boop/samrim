@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 import { createOrderView, hiddenOrderView, readOrderDetailTarget } from "./order-view.ts";
 
 test("order feature consumes the canonical presentation owner without a private deadline engine", () => {
@@ -46,6 +48,54 @@ function harness(t, overrides = {}) {
     tick(ms) { t.mock.timers.tick(ms); },
   };
 }
+
+test("order presentation distinguishes contracted session/permission denial from unavailable evidence", async t => {
+  const cases = [
+    [new IdentityClientError(401, "UNAUTHORIZED"), "session-required"],
+    [new DshPublicError(401, "UNAUTHORIZED"), "session-required"],
+    [new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"), "session-required"],
+    [new IdentityClientError(403, "FORBIDDEN"), "denied"],
+    [new DshPublicError(403, "FORBIDDEN"), "denied"],
+    [new IdentityClientError(503, "OWNER_UNAVAILABLE"), "unavailable"],
+    [new DshPublicError(503, "OWNER_UNAVAILABLE"), "unavailable"],
+    [new DshPublicError(401, "UNEXPECTED"), "unavailable"],
+    [Object.assign(new Error("untrusted"), { status: 401, code: "UNAUTHORIZED" }), "unavailable"],
+  ];
+  for (const [error, kind] of cases) {
+    const h = harness(t);
+    h.queue.push(Promise.reject(error));
+    h.focus(true);
+    await settle();
+    assert.deepEqual(h.state(), { kind });
+    h.view.stop();
+    t.mock.timers.reset();
+  }
+});
+
+test("order refusal retires private content during continuation and revalidation", async t => {
+  const h = harness(t);
+  h.focus(true);
+  await settle();
+  const original = h.state();
+  h.queue.push(Promise.reject(new DshPublicError(403, "FORBIDDEN")));
+  h.view.more(original);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "denied" });
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  assert.equal(h.view.canOpen(original, id(2), "store-a"), false);
+  h.view.stop();
+  t.mock.timers.reset();
+
+  const v = harness(t, { verify: async () => { throw new IdentityClientError(401, "UNAUTHORIZED"); } });
+  v.focus(true);
+  await settle();
+  const before = v.state();
+  v.tick(15000);
+  await settle();
+  assert.deepEqual(v.state(), { kind: "session-required" });
+  assert.equal(v.view.visible(before), hiddenOrderView);
+  assert.equal(v.view.canOpen(before, id(2), "store-a"), false);
+});
 
 test("foreground admission, pagination and account-bound cursor", async t => {
   const h = harness(t);

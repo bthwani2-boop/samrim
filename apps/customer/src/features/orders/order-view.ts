@@ -1,5 +1,5 @@
-import { type CustomerOrderDirectory, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
-import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
+import { type CustomerOrderDirectory, DshPublicError, isOrderId, isPublicId, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
+import { identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionContextLost } from "@bthwani/identity";
 import { createPrivatePresentationScope, type PrivatePresentationScope } from "../access/private-presentation-scope.ts";
 
 export type OrderTarget = { kind: "list" } | { kind: "detail"; storeId: string; orderId: string };
@@ -11,8 +11,24 @@ export function readOrderDetailTarget(orderId: unknown, storeId: unknown): Order
 type Content = { kind: "list"; page: CustomerOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
 export type OrderReceipt = { value: { actorId: string; familyId?: string; content: Content }; expiresAt: number };
 type Ready = Readonly<{ kind: "ready"; actorId: string; familyId?: string; content: Content; expiresAt: number; busy: boolean }>;
-export type OrderView = Ready | { kind: "loading" | "unavailable" | "hidden" };
-export const hiddenOrderView: OrderView = Object.freeze({ kind: "hidden" });
+type OrderFailure = Readonly<{ kind: "session-required" | "denied" | "unavailable" }>;
+type Unready = OrderFailure | Readonly<{ kind: "loading" | "hidden" }>;
+export type OrderView = Ready | Unready;
+export const hiddenOrderView = Object.freeze({ kind: "hidden" } as const);
+
+// Project only admitted denial semantics into presentation. No failed view
+// retains actor, family, cursor, order content or owner error details.
+function refusedOrderView(error: unknown): OrderFailure {
+  if (isIdentitySessionContextLost(error) ||
+      (error instanceof DshPublicError && error.status === 401 && error.code === "UNAUTHORIZED")) {
+    return { kind: "session-required" };
+  }
+  if (isIdentityPermissionDenied(error) ||
+      (error instanceof DshPublicError && error.status === 403 && error.code === "FORBIDDEN")) {
+    return { kind: "denied" };
+  }
+  return { kind: "unavailable" };
+}
 type Readers = {
   target: OrderTarget;
   active: () => boolean;
@@ -26,7 +42,7 @@ const cursor = (view: Ready) => view.content.kind === "list" ? view.content.page
 // One canonical presentation owner admits foreground and evidence lifetime.
 // Order projection owns only the target, page sequence and deferred continuation.
 export function createOrderView(readers: Readers, publish: (state: OrderView) => void) {
-  let state = hiddenOrderView;
+  let state: OrderView = hiddenOrderView;
   let stopped = false;
   let entry: Entry | undefined;
   const lifetime = createPrivatePresentationScope(readers.active, open, {
@@ -43,7 +59,7 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
     clearInterval(visit.poll);
     previous?.controller.abort();
   }
-  function hide(next: OrderView = hiddenOrderView) {
+  function hide(next: Unready = hiddenOrderView) {
     const previous = entry;
     entry = undefined;
     if (previous) close(previous);
@@ -105,8 +121,8 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
         if (!owns(visit, operation)) return;
         visit.work = undefined;
         update({ kind: "ready", actorId, ...(familyId === undefined ? {} : { familyId }), content: combined, expiresAt, busy: false });
-      } catch {
-        if (owns(visit, operation)) hide({ kind: "unavailable" });
+      } catch (error) {
+        if (owns(visit, operation)) hide(refusedOrderView(error));
       }
     })();
   }
@@ -133,8 +149,8 @@ export function createOrderView(readers: Readers, publish: (state: OrderView) =>
         update(next);
         if (continuePage) load(visit, next);
       }
-    } catch {
-      if (owns(visit, operation)) hide({ kind: "unavailable" });
+    } catch (error) {
+      if (owns(visit, operation)) hide(refusedOrderView(error));
     }
   }
 
