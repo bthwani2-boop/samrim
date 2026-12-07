@@ -34,13 +34,20 @@ const ownerTableCatalogFingerprint = "569d77a8aa7c3675f71d9465bd8e1c0dbf62bb7e43
 // The serving role does not depend on installation of sandbox routines.
 const ownerAdmissionSQL = `
 WITH
+  application_schemas AS (
+    SELECT oid,nspname,nspowner,nspacl FROM pg_catalog.pg_namespace
+    WHERE NOT starts_with(nspname,'pg_') AND nspname<>'information_schema'
+  ),
   owner_schema AS (
-    SELECT oid, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
+    SELECT oid,nspowner,nspacl FROM application_schemas WHERE nspname='wlt'
+  ),
+  application_objects AS (
+    SELECT c.oid,c.relnamespace,c.relname,c.relkind::text AS kind,c.relowner,c.relacl
+    FROM pg_catalog.pg_class c JOIN application_schemas s ON s.oid=c.relnamespace
+    WHERE c.relkind IN ('r','p','v','m','f','S')
   ),
   owner_objects AS (
-    SELECT c.oid, c.relname, c.relkind::text AS kind, c.relowner, c.relacl
-    FROM pg_catalog.pg_class c JOIN owner_schema s ON s.oid = c.relnamespace
-    WHERE c.relkind IN ('r','p','v','m','f','S')
+    SELECT o.* FROM application_objects o JOIN owner_schema s ON s.oid=o.relnamespace
   ),
   required_relations(name, kind, readable, fingerprint) AS (
     VALUES
@@ -97,9 +104,12 @@ WITH
     JOIN pg_catalog.pg_roles sandbox ON sandbox.rolname = 'bthwani_wlt_sandbox'
     WHERE owner.rolname = 'bthwani_wlt_owner'
   ),
+  application_routines AS (
+    SELECT p.oid,p.pronamespace,p.proowner,p.proacl,p.prosecdef,p.proconfig
+    FROM pg_catalog.pg_proc p JOIN application_schemas s ON s.oid=p.pronamespace
+  ),
   owner_routines AS (
-    SELECT p.oid, p.proowner, p.proacl, p.prosecdef, p.proconfig
-    FROM pg_catalog.pg_proc p JOIN owner_schema s ON s.oid = p.pronamespace
+    SELECT p.* FROM application_routines p JOIN owner_schema s ON s.oid=p.pronamespace
   ),
   sandbox_commands AS (
     SELECT p.oid FROM routine_contract r JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
@@ -125,19 +135,33 @@ WITH
     SELECT 'routine', s.oid, a.sandbox_id, 'EXECUTE', a.owner_id, false
     FROM sandbox_commands s CROSS JOIN principals a
   ),
+  -- Resolve native application ACLs independently of namespace visibility.
+  -- Prepared statements may retain resolved objects after USAGE is revoked;
+  -- large objects have no namespace at all. Only the existing expected WLT
+  -- grants are admitted, regardless of whether an object is currently visible.
   actual_acl(kind, object_id, grantee, privilege_type, grantor, is_grantable) AS (
     SELECT 'schema', s.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_schema s CROSS JOIN LATERAL aclexplode(COALESCE(s.nspacl, acldefault('n', s.nspowner))) x
-    WHERE x.grantee <> s.nspowner
+    FROM application_schemas s CROSS JOIN LATERAL aclexplode(COALESCE(s.nspacl, acldefault('n',s.nspowner))) x
+    WHERE x.grantee<>s.nspowner
     UNION ALL
-    SELECT 'relation', o.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_objects o CROSS JOIN LATERAL aclexplode(COALESCE(o.relacl,
-      acldefault(CASE WHEN o.kind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, o.relowner))) x
-    WHERE x.grantee <> o.relowner
+    SELECT 'relation',o.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_objects o CROSS JOIN LATERAL aclexplode(COALESCE(o.relacl,
+      acldefault(CASE WHEN o.kind='S' THEN 's'::"char" ELSE 'r'::"char" END,o.relowner))) x
+    WHERE x.grantee<>o.relowner
     UNION ALL
-    SELECT 'routine', p.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_routines p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
-    WHERE x.grantee <> p.proowner
+    SELECT 'column',o.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_objects o JOIN pg_catalog.pg_attribute col ON col.attrelid=o.oid
+    CROSS JOIN LATERAL aclexplode(col.attacl) x
+    WHERE col.attnum>0 AND NOT col.attisdropped AND x.grantee<>o.relowner
+    UNION ALL
+    SELECT 'routine',p.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_routines p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) x
+    WHERE x.grantee<>p.proowner
+    UNION ALL
+    SELECT 'large_object',l.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM pg_catalog.pg_largeobject_metadata l
+    CROSS JOIN LATERAL aclexplode(COALESCE(l.lomacl,acldefault('L',l.lomowner))) x
+    WHERE x.grantee<>l.lomowner
   ),
   acl_drift AS (
     (SELECT * FROM actual_acl EXCEPT SELECT * FROM expected_acl)
@@ -218,15 +242,11 @@ SELECT
            AND pg_catalog.has_schema_privilege(p.role_id,n.oid,'USAGE'))
   )
   AND NOT EXISTS (SELECT 1 FROM acl_drift)
-  AND NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_attribute col JOIN owner_objects o ON o.oid = col.attrelid
-    CROSS JOIN LATERAL aclexplode(col.attacl) x
-    WHERE col.attnum > 0 AND NOT col.attisdropped AND x.grantee <> a.owner_id
-  )
+
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_default_acl d
     CROSS JOIN LATERAL aclexplode(d.defaclacl) x
-    WHERE d.defaclrole = a.owner_id AND (d.defaclnamespace = 0 OR d.defaclnamespace = (SELECT oid FROM owner_schema))
+    WHERE d.defaclrole = a.owner_id AND (d.defaclnamespace = 0 OR d.defaclnamespace IN (SELECT oid FROM application_schemas))
       AND x.grantee <> a.owner_id
   )
   AND EXISTS (

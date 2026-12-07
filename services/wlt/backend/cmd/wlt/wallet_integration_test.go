@@ -989,10 +989,12 @@ func rejectDuplicateWalletProjection(t *testing.T, ctx context.Context, owner *s
 // before the real transaction settles; command fixtures observe command SQL.
 func blockedWalletReadAdmission[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, run func(context.Context) T) <-chan T {
 	t.Helper()
-	const prefix = "\nWITH\n  owner_schema AS ("
-	if !strings.HasPrefix(wallet.RuntimeAdmissionSQL, prefix) {
-		t.Fatal("native admission statement changed")
+	var capacity int
+	if err := lock.QueryRowContext(ctx, "SELECT pg_catalog.pg_size_bytes(current_setting('track_activity_query_size'))::integer - 1").Scan(&capacity); err != nil || capacity <= 0 {
+		t.Fatal("native activity query capacity", capacity, err)
 	}
+	// Match the actual admission query, within the server's observable byte limit.
+	prefix := wallet.RuntimeAdmissionSQL[:min(len(wallet.RuntimeAdmissionSQL), capacity)]
 	return blockedWalletOperation(t, ctx, reader, lock, prefix, run)
 }
 func blockedWalletOperation[T any](t *testing.T, ctx context.Context, reader *sql.DB, lock *sql.Tx, statement string, run func(context.Context) T) <-chan T {
@@ -1461,77 +1463,139 @@ func verifyFinancialRelationExecution(t *testing.T, ctx context.Context, owner, 
 	check("private foreign key attached to financial journal", "CREATE TABLE wlt.fixture_foreign (funding_id text REFERENCES wlt.wallet_funding_journal(funding_id))", "DROP TABLE wlt.fixture_foreign")
 }
 
-// Use independent DDL against the actual owner baseline, rather than
-// computing the expected admission result from the fingerprint implementation.
-// Both non-owning principals share the same database namespace boundary.
-// Test actual PostgreSQL access independently of the catalog admission query.
+// Validate the single ACL boundary even for objects which a previously
+// parsed statement can still address after namespace USAGE is revoked.
 func verifyFinancialNamespaceAdmission(t *testing.T, ctx context.Context, owner, reader, sandbox *sql.DB) {
 	t.Helper()
 	assertAdmitted := func() {
 		t.Helper()
 		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
-			t.Fatal("restored namespace refused", err)
+			t.Fatal("restored application access refused", err)
 		}
 	}
-	assertDenied := func(db *sql.DB, query string) {
+	assertDenied := func(err error) {
 		t.Helper()
-		var value int
-		if err := db.QueryRowContext(ctx, query).Scan(&value); err == nil {
-			t.Fatal("private namespace accessible")
-		} else {
-			var pgerr *pq.Error
-			if !errors.As(err, &pgerr) || pgerr.Code != "42501" {
-				t.Fatal("expected native permission denial", err)
-			}
+		var pgerr *pq.Error
+		if !errors.As(err, &pgerr) || pgerr.Code != "42501" {
+			t.Fatal("expected native permission denial", err)
 		}
+	}
+	check := func(name, grant, revoke string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			executeFixture(t, ctx, owner, grant)
+			defer executeFixture(t, ctx, owner, revoke)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("admitted excess application grant")
+			}
+		})
+		assertAdmitted()
+	}
+	recipients := []struct {
+		name string
+		db   *sql.DB
+	}{
+		{"bthwani_wlt_runtime", reader}, {"bthwani_wlt_sandbox", sandbox}, {"PUBLIC", reader},
 	}
 	executeFixture(t, ctx, owner, "CREATE SCHEMA fixture_private")
-	defer executeFixture(t, ctx, owner, "DROP SCHEMA fixture_private CASCADE")
+	defer executeFixture(t, ctx, owner, "DROP SCHEMA fixture_private")
 	for _, schema := range []string{"public", "fixture_private"} {
 		q := pq.QuoteIdentifier(schema)
-		executeFixture(t, ctx, owner, "CREATE TABLE "+q+".fixture_money(v integer); INSERT INTO "+q+".fixture_money VALUES (47)")
-		defer executeFixture(t, ctx, owner, "DROP TABLE "+q+".fixture_money")
-		// Object grants alone cannot open the namespace. They are fixtures
-		// deliberately retained only until this test's cleanup.
-		executeFixture(t, ctx, owner, "GRANT SELECT,UPDATE ON "+q+".fixture_money TO bthwani_wlt_runtime,bthwani_wlt_sandbox")
-		query := "SELECT v FROM " + q + ".fixture_money"
-		assertDenied(reader, query)
-		assertDenied(sandbox, query)
+		table := q + ".fixture_money"
+		view := q + ".fixture_projection"
+		sequence := q + ".fixture_sequence"
+		routine := q + ".fixture_read()"
+		executeFixture(t, ctx, owner, "CREATE TABLE "+table+"(v integer); INSERT INTO "+table+" VALUES(47)")
+		defer executeFixture(t, ctx, owner, "DROP TABLE "+table)
+		executeFixture(t, ctx, owner, "CREATE VIEW "+view+" AS SELECT v FROM "+table)
+		defer executeFixture(t, ctx, owner, "DROP VIEW "+view)
+		executeFixture(t, ctx, owner, "CREATE SEQUENCE "+sequence)
+		defer executeFixture(t, ctx, owner, "DROP SEQUENCE "+sequence)
+		executeFixture(t, ctx, owner, "CREATE FUNCTION "+routine+" RETURNS integer LANGUAGE sql AS 'SELECT 47'")
+		defer executeFixture(t, ctx, owner, "DROP FUNCTION "+routine)
 		assertAdmitted()
-		for _, recipient := range []struct {
-			name string
-			db   *sql.DB
-		}{
-			{"bthwani_wlt_runtime", reader}, {"bthwani_wlt_sandbox", sandbox}, {"PUBLIC", reader},
-		} {
-			t.Run(schema+" usage "+recipient.name, func(t *testing.T) {
-				executeFixture(t, ctx, owner, "GRANT USAGE ON SCHEMA "+q+" TO "+recipient.name)
-				defer executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA "+q+" FROM "+recipient.name)
+		for _, recipient := range recipients {
+			for _, privilege := range []string{
+				"USAGE ON SCHEMA " + q, "CREATE ON SCHEMA " + q,
+				"SELECT,UPDATE ON TABLE " + table, "SELECT(v),UPDATE(v) ON TABLE " + table,
+				"SELECT ON TABLE " + view, "USAGE,SELECT,UPDATE ON SEQUENCE " + sequence,
+				"EXECUTE ON FUNCTION " + routine,
+			} {
+				check(schema+" "+recipient.name+" "+privilege, "GRANT "+privilege+" TO "+recipient.name, "REVOKE "+privilege+" FROM "+recipient.name)
+			}
+			t.Run(schema+" prepared "+recipient.name, func(t *testing.T) {
+				usage := "USAGE ON SCHEMA " + q
+				read := "SELECT ON TABLE " + table
+				executeFixture(t, ctx, owner, "GRANT "+usage+" TO "+recipient.name)
+				defer executeFixture(t, ctx, owner, "REVOKE "+usage+" FROM "+recipient.name)
+				executeFixture(t, ctx, owner, "GRANT "+read+" TO "+recipient.name)
+				defer executeFixture(t, ctx, owner, "REVOKE "+read+" FROM "+recipient.name)
+				// A single simple-query message can retain an already resolved
+				// prepared statement across a concurrent namespace revocation.
+				// Synchronize on the exact server-side lock, not a sleep.
+				lock, err := owner.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer lock.Rollback()
+				const barrier = "SELECT pg_catalog.pg_advisory_xact_lock(420764)"
+				if _, err := lock.ExecContext(ctx, barrier); err != nil {
+					t.Fatal(err)
+				}
+				query := "PREPARE fixture_retained_read AS SELECT v FROM " + table +
+					"; EXECUTE fixture_retained_read; " + barrier +
+					"; EXECUTE fixture_retained_read; DEALLOCATE fixture_retained_read"
+				done := blockedWalletOperation(t, ctx, recipient.db, lock, query, func(opCtx context.Context) error {
+					_, err := recipient.db.ExecContext(opCtx, query)
+					return err
+				})
+				executeFixture(t, ctx, owner, "REVOKE "+usage+" FROM "+recipient.name)
 				var got int
-				if err := recipient.db.QueryRowContext(ctx, query).Scan(&got); err != nil || got != 47 {
-					t.Fatalf("fixture did not open actual namespace: value=%d err=%v", got, err)
-				}
+				assertDenied(recipient.db.QueryRowContext(ctx, "SELECT v FROM "+table).Scan(&got))
 				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
-					t.Fatal("admission accepted excess namespace access")
+					t.Fatal("admission accepted surviving object grant")
 				}
-			})
-			assertDenied(reader, query)
-			assertDenied(sandbox, query)
-			assertAdmitted()
-		}
-		for _, role := range []string{"bthwani_wlt_runtime", "bthwani_wlt_sandbox"} {
-			t.Run(schema+" create "+role, func(t *testing.T) {
-				executeFixture(t, ctx, owner, "GRANT CREATE ON SCHEMA "+q+" TO "+role)
-				defer executeFixture(t, ctx, owner, "REVOKE CREATE ON SCHEMA "+q+" FROM "+role)
-				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
-					t.Fatal("admission accepted excess namespace creation")
+				if err := lock.Commit(); err != nil {
+					t.Fatal(err)
 				}
+				if err := <-done; err != nil {
+					t.Fatal("single-message prepared read did not survive namespace revocation", err)
+				}
+				executeFixture(t, ctx, owner, "REVOKE "+read+" FROM "+recipient.name)
+				executeFixture(t, ctx, owner, "GRANT "+usage+" TO "+recipient.name)
+				assertDenied(recipient.db.QueryRowContext(ctx, "SELECT v FROM "+table).Scan(&got))
 			})
 			assertAdmitted()
 		}
+	}
+	// Large objects have no schema, so namespace checks cannot enforce their ACL.
+	var oid int64
+	if err := owner.QueryRowContext(ctx, "SELECT pg_catalog.lo_from_bytea(0,pg_catalog.convert_to('fixture','UTF8'))::bigint").Scan(&oid); err != nil || oid <= 0 {
+		t.Fatal("large object fixture", oid, err)
+	}
+	defer executeFixture(t, ctx, owner, "SELECT pg_catalog.lo_unlink($1::oid)", oid)
+	assertAdmitted()
+	for _, recipient := range recipients {
+		t.Run("large object "+recipient.name, func(t *testing.T) {
+			grant := fmt.Sprintf("SELECT,UPDATE ON LARGE OBJECT %d", oid)
+			executeFixture(t, ctx, owner, "GRANT "+grant+" TO "+recipient.name)
+			defer executeFixture(t, ctx, owner, "REVOKE "+grant+" FROM "+recipient.name)
+			var got string
+			if err := recipient.db.QueryRowContext(ctx, "SELECT pg_catalog.convert_from(pg_catalog.lo_get($1::oid),'UTF8')", oid).Scan(&got); err != nil || got != "fixture" {
+				t.Fatal("native object grant not established", got, err)
+			}
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("admitted schema-less data grant")
+			}
+		})
+		var got string
+		assertDenied(recipient.db.QueryRowContext(ctx, "SELECT pg_catalog.convert_from(pg_catalog.lo_get($1::oid),'UTF8')", oid).Scan(&got))
+		assertAdmitted()
 	}
 }
 
+// Use independent DDL against the actual owner baseline, rather than
+// computing the expected admission result from the fingerprint implementation.
 func verifyFinancialTableStructure(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	check := func(name, change, restore string) {
