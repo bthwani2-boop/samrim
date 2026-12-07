@@ -16,7 +16,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // Draft creation deliberately writes only DSH's existing Product, Variant and
@@ -51,8 +50,8 @@ func (s *Catalog) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID,
 	item.StoreID = storeID
 	err := tx.QueryRowContext(ctx, `SELECT o.id,p.id,p.name,v.id,o.price_yer::text,
   o.stock_units,o.draft_version,p.active,v.sellable,v.required_attributes_valid,o.published,o.available
-  FROM `+pq.QuoteIdentifier(s.schema)+`.offers o JOIN `+pq.QuoteIdentifier(s.schema)+`.products p ON p.id=o.product_id AND p.scope=o.product_scope AND p.scope_id=o.product_scope_id
-  JOIN `+pq.QuoteIdentifier(s.schema)+`.variants v ON v.id=o.variant_id AND v.product_id=p.id
+  FROM offers o JOIN products p ON p.id=o.product_id AND p.scope=o.product_scope AND p.scope_id=o.product_scope_id
+  JOIN variants v ON v.id=o.variant_id AND v.product_id=p.id
   WHERE o.store_id=$1 AND o.id=$2 AND o.product_scope=$3`, storeID, offerID, scope).
 		Scan(&item.ID, &item.ProductID, &item.Name, &item.VariantID, &item.PriceYER,
 			&item.StockUnits, &item.DraftVersion, &item.ProductActive, &item.VariantSellable,
@@ -78,6 +77,10 @@ func confirmMerchantCatalogActor(ctx context.Context, resolve storeaccess.Mercha
 func (s *Catalog) beginCatalogCommand(ctx context.Context, actor, storeID string) (*sql.Tx, error) {
 	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if err != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
+		_ = tx.Rollback()
 		return nil, storeaccess.ErrStoreOwnerUnavailable
 	}
 	if _, err = tx.ExecContext(ctx, "SELECT pg_advisory_xact_lock(84932,hashtext($1))", actor); err != nil {
@@ -172,9 +175,6 @@ func (s *Catalog) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID
 }
 
 func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
-	if err := ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
-		return MerchantCatalogDraftResult{}, storeaccess.ErrStoreOwnerUnavailable
-	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
@@ -201,15 +201,15 @@ func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID,
 	}
 	productID, variantID := "p-"+id, "v-"+id
 	offerID = "of-" + id
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO products(id,store_id,name,active) VALUES ($1,$2,$3,false)`,
 		productID, storeID, input.Name); err != nil {
 		return MerchantCatalogDraftResult{}, storeaccess.ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
+	if _, err = tx.ExecContext(ctx, `INSERT INTO variants(id,product_id,sellable,required_attributes_valid) VALUES ($1,$2,false,false)`,
 		variantID, productID); err != nil {
 		return MerchantCatalogDraftResult{}, storeaccess.ErrUnknownResult
 	}
-	if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
+	if _, err = tx.ExecContext(ctx, `INSERT INTO offers(id,store_id,product_id,variant_id,published,available,price_yer,stock_units)
   VALUES ($1,$2,$3,$4,false,false,$5,$6)`,
 		offerID, storeID, productID, variantID, price, input.StockUnits); err != nil {
 		return MerchantCatalogDraftResult{}, storeaccess.ErrUnknownResult

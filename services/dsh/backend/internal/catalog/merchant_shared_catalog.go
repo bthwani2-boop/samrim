@@ -189,9 +189,6 @@ func (s *Catalog) attachSharedCatalogVariant(ctx context.Context, resolve storea
 }
 
 func (s *Catalog) attachSharedCatalogTx(ctx context.Context, tx *sql.Tx, actor, storeID string, input MerchantSharedOfferChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
-	if err := ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
-		return MerchantCatalogDraftResult{}, storeaccess.ErrStoreOwnerUnavailable
-	}
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actor, storeID, input.OperationID, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err

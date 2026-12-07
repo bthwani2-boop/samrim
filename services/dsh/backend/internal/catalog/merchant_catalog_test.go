@@ -393,6 +393,18 @@ func TestMerchantCatalogRealPostgresOwnerReadback(t *testing.T) {
 	if _, err := shadowRegistrar.catalogImport(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", "shadow-import-0001", nil, false, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
 		t.Fatalf("missing owner catalog import must fail closed: %v", err)
 	}
+	// A valid owner must also reject a contaminated command connection, rather than
+	// select a temporary relation when any owner relation is absent.
+	shadowRegistrar.schema = schema
+	if _, err := shadowRegistrar.createCatalogDraft(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", shadowCommand); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated owner catalog command must fail closed: %v", err)
+	}
+	if _, err := shadowRegistrar.editCatalogDraft(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", "of-a", shadowEdit); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated owner catalog edit must fail closed: %v", err)
+	}
+	if _, err := shadowRegistrar.catalogImport(ctx, storeaccess.NativeMerchantActor(shadowRegistrar.identity, "synthetic"), "catalog-a", "shadow-import-0001", nil, false, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated owner catalog import must fail closed: %v", err)
+	}
 	var shadowCount int
 	if err := shadow.QueryRowContext(ctx, "SELECT count(*) FROM pg_temp.catalog_draft_commands").Scan(&shadowCount); err != nil || shadowCount != 0 {
 		t.Fatalf("unexpected temporary command write: count=%d error=%v", shadowCount, err)

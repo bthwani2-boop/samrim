@@ -22,7 +22,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 const catalogImportMaxRows = 5000
@@ -203,13 +202,13 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 	defer tx.Rollback()
 	var storedStore, storedDigest string
 	var storedManifest []byte
-	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM `+pq.QuoteIdentifier(s.schema)+`.catalog_import_runs
+	err = tx.QueryRowContext(ctx, `SELECT store_id,request_hash,manifest FROM catalog_import_runs
 		WHERE actor_id=$1 AND run_id=$2`, actor, runID).Scan(&storedStore, &storedDigest, &storedManifest)
 	if errors.Is(err, sql.ErrNoRows) {
 		if start == nil {
 			return MerchantCatalogImportResult{}, storeaccess.ErrStoreMissing
 		}
-		if _, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
+		if _, err = tx.ExecContext(ctx, `INSERT INTO catalog_import_runs(actor_id,run_id,store_id,request_hash,manifest)
 			VALUES($1,$2,$3,$4,$5::jsonb)`, actor, runID, storeID, digest, string(manifest)); err != nil {
 			return MerchantCatalogImportResult{}, storeaccess.ErrUnknownResult
 		}
@@ -226,7 +225,7 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 	}
 	result := MerchantCatalogImportResult{ActorID: actor, RunID: runID, StoreID: storeID, SourceSHA256: change.SourceSHA256, Total: len(change.Rows), Outcomes: make([]MerchantCatalogImportOutcome, 0)}
 	rows, err := tx.QueryContext(ctx, `SELECT row_number,status,reason,coalesce(offer_id,''),coalesce(result_version,0)
-		FROM `+pq.QuoteIdentifier(s.schema)+`.catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
+		FROM catalog_import_outcomes WHERE actor_id=$1 AND run_id=$2 AND store_id=$3 ORDER BY row_number`, actor, runID, storeID)
 	if err != nil {
 		return MerchantCatalogImportResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
@@ -270,7 +269,7 @@ func (s *Catalog) catalogImport(ctx context.Context, resolve storeaccess.Merchan
 			if e != nil {
 				return MerchantCatalogImportResult{}, e
 			}
-			if _, e = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(s.schema)+`.catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
+			if _, e = tx.ExecContext(ctx, `INSERT INTO catalog_import_outcomes(actor_id,run_id,store_id,row_number,status,reason,offer_id,result_version)
 				VALUES($1,$2,$3,$4,$5,$6,NULLIF($7,''),NULLIF($8::bigint,0))`, actor, runID, storeID, out.Row, out.Status, out.Reason, out.OfferID, out.ResultVersion); e != nil {
 				return MerchantCatalogImportResult{}, storeaccess.ErrUnknownResult
 			}
@@ -409,7 +408,7 @@ func (s *Catalog) processCatalogImportRow(ctx context.Context, tx *sql.Tx, actor
 	change := MerchantCatalogDraftEditChange{OperationID: input.OperationID, ExpectedVersion: row.ExpectedVersion, Name: input.Name, PriceYER: input.PriceYER, StockUnits: units}
 	var count int
 	var matchingID, matchingName string
-	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM `+pq.QuoteIdentifier(s.schema)+`.customer_offer_states o
+	err = tx.QueryRowContext(ctx, `SELECT count(*),coalesce(min(o.id),''),coalesce(min(o.name),'') FROM customer_offer_states o
 		WHERE o.store_id=$1 AND lower(normalize(btrim(o.name),NFC))=lower(normalize(btrim($2),NFC))`, store, row.Name).Scan(&count, &matchingID, &matchingName)
 	if err != nil {
 		return out, storeaccess.ErrStoreOwnerUnavailable
