@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation, settleDshOwnerRefusal } from "./index.ts";
+import { createBrowserCustomerOrders, createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, readOrderStageTarget, listCurrentCustomerOrders, listCurrentMerchantStoreOrders, orderDirectoryEntryPrecedes, readOrderPreparation, settleDshOwnerRefusal } from "./index.ts";
 
 const origin = "http://127.0.0.1:3212";
 const bearer = Buffer.alloc(32).toString("base64url");
@@ -288,6 +288,76 @@ test("Operator preparation uses the same scoped projection and exact Operations 
   await assert.rejects(read(signal,store,order),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,3);
 });
 
+
+test("stage target reads bind the mode, stage, exact version and approved evidence", async t => {
+  const selector = { fulfillmentMode: "CUSTOMER_PICKUP", stage: "READY_FOR_PICKUP" };
+  const absent = { ...selector, version: 0 };
+  const approved = { ...selector, version: 3, targetMinutes: 25, warningMinutes: 5, approvedBy: "operator-a", reason: "approved policy", effectiveAt: "2026-12-03T12:30:00.000001Z" };
+  const path = origin + "/v1/operators/order-stage-targets/CUSTOMER_PICKUP/READY_FOR_PICKUP";
+  let payload = absent, urlExpected = path, calls = 0, status = 200;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(url, urlExpected);
+    assert.equal(init.headers.Authorization, "Bearer " + bearer);
+    assert.equal(init.method, "GET");
+    assert.equal(init.body, undefined);
+    calls++;
+    return Response.json(payload, {status, headers: {"Cache-Control":"no-store"}});
+  });
+  assert.deepEqual(await readOrderStageTarget(origin, bearer, selector.fulfillmentMode, selector.stage), absent);
+  payload = approved; urlExpected = path + "?version=3";
+  const read = () => readOrderStageTarget(origin, bearer, selector.fulfillmentMode, selector.stage, 3);
+  const value = await read();
+  assert.deepEqual(value, approved);
+  assert(Object.isFrozen(value));
+  for (const invalid of [absent, {...approved, version: 2}, {...approved, stage:"READY_FOR_DISPATCH"},
+    {...approved, fulfillmentMode:"PARTNER_CAPTAIN"}, {...approved, warningMinutes:25},
+    {...approved, targetMinutes:1441}, {...approved, approvedBy:""}, {...approved, reason:" trailing "},
+    {...approved, effectiveAt:"2026-02-30T00:00:00Z"}, {...approved, extra:true}]) {
+    payload = invalid;
+    await assert.rejects(read(), {code:"OWNER_RESPONSE_INVALID"});
+  }
+  const before = calls;
+  for (const version of [0,-1,1.2,NaN,Number.MAX_SAFE_INTEGER+1]) {
+    await assert.rejects(readOrderStageTarget(origin,bearer,selector.fulfillmentMode,selector.stage,version),{status:400});
+  }
+  await assert.rejects(readOrderStageTarget(origin,bearer,selector.fulfillmentMode,"READY_FOR_DISPATCH"),{status:400});
+  assert.equal(calls,before);
+  status=404;payload={error:"NOT_FOUND"};
+  await assert.rejects(read(),{status:404,code:"NOT_FOUND"});
+});
+
+test("stage targets use only the current Operator's exact browser read grant", async t => {
+  const identity="http://identity.bthwani.localhost:3211", dsh="http://dsh.bthwani.localhost:3212";
+  const actorId="operator-a", familyId="12345678-1234-4234-8234-123456789abc";
+  const session={actorId,role:"operator",sessionExpiresAt:new Date(Date.now()+60000).toISOString()};
+  const previousLocation=Object.getOwnPropertyDescriptor(globalThis,"location");
+  Object.defineProperty(globalThis,"location",{configurable:true,value:{origin:"http://localhost:13000"}});
+  t.after(()=>previousLocation?Object.defineProperty(globalThis,"location",previousLocation):Reflect.deleteProperty(globalThis,"location"));
+  const grant=Buffer.alloc(68,7).toString("base64url"), signal=AbortSignal.timeout(5000);
+  const read=createBrowserOperatorOrderStageTarget(identity,dsh,{...session,familyId});
+  let family=familyId, action="ok", calls=0;
+  const absent={fulfillmentMode:"CUSTOMER_PICKUP",stage:"CREATED",version:0};
+  const reply=(value,status=200)=>Response.json(value,{status,headers:{"Cache-Control":"no-store"}});
+  t.mock.method(globalThis,"fetch",async(url,init)=>{
+    if(url===identity+"/v1/browser/sessions/current")return reply({enabled:true,renewalRequired:false,session,familyId:family});
+    if(url===identity+"/v1/browser/sessions/owner-grant"){
+      assert.equal(init.headers["X-Bthwani-Owner-Operation"],"readOrderStageTarget");
+      assert.equal(init.headers["X-Session-Context"],"operator:"+actorId+":"+familyId);
+      if(action==="deny")return reply({error:"FORBIDDEN"},403);
+      return reply({grant,expiresAt:new Date(Date.now()+15000).toISOString()});
+    }
+    assert.equal(url,dsh+"/v1/operators/order-stage-targets/CUSTOMER_PICKUP/CREATED");
+    assert.equal(init.method,"GET");assert.equal(init.credentials,"omit");assert.equal(init.body,undefined);
+    assert.equal(init.headers.Authorization,"Bearer "+grant);calls++;
+    if(action==="replace")family="12345678-1234-4234-8234-123456789abd";
+    return reply(absent);
+  });
+  assert.deepEqual((await read(signal,"CUSTOMER_PICKUP","CREATED")).value,absent);
+  assert.throws(()=>read(signal,"CUSTOMER_PICKUP","READY_FOR_DISPATCH"),{status:400});
+  action="deny";await assert.rejects(read(signal,"CUSTOMER_PICKUP","CREATED"),{status:403});assert.equal(calls,1);
+  action="replace";await assert.rejects(read(signal,"CUSTOMER_PICKUP","CREATED"),{code:"SESSION_CONTEXT_CHANGED"});
+  await assert.rejects(read(signal,"CUSTOMER_PICKUP","CREATED"),{code:"SESSION_CONTEXT_CHANGED"});assert.equal(calls,2);
+});
 
 test("DSH refusal evidence preserves admitted wire facts and only narrows its settled bound", async t => {
   const bound = Date.now() + 60000;

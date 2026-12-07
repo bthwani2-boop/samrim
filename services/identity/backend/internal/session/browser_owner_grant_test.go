@@ -71,6 +71,7 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"previewCityDeliveryPolicy", []string{"operator"}},
 		{"getCityFulfillmentPolicy", []string{"operator"}},
 		{"replaceCityFulfillmentPolicy", []string{"operator"}},
+		{"readOrderStageTarget", []string{"operator"}},
 		{"getOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
@@ -287,11 +288,11 @@ func TestOperatorCatalogGrantPurpose(t *testing.T) {
 }
 
 func TestOperatorPolicyGrantPurpose(t *testing.T) {
-	for _, op := range []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"} {
+	for _, op := range []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"} {
 		grant := grantOperation(t, op)
 		want := []string{"platform_policies"}
 		switch op {
-		case "replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy":
+		case "replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget":
 			want = append(want, "operations")
 		case "changeOperatorStoreRegistrationPolicy":
 			want = append(want, "merchant")

@@ -579,7 +579,7 @@ test("every generated browser operation admits its own method, role, query and b
   Object.defineProperty(globalThis, "location", { configurable: true, value: location });
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const origins = { customer: "http://customer.bthwani.localhost:8081", merchant: "http://merchant.bthwani.localhost:8082", captain: "http://captain.bthwani.localhost:8083", operator: "http://localhost:13000" };
-  const selectors = { storeID: "store-a", cityID: "sanaa", verticalID: "vertical-a", categoryID: "category-a", offerID: "offer-a", runID: "run-1234", operationID: "operation-1234", addressID: "addr-"+"1".repeat(32), orderID: "order-"+"1".repeat(32), relation: "DIRECT", actorId: "captain-a", eventId: "captain-standing-2", id: "00000000-0000-0000-0000-000000000001" };
+  const selectors = { storeID: "store-a", cityID: "sanaa", verticalID: "vertical-a", categoryID: "category-a", offerID: "offer-a", runID: "run-1234", operationID: "operation-1234", addressID: "addr-"+"1".repeat(32), orderID: "order-"+"1".repeat(32), relation: "DIRECT", mode: "CUSTOMER_PICKUP", stage: "CREATED", actorId: "captain-a", eventId: "captain-standing-2", id: "00000000-0000-0000-0000-000000000001" };
   let ownerCalls = 0;
   let identityCalls = 0;
   t.mock.method(globalThis, "fetch", async url => {
@@ -620,6 +620,25 @@ test("every generated browser operation admits its own method, role, query and b
     }
   }
   assert.equal(identityCalls, 0);
+});
+
+test("stage target browser wire rejects wrong selectors and noncanonical versions", async t => {
+  const dsh = "http://dsh.bthwani.localhost:3212", grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable:true, value:{origin:"http://localhost:13000"} });
+  t.after(()=>previous?Object.defineProperty(globalThis,"location",previous):Reflect.deleteProperty(globalThis,"location"));
+  const calls=[];
+  t.mock.method(globalThis,"fetch",async url=>{calls.push(String(url));return json({});});
+  const path="/v1/operators/order-stage-targets/CUSTOMER_PICKUP/READY_FOR_PICKUP";
+  const read=p=>browserOwnerRequest(dsh,p,grant,"GET",undefined,undefined,4096);
+  for(const invalid of [path+"?version=0",path+"?version=01",path+"?version=1.0",path+"?version=9007199254740992",
+    path+"?version=1&version=2",path+"?%76ersion=1",path.replace("READY_FOR_PICKUP","READY_FOR_DISPATCH"),
+    path.replace("CUSTOMER_PICKUP","INVALID")]){
+    assert.throws(()=>read(invalid),{code:"DSH_ENDPOINT_UNSAFE"});
+  }
+  assert.equal(calls.length,0);
+  await read(path+"?version=3");
+  assert.deepEqual(calls,[dsh+path+"?version=3"]);
 });
 
 test("notification query and selector scope reject aliases, duplicates and captain order readiness before transport", async t => {

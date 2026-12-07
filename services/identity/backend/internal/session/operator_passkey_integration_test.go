@@ -657,7 +657,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			scope      string
 			operations []string
 		}{
-			{"operations", []string{"replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy"}},
+			{"operations", []string{"replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget"}},
 			{"merchant", []string{"changeOperatorStoreRegistrationPolicy"}},
 		} {
 			setScope := func(scope, state string) {

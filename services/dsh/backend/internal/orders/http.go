@@ -106,6 +106,8 @@ func orderCredential(r *http.Request, kind orderReadKind) (orderReadCredential, 
 		return orderReadCredential{token, "listCurrentCustomerOrders"}, true
 	case preparationRead:
 		return orderReadCredential{token, "readOrderPreparation"}, true
+	case stageTargetRead:
+		return orderReadCredential{token, "readOrderStageTarget"}, true
 	default:
 		return orderReadCredential{}, false
 	}
@@ -118,9 +120,13 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		actor, err = identity.ResolveCurrentSession(ctx, credential.token)
 	} else if resolver, ok := identity.(browserOrderResolver); ok {
 		actor, err = resolver.ResolveBrowserOwnerGrant(ctx, credential.token, credential.operation)
-		if err == nil && actor.Role != identityaccess.CustomerRole &&
-			!(kind == preparationRead && actor.Role == identityaccess.OperatorRole) {
-			err = identityaccess.ErrForbidden
+		if err == nil {
+			allowed := (kind == customerDirectoryRead && actor.Role == identityaccess.CustomerRole) ||
+				(kind == preparationRead && (actor.Role == identityaccess.CustomerRole || actor.Role == identityaccess.OperatorRole)) ||
+				(kind == stageTargetRead && actor.Role == identityaccess.OperatorRole)
+			if !allowed {
+				err = identityaccess.ErrForbidden
+			}
 		}
 	} else {
 		err = identityaccess.ErrIdentityUnavailable
@@ -132,11 +138,23 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		return identityaccess.VerifiedActor{}, false
 	}
 	if kind == stageTargetRead {
-		if actor.Role != identityaccess.OperatorRole || credential.operation != "" {
+		if actor.Role != identityaccess.OperatorRole {
 			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 			return identityaccess.VerifiedActor{}, false
 		}
-		if !admitOrderIdentityResult(ctx, w, identityaccess.RequireOperatorPermissions(ctx, identity, credential.token, actor.Subject, []string{"platform_policies", "operations"})) {
+		permissions := identityaccess.OperatorPermissionsForOperation("readOrderStageTarget")
+		if len(permissions) == 0 {
+			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+			return identityaccess.VerifiedActor{}, false
+		}
+		if credential.operation == "readOrderStageTarget" {
+			return actor, true
+		}
+		if credential.operation != "" {
+			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+			return identityaccess.VerifiedActor{}, false
+		}
+		if !admitOrderIdentityResult(ctx, w, identityaccess.RequireOperatorPermissions(ctx, identity, credential.token, actor.Subject, permissions)) {
 			return identityaccess.VerifiedActor{}, false
 		}
 		return actor, true
@@ -186,7 +204,7 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			return
 		}
 		storeID, orderID := r.PathValue("storeID"), r.PathValue("orderID")
-		if kind == stageTargetRead && (!browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Origin")) != 0) {
+		if kind == stageTargetRead && !browseraccess.NativeOrAdmitted(r) {
 			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 			return
 		}

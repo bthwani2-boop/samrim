@@ -98,9 +98,10 @@ paths:
     get:
       operationId: readOrderStageTarget
       summary: Read the current or exact historical approved stage target
-      description: Requires current Operator platform_policies and operations grants. A mode must match the stage; readiness stages are mode-specific. Without version, returns version zero and no target values if no approval exists. An explicit missing positive version returns 404. Read-only, no inferred defaults. Approval is not a serving operation until separate write authority and acceptance are established.
+      description: Requires current Operator platform_policies and operations grants. A mode must match the stage; readiness stages are mode-specific. Without version, returns version zero and no target values if no approval exists. An explicit missing positive version returns 404. Read-only, no inferred defaults. Approval is not a serving operation until separate write authority and acceptance are established. Browser grants must resolve the same current permissions for this exact read operation.
       security:
         - OpaqueSession: []
+        - BrowserOwnerGrant: []
       parameters:
         - name: version
           in: query

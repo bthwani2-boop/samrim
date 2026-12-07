@@ -6,7 +6,7 @@ import { browserDshOriginAdmitted, endpoint } from "./owner-endpoint.ts";
 import { DshPublicError, settleDshOwnerRefusal, wireDshOwnerRefusal } from "./owner-error.ts";
 import { consumeOwnerResponse, fetchOwnerHeaders, readBoundedOwnerJSON } from "./owner-response.ts";
 import { isStoreRelation } from "./store-relation.ts";
-import { isCaptainStandingActorId, isCompanyEmployeeId, isCustomerAddressId, isDshOperationId, isNotificationId, isOrderId, isPublicId, publicationReviewCursorStoreId } from "./wire-values.ts";
+import { isCaptainStandingActorId, isCompanyEmployeeId, isCustomerAddressId, isDshOperationId, isDshSafeVersionCursor, isNotificationId, isOrderId, isOrderStageScope, isPublicId, publicationReviewCursorStoreId } from "./wire-values.ts";
 
 const defaultTextLimit = 32 * 1024;
 type OwnerMethod = "GET" | "PATCH" | "POST" | "PUT";
@@ -125,6 +125,7 @@ const failurePolicies = {
   listCurrentCustomerOrders: orderRead,
   listCurrentMerchantStoreOrders: orderRead,
   readOrderPreparation: orderRead,
+  readOrderStageTarget: orderRead,
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },
@@ -305,6 +306,7 @@ function validPathSegment(parameter: string, value: string, operation: Operation
     case "{addressID}": return isCustomerAddressId(value);
     case "{orderID}": return isOrderId(value);
     case "{relation}": return isStoreRelation(value);
+    case "{mode}": case "{stage}": return operation === "readOrderStageTarget";
     case "{actorId}": return canonicalActorSegment(value);
     case "{eventId}": return isNotificationId(value);
     case "{id}": return operation === "markOperatorCaptainInterestContacted"
@@ -331,6 +333,7 @@ function validBrowserQuery(url: URL, name: Operation, role: BrowserRole): boolea
     const value = url.searchParams.get(key);
     if (value === null || (value === "" && key !== "q")) return false;
     if (key === "addressId" && (!isCustomerAddressId(raw))) return false;
+    if (key === "version" && !isDshSafeVersionCursor(raw)) return false;
     if (key === "expectedVersion" && !/^(?:0|[1-9][0-9]*)$/.test(raw)) return false;
     if (key === "includeOrderReadiness" && (role !== "customer" || raw !== "1")) return false;
     if (key === "after") {
@@ -369,6 +372,7 @@ function admitBrowserRequest(origin: string, path: string, method: OwnerMethod, 
   const segments = url.pathname.split("/");
   const template = dshOperations[name].path.split("/");
   if (!template.every((part, index) => !part.startsWith("{") || validPathSegment(part, segments[index] ?? "", name))) throw unsafe();
+  if (name === "readOrderStageTarget" && !isOrderStageScope(segments[template.indexOf("{mode}")], segments[template.indexOf("{stage}")])) throw unsafe();
   if (name === "markCurrentActorNotificationRead" && role === "captain" && segments[template.indexOf("{eventId}")]?.startsWith("order-ready-")) throw unsafe();
   return { name, policy, role, url };
 }

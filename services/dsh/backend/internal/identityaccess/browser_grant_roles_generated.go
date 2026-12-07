@@ -127,6 +127,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, true, false
 	case "readOrderPreparation":
 		return true, false, false, true
+	case "readOrderStageTarget":
+		return false, false, false, true
 	case "recordCurrentCustomerCheckoutComposition":
 		return true, false, false, false
 	case "recordCurrentCustomerCheckoutIntent":
@@ -221,6 +223,8 @@ func OperatorPermissionsForOperation(operation string) []string {
 		return []string{"platform_policies"}
 	case "readOrderPreparation":
 		return []string{"operations"}
+	case "readOrderStageTarget":
+		return []string{"platform_policies", "operations"}
 	case "registerCompanyEmployee":
 		return []string{"hr"}
 	case "replaceCityDeliveryPolicy":

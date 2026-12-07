@@ -141,6 +141,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "readOrderPreparation":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "operator"}, permissions: []string{"operations"}}, true
+	case "readOrderStageTarget":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "recordCurrentCustomerCheckoutComposition":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutIntent":

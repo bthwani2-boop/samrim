@@ -9,6 +9,7 @@ import (
 	"strings"
 	"testing"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 )
 
@@ -229,6 +230,12 @@ func TestOperatorBrowserPreparationUsesCurrentExactGrantOnly(t *testing.T) {
 		status int
 	}{
 		{"preparation", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, nil, true, 200},
+		{"stage target", stageTargetRead, "readOrderStageTarget", identityaccess.OperatorRole, nil, true, 200},
+		{"stage customer", stageTargetRead, "readOrderStageTarget", identityaccess.CustomerRole, nil, false, 403},
+		{"stage withdrawn", stageTargetRead, "readOrderStageTarget", identityaccess.OperatorRole, identityaccess.ErrForbidden, false, 403},
+		{"stage expired", stageTargetRead, "readOrderStageTarget", identityaccess.OperatorRole, identityaccess.ErrUnauthorized, false, 401},
+		{"stage unavailable", stageTargetRead, "readOrderStageTarget", identityaccess.OperatorRole, identityaccess.ErrIdentityUnavailable, false, 503},
+		{"stage wrong purpose", stageTargetRead, "readOrderPreparation", identityaccess.OperatorRole, nil, false, 403},
 		{"customer directory", customerDirectoryRead, "listCurrentCustomerOrders", identityaccess.OperatorRole, nil, false, 403},
 		{"merchant directory", merchantDirectoryRead, "readOrderPreparation", identityaccess.OperatorRole, nil, false, 403},
 		{"withdrawn", preparationRead, "readOrderPreparation", identityaccess.OperatorRole, identityaccess.ErrForbidden, false, 403},
@@ -259,6 +266,57 @@ func TestOperatorBrowserPreparationUsesCurrentExactGrantOnly(t *testing.T) {
 				t.Fatal("wrong owner actor")
 			}
 		})
+	}
+}
+
+func TestStageTargetBrowserBoundary(t *testing.T) {
+	const origin = "http://localhost:13000"
+	const path = "/v1/operators/order-stage-targets/CUSTOMER_PICKUP/CREATED"
+	grant := base64.RawURLEncoding.EncodeToString(make([]byte, 68))
+	bearer := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	calls := 0
+	identity := orderBrowserIdentity{
+		orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
+			t.Fatal("browser entered native identity")
+			return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+		},
+		resolve: func(_ context.Context, token, operation string) (identityaccess.VerifiedActor, error) {
+			calls++
+			if token != grant || operation != "readOrderStageTarget" {
+				t.Fatal("wrong stage target grant purpose")
+			}
+			return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
+		},
+	}
+	mux := http.NewServeMux()
+	handler := NewStageTargetHandler(new(sql.DB), "dsh_test_proof", identity)
+	mux.Handle("GET "+StageTargetPath, handler)
+	mux.Handle(StageTargetPath, handler)
+	boundary := browseraccess.Private(mux, map[string]bool{origin: true})
+	for _, tc := range []struct {
+		method, token, from, target string
+		wrapped                     bool
+		want, calls                 int
+	}{
+		{"GET", grant, origin, path, true, 403, 1},
+		{"GET", bearer, origin, path, true, 403, 1},
+		{"GET", grant, "http://foreign.invalid", path, true, 403, 1},
+		{"GET", grant, origin, path, false, 403, 1},
+		{"GET", grant, origin, path + "?version=01", true, 400, 1},
+		{"PATCH", grant, origin, path, true, 403, 1},
+	} {
+		r := httptest.NewRequest(tc.method, tc.target, nil)
+		r.Header.Set("Origin", tc.from)
+		r.Header.Set("Authorization", "Bearer "+tc.token)
+		w := httptest.NewRecorder()
+		if tc.wrapped {
+			boundary.ServeHTTP(w, r)
+		} else {
+			mux.ServeHTTP(w, r)
+		}
+		if w.Code != tc.want || calls != tc.calls {
+			t.Fatalf("%+v status=%d calls=%d", tc, w.Code, calls)
+		}
 	}
 }
 

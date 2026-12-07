@@ -112,6 +112,7 @@ const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
   ["GET", "/v1/customers/me/orders", "listCurrentCustomerOrders"],
   ["GET", "/v1/stores/{storeID}/orders/{orderID}/preparation", "readOrderPreparation"],
+  ["GET", "/v1/operators/order-stage-targets/{mode}/{stage}", "readOrderStageTarget"],
   ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
   ["GET", "/v1/operators/verticals", "listOperatorCatalogVerticals"],
   ["PUT", "/v1/operators/verticals/{verticalID}", "changeOperatorCatalogVertical"],

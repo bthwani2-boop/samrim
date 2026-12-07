@@ -81,6 +81,20 @@ export function isCompanyEmployeeId(value: unknown): value is string {
   return typeof value === "string" && employeeId.test(value);
 }
 
+// Order stage selectors shared by the owner client and its browser transport.
+export const orderInitialStages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
+export const orderReadyStages = {
+  BTHWANI_CAPTAIN: "READY_FOR_DISPATCH",
+  PARTNER_CAPTAIN: "READY_FOR_STORE_CAPTAIN",
+  CUSTOMER_PICKUP: "READY_FOR_PICKUP",
+} as const;
+export type OrderStageMode = keyof typeof orderReadyStages;
+export type OrderStage = (typeof orderInitialStages)[number] | (typeof orderReadyStages)[OrderStageMode];
+export function isOrderStageScope(mode: unknown, stage: unknown): boolean {
+  return typeof mode === "string" && Object.hasOwn(orderReadyStages, mode) &&
+    ((orderInitialStages as readonly unknown[]).includes(stage) || stage === orderReadyStages[mode as OrderStageMode]);
+}
+
 const eventPrefix = "captain-standing-";
 export function isNotificationId(value: unknown): value is string {
   if (typeof value !== "string") return false;

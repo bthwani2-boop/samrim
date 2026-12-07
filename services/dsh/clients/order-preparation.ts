@@ -6,14 +6,7 @@ import { isDateTime, ownerDateTimeParts } from "./owner-datetime.ts";
 import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isOrderId, isPublicId } from "./wire-values.ts";
-
-const stages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
-const readyStages = {
-  BTHWANI_CAPTAIN: "READY_FOR_DISPATCH",
-  PARTNER_CAPTAIN: "READY_FOR_STORE_CAPTAIN",
-  CUSTOMER_PICKUP: "READY_FOR_PICKUP",
-} as const satisfies Record<CheckoutFulfillmentMode, string>;
+import { isOrderId, isOrderStageScope, isPublicId, type OrderStage, orderInitialStages as stages, orderReadyStages as readyStages, trimOwnerWhitespace, utf8Within } from "./wire-values.ts";
 
 export type OrderPreparation = Readonly<{
   storeId: string;
@@ -160,6 +153,65 @@ function parsePreparation(raw: unknown, storeId: string, orderId: string): Order
   return { storeId, orderId, fulfillmentMode: mode, stage: expectedStage, version };
 }
 
+
+export type OrderStageTarget = Readonly<{
+  fulfillmentMode: CheckoutFulfillmentMode;
+  stage: OrderStage;
+  version: 0;
+}> | Readonly<{
+  fulfillmentMode: CheckoutFulfillmentMode;
+  stage: OrderStage;
+  version: number;
+  targetMinutes: number;
+  warningMinutes: number;
+  approvedBy: string;
+  reason: string;
+  effectiveAt: string;
+}>;
+
+function stageTargetPath(mode: CheckoutFulfillmentMode, stage: OrderStage, version?: number): string {
+  if (!isOrderStageScope(mode, stage) || (version !== undefined && (!Number.isSafeInteger(version) || version <= 0))) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const path = dshOperations.readOrderStageTarget.path.replace("{mode}", mode).replace("{stage}", stage);
+  return version === undefined ? path : path + "?version=" + version;
+}
+
+function parseStageTarget(raw: unknown, fulfillmentMode: CheckoutFulfillmentMode, stage: OrderStage, requested?: number): OrderStageTarget {
+  const value = captureJsonRecord(raw);
+  const invalid = () => new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+  if (!value || value.fulfillmentMode !== fulfillmentMode || value.stage !== stage) throw invalid();
+  const { version, targetMinutes, warningMinutes, approvedBy, reason, effectiveAt } = value;
+  if (version === 0 && requested === undefined && exactJsonKeys(value, ["fulfillmentMode", "stage", "version"])) {
+    return Object.freeze({ fulfillmentMode, stage, version: 0 });
+  }
+  if (!exactJsonKeys(value, ["fulfillmentMode", "stage", "version", "targetMinutes", "warningMinutes", "approvedBy", "reason", "effectiveAt"]) ||
+      typeof version !== "number" || !Number.isSafeInteger(version) || version <= 0 || (requested !== undefined && version !== requested) ||
+      typeof targetMinutes !== "number" || !Number.isInteger(targetMinutes) || targetMinutes < 1 || targetMinutes > 1440 ||
+      typeof warningMinutes !== "number" || !Number.isInteger(warningMinutes) || warningMinutes < 0 || warningMinutes >= targetMinutes ||
+      !isIdentityActorId(approvedBy) || typeof reason !== "string" || !reason || !utf8Within(reason, 1200) ||
+      [...reason].length > 300 || trimOwnerWhitespace(reason) !== reason || /\p{Cc}/u.test(reason) ||
+      !isDateTime(effectiveAt) || !effectiveAt.endsWith("Z") || effectiveAt.startsWith("0000") ||
+      ownerDateTimeParts(effectiveAt).fraction.length > 9) throw invalid();
+  return Object.freeze({ fulfillmentMode, stage, version, targetMinutes, warningMinutes, approvedBy, reason, effectiveAt });
+}
+
+export async function readOrderStageTarget(origin: string, bearer: string, mode: CheckoutFulfillmentMode, stage: OrderStage,
+  version?: number, signal?: AbortSignal): Promise<OrderStageTarget> {
+  if (!isIdentityCredential(bearer)) throw new DshPublicError(401, "UNAUTHENTICATED");
+  const path = stageTargetPath(mode, stage, version);
+  if (!isIsolatedDshOrigin(origin)) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  const raw = await privateOwnerRequest(origin, path, bearer, "GET", undefined, signal, [200], 4096);
+  if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+  return parseStageTarget(raw, mode, stage, version);
+}
+
+export function createBrowserOperatorOrderStageTarget(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const { execute } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["operator"]);
+  return (signal: AbortSignal, mode: CheckoutFulfillmentMode, stage: OrderStage, version?: number) =>
+    execute(signal, "readOrderStageTarget", stageTargetPath(mode, stage, version), undefined,
+      raw => parseStageTarget(raw, mode, stage, version), 4096);
+}
 
 function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>["execute"]) {
   return (signal: AbortSignal, storeId: string, orderId: string) =>

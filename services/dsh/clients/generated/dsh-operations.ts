@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: 96b1e888f0d4953dee290b0189f2703f76d5890e6031d27f7a97d121dce21d4b
+// Normalized OpenAPI SHA-256: b71513615fb829a3e43e389ada23b8bc57802fbd7bb84bfa13140f170ba24df5
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
@@ -158,6 +158,7 @@ export const dshBrowserGrantRoles = {
   readCurrentMerchantInventorySummary: ["merchant"],
   readMerchantCatalogImport: ["merchant"],
   readOrderPreparation: ["customer","operator"],
+  readOrderStageTarget: ["operator"],
   recordCurrentCustomerCheckoutComposition: ["customer"],
   recordCurrentCustomerCheckoutIntent: ["customer"],
   registerCompanyEmployee: ["operator"],
@@ -237,6 +238,7 @@ export const dshBrowserRequestShapes = {
   readCurrentMerchantInventorySummary: {"body":false,"query":[],"requiredQuery":[]},
   readMerchantCatalogImport: {"body":false,"query":["offset"],"requiredQuery":[]},
   readOrderPreparation: {"body":false,"query":[],"requiredQuery":[]},
+  readOrderStageTarget: {"body":false,"query":["version"],"requiredQuery":[]},
   recordCurrentCustomerCheckoutComposition: {"body":true,"query":[],"requiredQuery":[]},
   recordCurrentCustomerCheckoutIntent: {"body":true,"query":[],"requiredQuery":[]},
   registerCompanyEmployee: {"body":true,"query":[],"requiredQuery":[]},

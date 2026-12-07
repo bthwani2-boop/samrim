@@ -14,6 +14,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/lib/pq"
@@ -62,6 +63,29 @@ func stageTargetReadProof(t *testing.T, db *sql.DB, schema string, operator iden
 	}
 	if w.Code != wantStatus || checks != wantChecks || sessions != wantSessions || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("stage target read %s: %d %s checks=%d sessions=%d", path, w.Code, w.Body, checks, sessions)
+	}
+	// Both transports must expose the identical owner snapshot or refusal.
+	browserChecks := 0
+	browserIdentity, browserToken := orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
+		browserChecks++
+		if denyAt != 0 && browserChecks == (denyAt+1)/2 {
+			return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
+		}
+		return operator, nil
+	}, "readOrderStageTarget", true)
+	browserMux := http.NewServeMux()
+	browserMux.Handle("GET "+orders.StageTargetPath, orders.NewStageTargetHandler(db, schema, browserIdentity))
+	const origin = "http://localhost:13000"
+	browserRequest := httptest.NewRequest(http.MethodGet, path, nil)
+	browserRequest.Header.Set("Authorization", "Bearer "+browserToken)
+	browserRequest.Header.Set("Origin", origin)
+	browserResponse := httptest.NewRecorder()
+	browseraccess.Private(browserMux, map[string]bool{origin: true}).ServeHTTP(browserResponse, browserRequest)
+	if browserResponse.Code != wantStatus || browserChecks != wantChecks ||
+		browserResponse.Header().Get("Cache-Control") != "no-store" ||
+		browserResponse.Header().Get("Access-Control-Allow-Origin") != origin ||
+		browserResponse.Body.String() != w.Body.String() {
+		t.Fatalf("browser stage target read %s: status=%d body=%s checks=%d", path, browserResponse.Code, browserResponse.Body, browserChecks)
 	}
 	return w.Body.Bytes()
 }

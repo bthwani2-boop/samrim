@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: ce692ce5ec6572dba972d149ca4f5052cdfefac6aeaf7abb3f03467f26d1f994
+// Normalized OpenAPI SHA-256: 6297b5ee7406e75308477514363fb527d0017bf5bbaacdd3fba4424818118d46
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -111,6 +111,7 @@ export const browserOwnerOperations = {
   readCurrentMerchantInventorySummary: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   readMerchantCatalogImport: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   readOrderPreparation: {"destination":"dsh","roles":["customer","operator"],"permissions":["operations"]},
+  readOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
   recordCurrentCustomerCheckoutComposition: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordCurrentCustomerCheckoutIntent: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordIsolatedFinanceAgreementDecision: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
