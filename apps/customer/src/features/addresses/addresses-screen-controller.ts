@@ -1,7 +1,7 @@
 import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressPage, DshPublicError, isCustomerAddressId, normalizeCustomerAddressChange } from "@bthwani/dsh";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope.ts";
-import { parseDraftCoordinates } from "./address-location-selection.ts";
+import { type AddressLocationVisit, type Coordinate, copyCoordinate, parseDraftCoordinates } from "./address-location-selection.ts";
 import { settledAddressRejection } from "./address-operations.ts";
 import type { AddressRecovery } from "./address-recovery.ts";
 
@@ -20,7 +20,7 @@ type ReadyAddressScreen = Readonly<{
   recoveryBlocked: boolean;
   message: string;
   busy: boolean;
-  map: boolean;
+  map: AddressLocationVisit | null;
 }>;
 type UnreadyPhase = "concealed" | "loading" | "session-required" | "denied" | "unavailable";
 type UnreadyAddressScreen = Readonly<{
@@ -31,11 +31,11 @@ type UnreadyAddressScreen = Readonly<{
   recoveryBlocked: false;
   message: string;
   busy: false;
-  map: false;
+  map: null;
 }>;
 export type AddressScreenView = ReadyAddressScreen | UnreadyAddressScreen;
 function unready(phase: UnreadyPhase, message = ""): UnreadyAddressScreen {
-  return { phase, view: null, draft: null, pending: null, recoveryBlocked: false, message, busy: false, map: false };
+  return { phase, view: null, draft: null, pending: null, recoveryBlocked: false, message, busy: false, map: null };
 }
 export const emptyAddressScreen: AddressScreenView = Object.freeze(unready("concealed"));
 type PageReceipt = { page: CustomerAddressPage; expiresAt: number; familyId: string | undefined };
@@ -75,6 +75,7 @@ export function openAddressScreen(
   let active: AbortController | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let checking = false;
+  let locationGeneration = 0;
   function current() { return !entry.signal.aborted && scope.isCurrent(); }
   function update(next: Partial<Omit<ReadyAddressScreen, "phase">>) {
     if (state.phase !== "ready") return;
@@ -188,7 +189,7 @@ export function openAddressScreen(
       }
       check();
       state = { phase: "ready", view: { ...owner, items: result.page.items, next: result.page.nextCursor },
-        draft, pending, recoveryBlocked, message, busy: false, map: false };
+        draft, pending, recoveryBlocked, message, busy: false, map: null };
       publish(state);
       timer = setInterval(() => {
         if (!current() || active || checking) return;
@@ -202,38 +203,50 @@ export function openAddressScreen(
   function canEdit() {
     return current() && state.view !== null && !active && !state.recoveryBlocked;
   }
-  function updateDraft(change: (old: AddressDraft | null) => AddressDraft | null) {
+  function createLocationVisit(): AddressLocationVisit {
+    const visit: AddressLocationVisit = Object.freeze({
+      key: ++locationGeneration,
+      isCurrent: () => canEdit() && state.map === visit && state.draft !== null,
+      select(pin: Coordinate) {
+        if (!visit.isCurrent()) return;
+        const coordinate = copyCoordinate(pin);
+        if (!coordinate || !visit.isCurrent()) return;
+        updateDraft(old => old ? { ...old, latitude: String(coordinate.latitude), longitude: String(coordinate.longitude) } : null, true);
+      },
+    });
+    return visit;
+  }
+  function updateDraft(change: (old: AddressDraft | null) => AddressDraft | null, closeLocation = false) {
     const view = state.view;
+    const previous = state.draft;
     if (!view || !canEdit()) return;
-    const next = change(state.draft);
-    if (!canEdit()) return;
+    const next = change(previous);
+    if (!canEdit() || state.draft !== previous) return;
     if (state.pending && (!next || next.id !== state.pending.id || next.expectedVersion !== state.pending.expectedVersion)) return;
+    const map = closeLocation || !next ? null : state.map && (
+      !previous || previous.id !== next.id || previous.expectedVersion !== next.expectedVersion ||
+      previous.latitude !== next.latitude || previous.longitude !== next.longitude
+    ) ? createLocationVisit() : state.map;
     memory.retained = next ? { actor: view.actor, familyId: view.familyId, draft: next } : null;
-    update({ draft: next });
+    // Replace the entire editor generation with the draft in one publication.
+    update({ draft: next, map });
   }
   function choose(address: CustomerAddress) {
     if (!canEdit() || state.pending || !state.view?.items.includes(address)) return;
-    updateDraft(() => toAddressDraft(address));
-    update({ map: false });
+    updateDraft(() => toAddressDraft(address), true);
   }
   function add() {
     if (!canEdit() || state.pending) return;
-    updateDraft(() => fresh("addr-" + transport.randomUUID().replaceAll("-", "")));
-    update({ map: false });
+    updateDraft(() => fresh("addr-" + transport.randomUUID().replaceAll("-", "")), true);
   }
   function toggleMap() {
-    if (canEdit() && state.draft) update({ map: !state.map });
-  }
-  function selectPin(pin: { latitude: number; longitude: number }) {
-    if (!canEdit() || !state.draft || !state.map) return;
-    updateDraft(old => old ? { ...old, latitude: String(pin.latitude), longitude: String(pin.longitude) } : null);
-    update({ map: false });
+    if (canEdit() && state.draft) update({ map: state.map ? null : createLocationVisit() });
   }
   function owns(c: AbortController) { return current() && active === c && !c.signal.aborted; }
   function begin() {
     const c = new AbortController();
     active = c;
-    update({ busy: true });
+    update({ busy: true, map: null });
     return c;
   }
   function finish(c: AbortController) {
@@ -301,5 +314,5 @@ export function openAddressScreen(
     publish(state);
     void load();
   } else entry.abort();
-  return { updateDraft, choose, add, toggleMap, selectPin, more, save, dispose: () => stop() };
+  return { updateDraft, choose, add, toggleMap, more, save, dispose: () => stop() };
 }

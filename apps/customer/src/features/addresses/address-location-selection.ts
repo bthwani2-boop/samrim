@@ -7,9 +7,16 @@ export type LocationSelection =
   | { kind: "selected"; pin: Coordinate }
   | { kind: "failed"; message: string };
 
+/** The address form owns this exact editor visit and its authority. */
+export type AddressLocationVisit = Readonly<{
+  key: number;
+  isCurrent: () => boolean;
+  select: (pin: Coordinate) => void;
+}>;
+
 export const LOCATION_DEADLINE_MS = 15000;
 
-function copyCoordinate(pin: Coordinate): Coordinate | null {
+export function copyCoordinate(pin: Coordinate): Coordinate | null {
   const { latitude, longitude } = pin;
   return Number.isFinite(latitude) && Number.isFinite(longitude) &&
     Math.abs(latitude) <= 90 && Math.abs(longitude) <= 180
@@ -36,94 +43,127 @@ export function parseDraftCoordinates(latitude: string, longitude: string): Coor
 }
 
 type LocationAttempt = {
+  visit: object;
   ticket: object;
   deadline: HttpDeadline;
   timeoutMessage: string;
   timer: ReturnType<typeof setTimeout>;
 };
 
-/** Owns the local selection only. No location request or DSH mutation on mount. */
-export function createAddressLocationSelection(initial: Coordinate | null) {
+/** Local selection borrows the original address form's current admission.
+ * Mount lifetime alone never authorizes a provider call or private fix.
+ * Once denied, a visit cannot be revived by a later foreground observation. */
+export function createAddressLocationSelection(initial: Coordinate | null, admit: () => boolean) {
   const initialPin = initial && copyCoordinate(initial);
+  const hidden = Object.freeze({ kind: "idle" } as const);
   const initialState = (): LocationSelection => initialPin
     ? Object.freeze({ kind: "selected", pin: initialPin })
-    : Object.freeze({ kind: "idle" });
-  let state = initialState();
+    : hidden;
+  let state: LocationSelection = hidden;
   let visit: object | null = null;
   let active: LocationAttempt | null = null;
   const listeners = new Set<() => void>();
+
   function publish(next: LocationSelection) {
     state = Object.freeze(next);
     for (const listener of listeners) listener();
   }
-  function stop() {
+  function stopAttempt() {
     if (active) clearTimeout(active.timer);
     active = null;
   }
-  function finishFailure(ticket: object, message: string) {
-    if (active?.ticket !== ticket) return;
-    stop();
+  function retire() {
+    visit = null;
+    stopAttempt();
+    state = hidden;
+  }
+  function current(expected: object | null = visit): expected is object {
+    if (!expected || visit !== expected) return false;
+    let allowed = false;
+    try { allowed = admit() === true; } catch { /* unavailable authority fails closed */ }
+    if (visit !== expected) return false;
+    if (!allowed) retire();
+    return allowed;
+  }
+  function finishFailure(attempt: LocationAttempt, message: string) {
+    if (!current(attempt.visit) || active !== attempt) return;
+    stopAttempt();
     publish({ kind: "failed", message });
   }
-  function isCurrent(ticket: object | null) {
-    if (!active || active.ticket !== ticket) return false;
-    if (active.deadline.remaining() > 0) return true;
-    finishFailure(ticket, active.timeoutMessage);
-    return false;
+  function admittedAttempt(ticket: object | null): LocationAttempt | null {
+    const attempt = active;
+    if (!attempt || attempt.ticket !== ticket || !current(attempt.visit) || active !== attempt) return null;
+    const remaining = attempt.deadline.remaining();
+    if (!current(attempt.visit) || active !== attempt) return null;
+    if (remaining > 0) return attempt;
+    finishFailure(attempt, attempt.timeoutMessage);
+    return null;
   }
   function fail(ticket: object | null, message: string) {
-    if (ticket && isCurrent(ticket)) finishFailure(ticket, message);
+    const attempt = admittedAttempt(ticket);
+    if (attempt) finishFailure(attempt, message);
   }
-  function choose(pin: Coordinate) {
-    const currentVisit = visit;
-    if (!currentVisit) return false;
-    const coordinate = copyCoordinate(pin);
-    if (!coordinate) return false;
-    stop();
+  function select(expected: object, coordinate: Coordinate) {
+    if (!current(expected)) return false;
+    stopAttempt();
     const selected = { kind: "selected", pin: coordinate } as const;
     publish(selected);
-    return visit === currentVisit && state === selected;
+    return current(expected) && state === selected;
   }
+  function choose(pin: Coordinate) {
+    const expected = visit;
+    if (!current(expected)) return false;
+    const coordinate = copyCoordinate(pin);
+    return coordinate !== null && select(expected, coordinate);
+  }
+
   return {
-    getSnapshot: (): LocationSelection => state,
+    getSnapshot: (): LocationSelection => current() ? state : hidden,
     subscribe(listener: () => void) {
       listeners.add(listener);
       return () => { listeners.delete(listener); };
     },
     attach() {
-      const currentVisit = {};
-      stop();
-      visit = currentVisit;
-      publish(initialState());
+      retire();
+      const expected = {};
+      visit = expected;
+      publish(current(expected) ? initialState() : hidden);
       return () => {
-        if (visit !== currentVisit) return;
-        visit = null;
-        stop();
-        publish(initialState());
+        if (visit !== expected) return;
+        retire();
+        publish(hidden);
       };
     },
     begin(timeoutMessage: string) {
-      if (!visit || active) return null;
+      const expected = visit;
+      if (!current(expected) || active) return null;
       const ticket = {};
       const deadline = createHttpDeadline(LOCATION_DEADLINE_MS);
-      const timer = setTimeout(() => finishFailure(ticket, timeoutMessage), LOCATION_DEADLINE_MS);
-      active = { ticket, deadline, timeoutMessage, timer };
+      if (!current(expected) || active) return null;
+      const attempt: LocationAttempt = {
+        visit: expected, ticket, deadline, timeoutMessage,
+        timer: setTimeout(() => finishFailure(attempt, timeoutMessage), LOCATION_DEADLINE_MS),
+      };
+      active = attempt;
       publish({ kind: "locating" });
-      return isCurrent(ticket) ? ticket : null;
+      return admittedAttempt(ticket) ? ticket : null;
     },
-    isCurrent,
+    isCurrent: (ticket: object | null) => admittedAttempt(ticket) !== null,
     fail,
     choose,
     resolve(ticket: object | null, pin: Coordinate, invalidMessage: string) {
-      if (!ticket || !isCurrent(ticket)) return false;
-      if (!choose(pin)) {
-        fail(ticket, invalidMessage);
+      const attempt = admittedAttempt(ticket);
+      if (!attempt) return false;
+      const coordinate = copyCoordinate(pin);
+      if (admittedAttempt(ticket) !== attempt) return false;
+      if (!coordinate) {
+        finishFailure(attempt, invalidMessage);
         return false;
       }
-      return true;
+      return select(attempt.visit, coordinate);
     },
     confirm(expected: LocationSelection) {
-      return visit && state === expected && state.kind === "selected" ? state.pin : null;
+      return current() && state === expected && state.kind === "selected" ? state.pin : null;
     },
   };
 }

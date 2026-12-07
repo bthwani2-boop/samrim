@@ -2,12 +2,12 @@ import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, View } from "react-native";
 
-import { type Coordinate, createAddressLocationSelection, LOCATION_DEADLINE_MS } from "./address-location-selection";
+import { type AddressLocationVisit, type Coordinate, createAddressLocationSelection, LOCATION_DEADLINE_MS } from "./address-location-selection";
 
 /** Browser position is a local draft input, not a DSH serviceability decision. */
-export default function AddressEditor({ initialPin = null, onSelect }: Readonly<{ initialPin?: Coordinate | null; onSelect?: (pin: Coordinate) => void }> = {}) {
+export default function AddressEditor({ initialPin, visit }: Readonly<{ initialPin: Coordinate | null; visit: AddressLocationVisit }>) {
   const { theme } = useMobileAppearance();
-  const [model] = useState(() => createAddressLocationSelection(initialPin));
+  const [model] = useState(() => createAddressLocationSelection(initialPin, visit.isCurrent));
   const selection = useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   useEffect(() => model.attach(), [model]);
 
@@ -20,6 +20,7 @@ export default function AddressEditor({ initialPin = null, onSelect }: Readonly<
         fail("المتصفح لا يدعم تحديد الموقع. يمكنك إدخال الإحداثيات يدويًا.");
         return;
       }
+      if (!model.isCurrent(attempt)) return;
       navigator.geolocation.getCurrentPosition(position => {
         const { latitude, longitude } = position.coords;
         model.resolve(attempt, { latitude, longitude }, "تعذّر تحديد نقطة صالحة. أدخل الإحداثيات يدويًا أو حاول مجددًا.");
@@ -50,11 +51,11 @@ export default function AddressEditor({ initialPin = null, onSelect }: Readonly<
       {pin ? (
         <View style={{ gap: 8 }}>
           <Text style={{ color: theme.color }} selectable>{pin.latitude.toFixed(5)}, {pin.longitude.toFixed(5)}</Text>
-          {onSelect ? <Pressable testID="web-address-location-confirm" accessibilityRole="button"
-            onPress={() => { const confirmed = model.confirm(selection); if (confirmed) onSelect(confirmed); }}
+          <Pressable testID="web-address-location-confirm" accessibilityRole="button"
+            onPress={() => { const confirmed = model.confirm(selection); if (confirmed) visit.select(confirmed); }}
             style={{ ...button, backgroundColor: theme.actionSoft }}>
             <Text style={{ color: theme.interactiveText }}>استخدام النقطة المحددة</Text>
-          </Pressable> : null}
+          </Pressable>
         </View>
       ) : null}
       <Text style={{ color: theme.colorSecondary }}>لا يتم حفظ الموقع إلا بعد حفظ العنوان لدى DSH.</Text>

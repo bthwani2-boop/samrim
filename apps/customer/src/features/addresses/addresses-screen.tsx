@@ -89,8 +89,8 @@ function AddressesEntry({ routeId }: { routeId: string | undefined }) {
             onApply={city=>updateDraft(old=>old?{...old,cityId:city}:null)}/>
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}
-          {!recoveryBlocked?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map}} disabled={busy} style={button} onPress={()=>visit?.toggleMap()}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
-          {map&&!recoveryBlocked?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={JSON.stringify([draft.id,draft.latitude,draft.longitude])} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} onSelect={pin=>visit?.selectPin(pin)}/></View>:null}
+          {!recoveryBlocked?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map!==null}} disabled={busy} style={button} onPress={()=>visit?.toggleMap()}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
+          {map&&!recoveryBlocked?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={map.key} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} visit={map}/></View>:null}
           <Pressable accessibilityRole="button" disabled={busy||recoveryBlocked||!toAddressChange(draft)} style={button} onPress={()=>void visit?.save()}>
             <Text style={{color:theme.interactiveText}}>{busy?"جارٍ التحقق…":pending?"إعادة نفس الحفظ":"حفظ لدى DSH"}</Text>
           </Pressable>

@@ -14,7 +14,7 @@ test("draft coordinate admission does not turn empty inputs into zero", () => {
 });
 
 test("saved pin is immediately selected and requires explicit confirmation", () => {
-  const model = createAddressLocationSelection(saved);
+  const model = createAddressLocationSelection(saved, () => true);
   const detach = model.attach();
   const state = model.getSnapshot();
   assert.deepEqual(state, { kind: "selected", pin: saved });
@@ -24,7 +24,7 @@ test("saved pin is immediately selected and requires explicit confirmation", () 
 });
 
 test("manual choice supersedes an in-flight location request and stale confirmation", () => {
-  const model = createAddressLocationSelection(saved);
+  const model = createAddressLocationSelection(saved, () => true);
   const detach = model.attach();
   const old = model.getSnapshot();
   const attempt = model.begin("timeout");
@@ -41,7 +41,7 @@ test("manual choice supersedes an in-flight location request and stale confirmat
 
 test("timeout, invalid fix, failure, retry and detach invalidate their own attempts", (t) => {
   t.mock.timers.enable({ apis: ["setTimeout"] });
-  const model = createAddressLocationSelection(null);
+  const model = createAddressLocationSelection(null, () => true);
   const detach = model.attach();
   assert.deepEqual(model.getSnapshot(), {kind: "idle"});
   const a = model.begin("timeout");
@@ -67,7 +67,7 @@ test("timeout, invalid fix, failure, retry and detach invalidate their own attem
 });
 
 test("subscribers receive selection changes and can unsubscribe", () => {
-  const model = createAddressLocationSelection({ latitude: 91, longitude: 0 });
+  const model = createAddressLocationSelection({ latitude: 91, longitude: 0 }, () => true);
   const detach = model.attach();
   const states = [];
   const unsubscribe = model.subscribe(() => states.push(model.getSnapshot()));
@@ -81,7 +81,7 @@ test("subscribers receive selection changes and can unsubscribe", () => {
 test("elapsed location requests cannot publish a GPS fix or dispatch the next step before the timer runs", (t) => {
   let now = 100;
   t.mock.method(performance, "now", () => now);
-  const model = createAddressLocationSelection(null);
+  const model = createAddressLocationSelection(null, () => true);
   const detach = model.attach();
   const first = model.begin("timeout");
   assert.ok(first);
@@ -97,7 +97,7 @@ test("elapsed location requests cannot publish a GPS fix or dispatch the next st
 });
 
 test("each visit owns its location requests, cleanup and confirmation", () => {
-  const model = createAddressLocationSelection(saved);
+  const model = createAddressLocationSelection(saved, () => true);
   const staleCleanup = model.attach();
   const staleSelection = model.getSnapshot();
   const staleAttempt = model.begin("timeout");
@@ -114,7 +114,7 @@ test("each visit owns its location requests, cleanup and confirmation", () => {
 
 test("coordinates stay identical to the reviewed immutable snapshot", () => {
   const input = { ...saved };
-  const model = createAddressLocationSelection(input);
+  const model = createAddressLocationSelection(input, () => true);
   const detach = model.attach();
   try {
     input.latitude = 0;
@@ -132,7 +132,7 @@ test("coordinates stay identical to the reviewed immutable snapshot", () => {
 });
 
 test("a synchronous subscriber can retire a visit before provider dispatch or map animation", () => {
-  const model = createAddressLocationSelection(null);
+  const model = createAddressLocationSelection(null, () => true);
   const detach = model.attach();
   const unsubscribe = model.subscribe(() => {
     if (model.getSnapshot().kind === "locating") detach();
@@ -165,7 +165,7 @@ test("address drafts reject radix literals, grouping, partial decimals and embed
 test("a corrupt initial device clock cannot start a location provider", t => {
   let now = 100;
   t.mock.method(performance, "now", () => now);
-  const model = createAddressLocationSelection(null);
+  const model = createAddressLocationSelection(null, () => true);
   const detach = model.attach();
   try {
     for (const invalid of [NaN, Infinity, -Infinity, -1]) {
@@ -181,7 +181,7 @@ test("a corrupt initial device clock cannot start a location provider", t => {
 test("a regressing device clock cannot admit another GPS step or position", t => {
   let now = 100;
   t.mock.method(performance, "now", () => now);
-  const model = createAddressLocationSelection(null);
+  const model = createAddressLocationSelection(null, () => true);
   const detach = model.attach();
   try {
     for (const invalid of [149, NaN, Infinity, -Infinity]) {
@@ -197,4 +197,38 @@ test("a regressing device clock cannot admit another GPS step or position", t =>
       assert.equal(model.isCurrent(attempt), false);
     }
   } finally { detach(); }
+});
+
+test("an editor loses the original foreground authority before React unmount or native completion", () => {
+  let admitted = true;
+  const model = createAddressLocationSelection(saved, () => admitted);
+  const detach = model.attach();
+  try {
+    const original = model.getSnapshot();
+    const attempt = model.begin("timeout");
+    assert.ok(attempt);
+    admitted = false;
+    assert.equal(model.isCurrent(attempt), false);
+    assert.equal(model.resolve(attempt, next, "invalid"), false);
+    assert.equal(model.choose(next), false);
+    assert.equal(model.confirm(original), null);
+    assert.deepEqual(model.getSnapshot(), { kind: "idle" });
+    admitted = true;
+    assert.equal(model.begin("timeout"), null);
+    assert.equal(model.choose(next), false);
+    assert.equal(model.confirm(model.getSnapshot()), null);
+  } finally { detach(); }
+});
+
+test("a concealed or unavailable parent never exposes a saved pin or starts a provider", () => {
+  let admitted=false;
+  const model=createAddressLocationSelection(saved,()=>{if(!admitted)throw Error("closed");return true;});
+  assert.deepEqual(model.getSnapshot(),{kind:"idle"});
+  const detach=model.attach();
+  assert.equal(model.begin("timeout"),null);
+  assert.deepEqual(model.getSnapshot(),{kind:"idle"});
+  admitted=true;
+  assert.equal(model.choose(next),false);
+  assert.equal(model.confirm(model.getSnapshot()),null);
+  detach();
 });
