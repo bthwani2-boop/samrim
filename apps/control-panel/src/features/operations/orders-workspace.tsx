@@ -26,6 +26,7 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
   }
 
   const selection = parseOrderSelection(await searchParams);
+  const canReadStageTarget = access.grants.includes("platform_policies");
   let snapshot: OrderPreparation | undefined;
   let stageTarget: OrderStageTarget | undefined;
   let notice = "";
@@ -47,7 +48,7 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         notice = "تعذّرت قراءة مرحلة التجهيز من خدمة الطلبات.";
       }
     }
-    if (snapshot && dshDevelopmentBrowserOrigin) {
+    if (snapshot && canReadStageTarget && dshDevelopmentBrowserOrigin) {
       try {
         const readStageTarget = createBrowserOperatorOrderStageTarget(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, access.session);
         stageTarget = (await readStageTarget(signal, snapshot.fulfillmentMode, snapshot.stage)).value;
@@ -80,7 +81,7 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         <h2>مرحلة التجهيز المؤكدة</h2>
         <p><code dir="ltr">{snapshot.orderId}</code> — {stageLabels[snapshot.stage]}</p>
       </section> : null}
-      {snapshot ? <section aria-labelledby="stage-target-heading">
+      {snapshot && canReadStageTarget ? <section aria-labelledby="stage-target-heading">
         <h2 id="stage-target-heading">سياسة وقت المرحلة الحالية</h2>
         <p>تخص هذه السياسة نوع تنفيذ الطلب والمرحلة المعروضة. مهلة الطلب نفسه تعتمد على السياسة النافذة عند بدء مرحلته.</p>
         {stageTarget ? "targetMinutes" in stageTarget ? (

@@ -29,7 +29,7 @@ test("Operator order selection reads preparation and the current policy for its 
       await send(status === 200 ? { storeId, orderId, fulfillmentMode: "CUSTOMER_PICKUP", stage: "PREPARING", version: 3 } : { code: "NOT_FOUND" }, status);
       return true;
     });
-    ui.setSession(actor, ["operations"]);
+    ui.setSession(actor, ["operations", "platform_policies"]);
     let page;
     const open = async (route, locator = "#operations-heading") => {
       await page?.close();
@@ -71,9 +71,16 @@ test("Operator order selection reads preparation and the current policy for its 
     assert.equal(await page.getByRole("region", { name: "مرحلة التجهيز المؤكدة" }).count(), 0);
     assert.equal(reads().length, 7);
     assert.equal(policyReads().length, 3);
+    status = 200;
+    ui.setSession(actor, ["operations"]);
+    await open(full);
+    assert.ok(await page.getByRole("region", { name: "مرحلة التجهيز المؤكدة" }).isVisible());
+    assert.equal(await target().count(), 0);
+    assert.equal(reads().length, 8);
+    assert.equal(policyReads().length, 3);
     ui.setSession(actor, ["merchant"]);
     await open(full, "#workspace-denied-title");
-    assert.equal(reads().length, 7);
+    assert.equal(reads().length, 8);
     await page.close();
   });
 });
