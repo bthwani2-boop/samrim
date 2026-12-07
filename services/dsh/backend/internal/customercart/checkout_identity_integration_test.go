@@ -322,4 +322,77 @@ func TestIsolatedRealIdentityAndCheckoutIntent(t *testing.T) {
 		t.Fatal("composition changed owner cardinality or inventory")
 	}
 	t.Log("JOINED_CHECKOUT_INTENT_PASS identity_http=true logout=true identity_outage=true identity_restart=true actor_scope=true exact_recovery=true intents=3 parents=1 children=2 stock_unchanged=true")
+	t.Run("CustomerAuthorityCancellation", func(t *testing.T) {
+		// Inject cancellation after a genuine Identity HTTP observation.
+		// The DSH handler and database remain real. Use a recorder at the
+		// handler boundary to inspect the result even after the caller leaves.
+		const missing = "/v1/carts/store-a/checkout-intents/canceled-missing"
+		const before = "/v1/carts/store-a/checkout-intents/canceled-before"
+		const after = "/v1/carts/store-a/checkout-intents/canceled-after"
+		for _, tc := range []struct {
+			name, method, path, body, code string
+			cancelAt, status               int
+		}{
+			// The wire boundary rejects a pre-canceled request before any
+			// authority lookup. Once dispatched, Scope owns settlement.
+			{"no-dispatch", "GET", path, "", "INVALID_REQUEST", 0, 400},
+			{"private-receipt", "GET", path, "", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", 2, 503},
+			{"private-absence", "GET", missing, "", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", 2, 503},
+			{"before-commit", "POST", before, intentSelection, "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", 2, 503},
+			{"after-commit", "POST", after, intentSelection, "OPERATION_RESULT_UNKNOWN", 3, 503},
+		} {
+			t.Run(tc.name, func(t *testing.T) {
+				requestContext, stop := context.WithCancel(ctx)
+				defer stop()
+				fault := &cancelAfterIdentityObservation{IdentitySessionHTTP: identity, cancelAt: tc.cancelAt, cancel: stop}
+				h, err := mountCustomerRoutes(http.NewServeMux(), db, dshSchema, fault)
+				if err != nil {
+					t.Fatal(err)
+				}
+				req := httptest.NewRequestWithContext(requestContext, tc.method, tc.path, strings.NewReader(tc.body))
+				req.Header.Set("Authorization", "Bearer "+successor)
+				if tc.body != "" {
+					req.Header.Set("Content-Type", "application/json")
+				}
+				if tc.cancelAt == 0 {
+					stop()
+				}
+				w := httptest.NewRecorder()
+				h.ServeHTTP(w, req)
+				var errorBody map[string]string
+				if w.Code != tc.status || json.Unmarshal(w.Body.Bytes(), &errorBody) != nil || len(errorBody) != 1 || errorBody["error"] != tc.code ||
+					fault.calls != tc.cancelAt || requestContext.Err() == nil || w.Header().Get("Cache-Control") != "no-store" {
+					t.Fatalf("canceled observation escaped: status=%d calls=%d expected=%d", w.Code, fault.calls, tc.cancelAt)
+				}
+			})
+		}
+		request(reopened.URL, "GET", before, successor, "", 404)
+		recovered := request(reopened.URL, "GET", after, successor, "", 200)
+		if !bytes.Equal(recovered, request(reopened.URL, "POST", after, successor, intentSelection, 200)) {
+			t.Fatal("canceled acknowledged result did not recover the same immutable receipt")
+		}
+		request(reopened.URL, "GET", after, tokenB, "", 404)
+		var committed, refused, total int
+		if err := independent.QueryRowContext(ctx, "SELECT count(*) FILTER(WHERE operation_id='canceled-after' AND actor_id=$1), count(*) FILTER(WHERE operation_id='canceled-before'), count(*) FROM "+dshSchema+".checkout_intents", a).Scan(&committed, &refused, &total); err != nil || committed != 1 || refused != 0 || total != 4 {
+			t.Fatalf("canceled write cardinality: committed=%d refused=%d total=%d err=%v", committed, refused, total, err)
+		}
+		t.Log("CUSTOMER_AUTHORITY_CANCELLATION_POSTGRES_PASS precommit=0 postcommit=1 exact_recovery=true foreign_denied=true identity_http=true")
+	})
+}
+
+// The real owner returns before cancellation is injected, making the race
+// deterministic without replacing the Identity response or the database.
+type cancelAfterIdentityObservation struct {
+	*identityaccess.IdentitySessionHTTP
+	cancelAt, calls int
+	cancel          context.CancelFunc
+}
+
+func (i *cancelAfterIdentityObservation) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	actor, err := i.IdentitySessionHTTP.ResolveCurrentSession(ctx, token)
+	if err == nil && i.calls == i.cancelAt {
+		i.cancel()
+	}
+	return actor, err
 }
