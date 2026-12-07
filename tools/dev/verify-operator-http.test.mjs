@@ -5,7 +5,8 @@ import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as delay } from "node:timers/promises";
-import { isolatedSsrEnvironment, requestSsr } from "./ssr-document.mjs";
+import { requestWebHttp } from "./web-http.mjs";
+import { isolatedWebEnvironment } from "./web-smoke-environment.mjs";
 import { assertOperatorDocument, assertOperatorPolicy, availableLoopbackPort, operatorInvocation, withOperatorHost } from "./verify-operator-http.mjs";
 
 const nonce = Buffer.from("0123456789abcdef0123456789abcdef").toString("base64");
@@ -197,7 +198,7 @@ test("native invocation admits only isolated development and production inputs",
 
 test("real child startup failure is rejected and closed", async () => {
   const base = "http://127.0.0.1:" + await availableLoopbackPort(0);
-  const options = { cwd: process.cwd(), env: isolatedSsrEnvironment() };
+  const options = { cwd: process.cwd(), env: isolatedWebEnvironment() };
   const verify = () => assert.fail("failed child must never enter verification");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", "console.error('fixture startup rejected');process.exit(7)"],
     options, base, verify), /fixture startup rejected/);
@@ -216,10 +217,10 @@ test("an Operator host that exits during verification cannot pass", { timeout: 1
     "}).listen(Number(process.argv[1]), '127.0.0.1', () => console.log('Ready in 1ms'));",
   ].join("\n");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
-    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => {
-      const pid = Number(await (await requestSsr(base)).text());
+    { cwd: process.cwd(), env: isolatedWebEnvironment() }, base, async () => {
+      const pid = Number(await (await requestWebHttp(base)).text());
       assert.ok(Number.isSafeInteger(pid) && pid > 0);
-      await assert.rejects(() => requestSsr(base + "/exit"));
+      await assert.rejects(() => requestWebHttp(base + "/exit"));
       const deadline = Date.now() + 5000;
       for (;;) {
         try {
@@ -242,11 +243,11 @@ test("live child verification succeeds only after its owned host closes", { time
   const base = "http://127.0.0.1:" + port;
   const fixture = healthyHostFixture;
   const receipt = await withOperatorHost(process.execPath, ["-e", fixture, String(port)],
-    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => {
-      assert.equal(await (await requestSsr(base)).text(), "healthy");
+    { cwd: process.cwd(), env: isolatedWebEnvironment() }, base, async () => {
+      assert.equal(await (await requestWebHttp(base)).text(), "healthy");
       return "verified routes";
     });
-  await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+  await assert.rejects(() => requestWebHttp(base, { signal: AbortSignal.timeout(1000) }));
   assert.equal(receipt, "verified routes");
 });
 
@@ -256,9 +257,9 @@ test("callback failure remains the original failure after clean host closure", {
   const fixture = healthyHostFixture;
   const original = new Error("fixture verification failed");
   await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
-    { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => { throw original; }),
+    { cwd: process.cwd(), env: isolatedWebEnvironment() }, base, async () => { throw original; }),
     error => error === original);
-  await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+  await assert.rejects(() => requestWebHttp(base, { signal: AbortSignal.timeout(1000) }));
 });
 
 test("native shutdown retains verification failure and confirms owned child closure",
@@ -268,11 +269,11 @@ test("native shutdown retains verification failure and confirms owned child clos
     const fixture = "process.on('SIGTERM',()=>{});" + healthyHostFixture;
     const original = new Error("fixture verification failed");
     await assert.rejects(() => withOperatorHost(process.execPath, ["-e", fixture, String(port)],
-      { cwd: process.cwd(), env: isolatedSsrEnvironment() }, base, async () => { throw original; }),
+      { cwd: process.cwd(), env: isolatedWebEnvironment() }, base, async () => { throw original; }),
       error => process.platform === "win32" ? error === original :
         error instanceof AggregateError && error.errors[0] === original &&
         /forced cleanup confirmed/.test(error.errors[1].message));
-    await assert.rejects(() => requestSsr(base, { signal: AbortSignal.timeout(1000) }));
+    await assert.rejects(() => requestWebHttp(base, { signal: AbortSignal.timeout(1000) }));
   });
 
 test("occupied loopback endpoint cannot admit a disposable Operator host", { timeout: 15000 }, async () => {
@@ -283,15 +284,15 @@ test("occupied loopback endpoint cannot admit a disposable Operator host", { tim
   let verified = false;
   try {
     await assert.rejects(() => withOperatorHost(process.execPath, ["-e",fixture],
-      {cwd:process.cwd(),env:isolatedSsrEnvironment()},base,async()=>{verified=true;return "foreign receipt";}), /loopback endpoint already in use/);
+      {cwd:process.cwd(),env:isolatedWebEnvironment()},base,async()=>{verified=true;return "foreign receipt";}), /loopback endpoint already in use/);
     assert.equal(verified,false);
-    assert.equal(await (await requestSsr(base)).text(),"foreign");
+    assert.equal(await (await requestWebHttp(base)).text(),"foreign");
   } finally { await new Promise(resolve=>foreign.close(resolve)); }
 });
 
 test("host admission rejects ambiguous or nonlocal endpoint before spawn", async () => {
   const verify = () => assert.fail("invalid endpoint must never enter verification");
-  const options = {cwd:process.cwd(),env:isolatedSsrEnvironment()};
+  const options = {cwd:process.cwd(),env:isolatedWebEnvironment()};
   for (const base of ["http://localhost:13000","http://127.0.0.1","http://127.0.0.1:13000/","http://127.0.0.1:13000?other","https://127.0.0.1:13000","http://user@127.0.0.1:13000"]) {
     await assert.rejects(() => withOperatorHost(process.execPath,["-e","process.exit(7)"],options,base,verify), /canonical explicit loopback/);
   }

@@ -6,7 +6,9 @@ import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, isolatedSsrEnvironment, javascriptMimes, mimeEssence, requestSsr } from "../dev/ssr-document.mjs";
+import { javascriptMimes } from "../dev/web-document.mjs";
+import { mimeEssence, requestWebHttp } from "../dev/web-http.mjs";
+import { assertIsolatedWebEnvironment, assertNoWebEnvironmentFiles, isolatedWebEnvironment } from "../dev/web-smoke-environment.mjs";
 import { assertExpoSpaDocument, documentAssets, expoCliRequire } from "./expo-spa-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
@@ -118,7 +120,7 @@ export async function verifySpaExport(name, directory) {
   const methods = ["POST", "PUT", "PATCH", "DELETE"];
   return withLoopback(spaApplication(directory, name), async (origin, client) => {
     const request = (route, method = "GET") =>
-      requestSsr(origin + route, { method, signal: AbortSignal.timeout(timeout) });
+      requestWebHttp(origin + route, { method, signal: AbortSignal.timeout(timeout) });
     const index = readFileSync(path.join(client, "index.html"));
     const assets = documentAssets(index.toString("utf8"), origin);
     let routes = 0;
@@ -163,7 +165,7 @@ export async function verifySpaExport(name, directory) {
 
 async function verifySpaHost(host) {
   const app = path.join(root, "apps", host.name);
-  assertNoSsrEnvironmentFiles(app);
+  assertNoWebEnvironmentFiles(app);
   const receipt = await verifySpaExport(host.name, path.join(app, "dist"));
   console.log("EXPO_WEB_PRODUCTION_SPA_HTTP_PASS app=" + host.name + " requests=" + receipt.routes +
     " exactClientAssets=" + receipt.assets + " server=absent rtl=true loopback=true browser_navigation=NOT_RUN" +
@@ -174,7 +176,7 @@ async function main(args) {
   const host = hosts.find(item => item.name === args[1]);
   if (args[0] === "--host") {
     assert.ok(args.length === 2 && host, "Unknown isolated Expo host");
-    assertIsolatedSsrEnvironment(process.env);
+    assertIsolatedWebEnvironment(process.env);
     await verifySpaHost(host);
     return;
   }
@@ -185,7 +187,7 @@ async function main(args) {
   const failed = [];
   for (const app of selected) {
     const result = spawnSync(process.execPath, [process.argv[1], "--host", app.name], {
-      cwd: root, env: isolatedSsrEnvironment(), stdio: "inherit", windowsHide: true, timeout: 120000,
+      cwd: root, env: isolatedWebEnvironment(), stdio: "inherit", windowsHide: true, timeout: 120000,
     });
     if (result.error || result.status !== 0) {
       failed.push(app.name);

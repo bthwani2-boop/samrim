@@ -8,7 +8,10 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertHtmlDocument, assertNoSsrEnvironmentFiles, attr, bodyText, child, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, mimeEssence, requestSsr, scriptKind } from "./ssr-document.mjs";
+import { assertHtmlDocument, bodyText } from "./operator-ssr-document.mjs";
+import { attr, child, elements, htmlElement, isExecutableScriptEntry, scriptKind } from "./web-document.mjs";
+import { mimeEssence, requestWebHttp } from "./web-http.mjs";
+import { assertNoWebEnvironmentFiles, isolatedWebEnvironment } from "./web-smoke-environment.mjs";
 
 
 // The OS owns endpoint admission. The probe never accepts or sends an HTTP request
@@ -145,7 +148,7 @@ export function operatorInvocation(args, app = fileURLToPath(new URL("../../apps
   const development = args[0] === "--dev";
   const directory = path.resolve(app);
 
-  assertNoSsrEnvironmentFiles(directory);
+  assertNoWebEnvironmentFiles(directory);
   const nextCli = path.join(directory, "node_modules", "next", "dist", "bin", "next");
   assert.ok(existsSync(nextCli), "Install the existing frozen workspace dependencies first");
   if (!development) {
@@ -155,7 +158,7 @@ export function operatorInvocation(args, app = fileURLToPath(new URL("../../apps
 
   const mode = development ? "dev" : "start";
   return { development, app: directory, nextCli, mode,
-    env: isolatedSsrEnvironment(process.env, development ? "development" : "production") };
+    env: isolatedWebEnvironment(process.env, development ? "development" : "production") };
 }
 
 // Own exactly the disposable child started here. A successful verification
@@ -202,7 +205,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
       if (/Ready in\b/i.test(output)) {
         try {
           const remaining = Math.max(1, Math.ceil(expires - performance.now()));
-          const response = await requestSsr(base + readinessPath, { signal: AbortSignal.timeout(Math.min(2500, remaining)) });
+          const response = await requestWebHttp(base + readinessPath, { signal: AbortSignal.timeout(Math.min(2500, remaining)) });
           await response.arrayBuffer();
           ready = response.status === 200 && performance.now() < expires;
           if (ready) break;
@@ -253,13 +256,13 @@ async function main(args) {
     ];
     const seenNonces = new Set();
     for (const [route, expectedStatus, visibleText] of routes) {
-      await verifyResponse(await requestSsr(base + route, {
+      await verifyResponse(await requestWebHttp(base + route, {
         signal: AbortSignal.timeout(7000),
       }), route, expectedStatus, visibleText, development, seenNonces);
     }
-    await verifyResponse(await requestSsr(base + "/", { signal: AbortSignal.timeout(7000) }),
+    await verifyResponse(await requestWebHttp(base + "/", { signal: AbortSignal.timeout(7000) }),
       "/ repeated", 200, routes[0][2], development, seenNonces);
-    const forged = await requestSsr(base + "/workspace", {
+    const forged = await requestWebHttp(base + "/workspace", {
       signal: AbortSignal.timeout(7000),
       headers: { "x-nonce": "attacker-controlled", "Content-Security-Policy": "script-src 'unsafe-inline'" },
     });

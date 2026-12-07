@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { createRequire } from "node:module";
 import { dirname, join, resolve } from "node:path";
 import { parse } from "parse5";
-import { attr, child, elements, htmlElement, isExecutableScriptEntry, parseDocument, scriptKind } from "../dev/ssr-document.mjs";
+import { attr, child, elements, htmlElement, isExecutableScriptEntry, parseDocument, scriptKind } from "../dev/web-document.mjs";
 
 const checkout = resolve(import.meta.dirname, "../..");
 const surfaces = new Set(["customer", "merchant", "captain"]);
