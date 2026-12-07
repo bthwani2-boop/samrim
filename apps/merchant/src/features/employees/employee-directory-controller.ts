@@ -79,11 +79,20 @@ export function createEmployeeDirectoryController({
   function admitted(expected: DirectoryView) {
     return session && current(session) && expected === view && view.ready && !session.request ? session : null;
   }
-  function begin(s: Session, kind: Request["kind"], retainDetail = false) {
-    const r = { controller: new AbortController(), kind };
+  // A request owns its slot before any notification or abort callback can
+  // reenter. A newer read may replace an older read, never a dispatched write.
+  function begin(s: Session, kind: Request["kind"], retainDetail = false, replaceRead = false) {
+    if (!current(s)) return null;
+    const previous = s.request;
+    if (previous && (!replaceRead || previous.kind !== "read" || kind !== "read")) return null;
+    const r: Request = { controller: new AbortController(), kind };
     s.request = r;
-    publish(s, { busy: true, ...(retainDetail ? {} : hiddenDetail) });
-    return r;
+    try {
+      publish(s, { busy: true, ...(retainDetail ? {} : hiddenDetail) });
+    } finally {
+      previous?.controller.abort();
+    }
+    return current(s, r) ? r : null;
   }
   function clearRead(s: Session, r: Request) {
     if (!current(s, r)) return;
@@ -93,11 +102,11 @@ export function createEmployeeDirectoryController({
   function hideOnReadFailure(s: Session) {
     publish(s, { ...hiddenDirectory, draft: emptyDraft, locked: false, recovery: null, directoryError: readUnavailable });
   }
-  async function load(s: Session, endState: EmployeeEndState | undefined, cursor?: string) {
-    if (!current(s) || s.request) return;
-    const r = begin(s, "read");
-    publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
+  async function load(s: Session, endState: EmployeeEndState | undefined, cursor?: string, replaceRead = false) {
+    const r = begin(s, "read", false, replaceRead);
+    if (!r) return;
     try {
+      publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
       if (!current(s, r)) return;
       const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState, s.scope.session);
       if (current(s, r)) publish(s, { items: cursor ? [...view.items, ...page.items] : page.items, cursor: page.nextCursor, ready: true });
@@ -115,9 +124,7 @@ export function createEmployeeDirectoryController({
       publish(s, hiddenDirectory);
       return;
     }
-    s.request?.controller.abort();
-    s.request = null;
-    await load(s, view.endState);
+    await load(s, view.endState, undefined, true);
   }
   async function restore(s: Session) {
     if (!current(s)) return;
@@ -194,6 +201,7 @@ export function createEmployeeDirectoryController({
     const s = admitted(expected);
     if (!s || !view.items.some(item => item.id === id)) return;
     const r = begin(s, "read");
+    if (!r) return;
     try {
       if (!current(s, r)) return;
       const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal, s.scope.session);
@@ -245,6 +253,7 @@ export function createEmployeeDirectoryController({
     if (!s || !change || !expected.detail) return;
     const id = expected.detail.employee.id;
     const r = begin(s, "write", true);
+    if (!r) return;
     publish(s, { profileDraft: change, message: "" });
     let result: ProfileOutcome = "confirmed";
     try {
@@ -279,6 +288,7 @@ export function createEmployeeDirectoryController({
     if (!s || !expected.detail || (beforeVersion !== undefined && beforeVersion !== expected.profileHistory?.nextBeforeVersion)) return;
     const id = expected.detail.employee.id;
     const r = begin(s, "read", true);
+    if (!r) return;
     try {
       if (!current(s, r)) return;
       const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion, s.scope.session);
@@ -318,6 +328,7 @@ export function createEmployeeDirectoryController({
     const s = admitted(expected);
     if (!s || !expected.recovery || !canSave(expected)) return;
     const r = begin(s, "write");
+    if (!r) return;
     publish(s, { message: "", outcome: null });
     let reload = false;
     try {

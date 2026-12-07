@@ -670,3 +670,28 @@ test("reentrant re-admission during old employee read cancellation preserves onl
   assert.equal(c.getSnapshot().ready, true);
   assert.deepEqual(c.getSnapshot().items, []);
 });
+
+
+test("employee refresh reserves its replacement before abort callbacks may reenter", async t => {
+  const f = await fixture(t); f.unmount();
+  const reads = [];
+  const c = createEmployeeDirectoryController({ ...f.options,
+    readEmployees: (_actor, _store, signal) => new Promise(resolve => reads.push({ signal, resolve })),
+  });
+  const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
+  const parent = { foreground: true, enabled: true, busy: false, visit: {}, session,
+    standing: { session, value: { actorId: actor, stores: [{ id: "store-a" }] } } };
+  const stop = c.bindWorkspace({ getSnapshot: () => parent, subscribe: () => () => {} });
+  t.after(stop);
+  let inner;
+  reads[0].signal.addEventListener("abort", () => { inner = c.refresh(); }, { once: true });
+  const outer = c.refresh();
+  assert.equal(reads.length, 2);
+  assert.equal(reads[0].signal.aborted, true);
+  assert.equal(reads[1].signal.aborted, false);
+  reads[0].resolve({ items: [employee], nextCursor: null });
+  reads[1].resolve({ items: [], nextCursor: null });
+  await Promise.all([inner, outer]);
+  assert.deepEqual(c.getSnapshot().items, []);
+  assert.equal(c.getSnapshot().busy, false);
+});
