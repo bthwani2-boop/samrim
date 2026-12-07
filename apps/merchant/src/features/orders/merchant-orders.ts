@@ -1,9 +1,10 @@
-import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
+import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
-type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
+type DirectoryEntry = MerchantOrderDirectory["orders"][number];
+type DirectoryPage = Readonly<{ kind: "list"; after?: DirectoryEntry; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
 export type MerchantOrderRead = (target: Target, signal: AbortSignal, session: MerchantSession) => Promise<Readonly<{ value: OrderContent; expiresAt: number }>>;
@@ -120,6 +121,14 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
         if (target.kind === "list") {
           if (content.kind !== "list" || content.page.actorId !== actorId || content.page.storeId !== storeId ||
             content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
+          const { orders, nextCursor } = content.page;
+          const first = orders[0];
+          const boundary = target.after;
+          // DSH owns the immutable confirmation ordering. Preserve the exact
+          // originating row for continuation, retry and detail return.
+          if ((nextCursor !== undefined && orders.at(-1)?.orderId !== nextCursor) ||
+            (boundary && ((first && !orderDirectoryEntryPrecedes(boundary, first)) ||
+              orders.some(row => row.orderId === boundary.orderId)))) throw new Error("ORDER_PAGE_INVALID");
         } else if (content.kind !== "detail" || content.preparation.storeId !== storeId ||
           content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
         outcome = { kind: "receipt", content, expiresAt: receipt.expiresAt };
@@ -179,8 +188,11 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
     },
     next(expected: View) {
       if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "list" || expected.content.kind !== "list") return;
-      const after = expected.content.page.nextCursor;
-      if (after) load({ kind: "list", after, previous: expected.target });
+      const { orders, nextCursor } = expected.content.page;
+      const after = orders.at(-1);
+      if (after && nextCursor === after.orderId) {
+        load(Object.freeze({ kind: "list", after: Object.freeze({ ...after }), previous: expected.target }));
+      }
     },
     previous(expected: View) {
       if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||

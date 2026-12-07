@@ -7,7 +7,7 @@ import { createMerchantOrders } from "./merchant-orders.ts";
 const id = "order-" + "a".repeat(32);
 const other = "order-" + "b".repeat(32);
 const firstTarget = { kind: "list" };
-const secondTarget = { kind: "list", after: id, previous: firstTarget };
+const secondTarget = { kind: "list", after: { orderId: id, storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" }, previous: firstTarget };
 function fixture() {
   const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
@@ -22,7 +22,7 @@ function fixture() {
   return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
 }
 const page = (orders = [id], cursor = id) => ({ kind: "list", page: {
-  actorId: "actor-a", storeId: "store-a", orders: orders.map(orderId => ({ orderId, storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" })),
+  actorId: "actor-a", storeId: "store-a", orders: orders.map(orderId => ({ orderId, storeId: "store-a", confirmedAt: orderId === other ? "2026-12-02T23:59:59Z" : "2026-12-03T00:00:00Z" })),
   ...(cursor ? { nextCursor: cursor } : {}),
 } });
 const detail = (orderId = id) => ({ kind: "detail", preparation: {
@@ -552,4 +552,24 @@ test("only a settled scoped miss can survive, and only for its original shorter 
       } else assert.equal(f.owner.getSnapshot().notFound, undefined);
     });
   }
+});
+
+test("Merchant continuation refuses an owner page crossing its exact prior confirmation boundary and can retry", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  f.owner.next(f.owner.getSnapshot());
+  const crossing = page([other], null);
+  crossing.page.orders[0].confirmedAt = "2026-12-03T00:00:00Z";
+  f.calls[1].resolve(crossing); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+  f.owner.refresh();
+  const duplicate = page([id], null);
+  duplicate.page.orders[0].confirmedAt = "2026-12-02T23:59:59Z";
+  f.calls[2].resolve(duplicate); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+  f.owner.refresh();
+  f.calls[3].resolve(page([other], null)); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  assert.equal(f.owner.getSnapshot().content.page.orders[0].orderId, other);
 });

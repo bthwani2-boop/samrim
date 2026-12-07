@@ -19,7 +19,7 @@ export function merchantOrderReader(actorId: string, storeId: string): MerchantO
     const result = await withNativeMerchantSession<OrderContent>("dsh", signal, async (bearer, origin) => {
       current();
       return target.kind === "list"
-        ? { kind: "list", page: await listCurrentMerchantStoreOrders(origin, bearer, actorId, storeId, target.after, signal) }
+        ? { kind: "list", page: await listCurrentMerchantStoreOrders(origin, bearer, actorId, storeId, target.after?.orderId, signal) }
         : { kind: "detail", preparation: await readOrderPreparation(origin, bearer, storeId, target.orderId, signal) };
     }, actorId);
     current();
