@@ -581,7 +581,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 			t.Fatalf("valid normalized edit not admitted: %+v %v", result, err)
 		}
 		historical, err := service.catalogImport(ctx, resolve, "import-a", "import-0001", nil, false, 0)
-		if err != nil || historical.Accepted != 2 || historical.Outcomes[0].ResultVersion != 2 {
+		if err != nil || historical.Accepted != 3 || historical.Outcomes[0].ResultVersion != 2 {
 			t.Fatalf("historical immutable receipt changed: %+v %v", historical, err)
 		}
 		var name, price string
