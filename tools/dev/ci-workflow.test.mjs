@@ -661,12 +661,12 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     workflow_dispatch: { inputs: { check: {
       description: "Full CI or a scoped development check (not merge acceptance)", required: true,
       type: "choice", default: "affected", options: ["affected","shared-tests","full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
-    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" } } },
+    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" }, expected_sha: { description: "Exact dispatch commit SHA (required on development branches)", required: false, type: "string" } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'"));
+  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name") + expression("github.event_name == 'workflow_dispatch' && inputs.check == 'affected' && format(' / base:{0}', inputs.comparison_base || 'merge-base-main') || ''"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
@@ -675,7 +675,14 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
 
 test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {
   const check = step("workspace", "Admit manual development scope");
-  const admit = (ref, scope, base = "") => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope, REQUESTED_BASE: base } });
+  const sha = "b".repeat(40);
+  const admit = (ref, scope, base = "", expected = sha) => run("", check, { env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: sha, CHECK: scope, REQUESTED_BASE: base, EXPECTED_SHA: expected } });
+  for (const invalid of ["", "HEAD", "c".repeat(40), "b".repeat(39), "x; exit 0"]) {
+    assert.notEqual(admit("refs/heads/codex/development", "validation", "", invalid).status, 0);
+  }
+  assert.equal(admit("refs/heads/codex/development", "validation", "", sha.toUpperCase()).status, 0);
+  assert.equal(admit("refs/heads/main", "full", "", "").status, 0);
+  assert.notEqual(admit("refs/heads/main", "full", "", "c".repeat(40)).status, 0);
   const choices = workflow.on.workflow_dispatch.inputs.check.options;
   for (const ref of ["refs/heads/main", "refs/heads/codex/development"]) {
     for (const scope of choices) assert.equal(admit(ref, scope).status, 0);
@@ -791,9 +798,9 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   assert.deepEqual(codeql.on.push.branches, ["main"]);
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
-  assert.equal(codeql.on.workflow_dispatch, null);
+  assert.deepEqual(codeql.on.workflow_dispatch, { inputs: { expected_sha: { description: "Exact dispatch commit SHA (required on development branches)", required: false, type: "string" } } });
   assert.equal(codeql["run-name"], "CodeQL / " + expression("github.event_name") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'"));
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
   assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
@@ -807,8 +814,18 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
     { language: "javascript-typescript", "build-mode": "none" },
     { language: "python", "build-mode": "none" },
   ]);
-  assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
-  assert.equal(scan.steps[0].with["persist-credentials"], false);
+  const admission = scan.steps[0];
+  assert.equal(admission.name, "Admit manual dispatch candidate");
+  assert.equal(admission.if, expression("github.event_name == 'workflow_dispatch'"));
+  assert.deepEqual(admission.env, { EXPECTED_SHA: expression("inputs.expected_sha") });
+  const sha = "b".repeat(40);
+  const admit = (ref, expected) => run("", admission.run, { env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: sha, EXPECTED_SHA: expected } });
+  assert.equal(admit("refs/heads/codex/development", sha).status, 0);
+  assert.equal(admit("refs/heads/main", "").status, 0);
+  for (const invalid of ["", "HEAD", "c".repeat(40), "b".repeat(39), "x; exit 0"]) assert.notEqual(admit("refs/heads/codex/development", invalid).status, 0);
+  assert.notEqual(admit("refs/heads/main", "c".repeat(40)).status, 0);
+  assert.equal(scan.steps[1].with.ref, expression("env.CODEQL_SOURCE_SHA"));
+  assert.equal(scan.steps[1].with["persist-credentials"], false);
   const go = scan.steps.find(item => item.name === "Set up pinned Go");
   assert.equal(go.if, expression("matrix.language == 'go'"));
   assert.equal(go.with["go-version-file"], ".go-version");
