@@ -9,5 +9,5 @@ Derived decomposition of AC1–7. Reconcile current progress and valid evidence 
 - [ ] T005 — AC4: stable DSH operation/immutable intent and WLT exact authorized allocation, concurrency and conservation.
 - [ ] T006 — AC5: once-only Order/recovery, matching Customer/Merchant readback, deny strangers, no blind compensation.
 - [ ] T007 — AC6: isolated real owners/DB, authorized Web/Android, race/replay/restore, technical assessment and exact source/CI.
-- [ ] T008 — AC7: WLT stalled header/body, pre-abort, successor, late response and resource release; no mutation retry or financial effect.
+- [x] T008 — AC7: WLT stalled header/body, pre-abort, successor, late response and resource release; no mutation retry or financial effect. Verified at `cfd122e9b4c55114a749a28d3b5301fa2113b166`: `transport-cancellation.test.mjs` 48/48, zero failed/skipped/cancelled tests.
 - [ ] T009 — Deliver each verified owned foundation and reconcile remaining owner acceptance. No separate reviewer prerequisite merely for development.
