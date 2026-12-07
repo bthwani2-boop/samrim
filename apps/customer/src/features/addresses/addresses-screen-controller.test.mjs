@@ -242,3 +242,50 @@ test("native undefined family and rejected first command do not silently broaden
   assert.match(f.state.message,/رفض/);
   assert.equal(f.renew,0);
 });
+
+test("address presentation separates unresolved admission, confirmed session loss and unavailable owner",async t=>{
+  const pending=deferred();
+  let outcome="pending";
+  const f=fixture(t,{list:async()=>{
+    if(outcome==="pending")return pending.promise;
+    if(outcome==="guest")throw new DshPublicError(401,"UNAUTHORIZED");
+    if(outcome==="forbidden")throw new DshPublicError(403,"FORBIDDEN");
+    if(outcome==="offline")throw new DshPublicError(503,"OWNER_UNAVAILABLE");
+    return receipt([]);
+  }});
+  assert.equal(f.state.phase,"loading");
+  assert.equal(f.state.view,null);
+  pending.resolve(receipt([]));
+  await flush();
+  assert.equal(f.state.phase,"ready");
+  assert.deepEqual(f.state.view.items,[]);
+  for(const [next,phase] of [["guest","session-required"],["forbidden","denied"],["offline","unavailable"]]){
+    outcome=next;
+    f.reopen();
+    await flush();
+    assert.equal(f.state.phase,phase);
+    assert.equal(f.state.view,null);
+    assert.equal(f.state.draft,null);
+    assert.equal(f.state.pending,null);
+  }
+  outcome="ready";
+  f.reopen();
+  await flush();
+  assert.equal(f.state.phase,"ready");
+  f.native.emit("blur");
+  assert.equal(f.state.phase,"concealed");
+});
+
+test("unavailable verification conceals admitted address and does not claim session loss",async t=>{
+  const f=fixture(t,{verify:async()=>{throw new DshPublicError(503,"OWNER_UNAVAILABLE");}});
+  await flush();
+  f.visit.choose(a);
+  assert.equal(f.state.phase,"ready");
+  t.mock.timers.tick(15000);
+  await flush();
+  assert.equal(f.state.phase,"unavailable");
+  assert.equal(f.state.view,null);
+  assert.equal(f.state.draft,null);
+  assert.equal(f.memory.retained.draft.id,a.id);
+  assert.match(f.state.message,/الاتصال/);
+});

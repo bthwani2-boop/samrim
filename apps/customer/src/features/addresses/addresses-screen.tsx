@@ -56,7 +56,7 @@ function AddressesEntry({ routeId }: { routeId: string | undefined }) {
   }, [routeId, revision, restart]));
 
   const visible = snapshot?.scope.isCurrent() === true;
-  const { view, draft, pending, recoveryBlocked, message, busy, map } = visible ? snapshot.view : emptyAddressScreen;
+  const { phase, view, draft, pending, recoveryBlocked, message, busy, map } = visible ? snapshot.view : emptyAddressScreen;
   const visit = visible ? entry.current : null;
   const reload = () => { entry.current?.dispose(); restart(); };
   const updateDraft = (change: (old: AddressDraft | null) => AddressDraft | null) => visit?.updateDraft(change);
@@ -72,7 +72,9 @@ function AddressesEntry({ routeId }: { routeId: string | undefined }) {
       <Text style={{color:theme.colorSecondary}}>عناوينك الخاصة محفوظة لدى DSH. حفظ الموقع لا يعني أنه مؤهل للتوصيل.</Text>
       <Pressable accessibilityRole="button" onPress={reload} style={button}><Text style={{color:theme.interactiveText}}>تحديث العناوين</Text></Pressable>
       {message?<Text accessibilityRole="alert" style={{color:theme.warningText}}>{message}</Text>:null}
-      {!view?<Link href={{ pathname: "/login", params: { returnTo: "/addresses" } }} style={{color:theme.interactiveText}}>التحقق من الحساب</Link>:<>
+      {phase==="concealed"||phase==="loading"?<Text testID="addresses-loading" accessibilityLiveRegion="polite" style={{color:theme.colorSecondary}}>جارٍ التحقق من الجلسة والعناوين.</Text>:null}
+      {phase==="session-required"?<Link href={{ pathname: "/login", params: { returnTo: "/addresses" } }} style={{color:theme.interactiveText}}>التحقق من الحساب</Link>:null}
+      {view?<>
         {view.items.length===0?<Text style={{color:theme.color}}>لا توجد عناوين مسجلة.</Text>:view.items.map(a=><Pressable key={a.id} accessibilityRole="button"
           disabled={busy||!!pending||recoveryBlocked} style={button} onPress={()=>visit?.choose(a)}>
           <Text style={{color:theme.color,fontWeight:"700"}}>{a.label}</Text><Text style={{color:theme.colorSecondary}}>{serviceCityLabel(a.cityId)} · {a.details}</Text>
@@ -93,7 +95,7 @@ function AddressesEntry({ routeId }: { routeId: string | undefined }) {
             <Text style={{color:theme.interactiveText}}>{busy?"جارٍ التحقق…":pending?"إعادة نفس الحفظ":"حفظ لدى DSH"}</Text>
           </Pressable>
         </View>:null}
-      </>}
+      </>:null}
     </ScrollView>
   </SafeAreaView>;
 }

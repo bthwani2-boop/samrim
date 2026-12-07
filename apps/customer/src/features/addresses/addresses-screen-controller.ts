@@ -11,8 +11,9 @@ type ReadState = OwnerScope & { items: readonly CustomerAddress[]; next: string 
 type Retained = OwnerScope & { draft: AddressDraft };
 type Notice = OwnerScope & { message: string };
 export type AddressScreenMemory = { retained: Retained | null; notice: Notice | null };
-export type AddressScreenView = Readonly<{
-  view: ReadState | null;
+type ReadyAddressScreen = Readonly<{
+  phase: "ready";
+  view: ReadState;
   draft: AddressDraft | null;
   pending: Pending | null;
   recoveryBlocked: boolean;
@@ -20,9 +21,22 @@ export type AddressScreenView = Readonly<{
   busy: boolean;
   map: boolean;
 }>;
-export const emptyAddressScreen: AddressScreenView = Object.freeze({
-  view: null, draft: null, pending: null, recoveryBlocked: false, message: "", busy: false, map: false,
-});
+type UnreadyPhase = "concealed" | "loading" | "session-required" | "denied" | "unavailable";
+type UnreadyAddressScreen = Readonly<{
+  phase: UnreadyPhase;
+  view: null;
+  draft: null;
+  pending: null;
+  recoveryBlocked: false;
+  message: string;
+  busy: false;
+  map: false;
+}>;
+export type AddressScreenView = ReadyAddressScreen | UnreadyAddressScreen;
+function unready(phase: UnreadyPhase, message = ""): UnreadyAddressScreen {
+  return { phase, view: null, draft: null, pending: null, recoveryBlocked: false, message, busy: false, map: false };
+}
+export const emptyAddressScreen: AddressScreenView = Object.freeze(unready("concealed"));
 type PageReceipt = { page: CustomerAddressPage; expiresAt: number; familyId: string | undefined };
 type Transport = Readonly<{
   list: (signal: AbortSignal, actor?: string, after?: string, familyId?: string) => Promise<PageReceipt>;
@@ -56,22 +70,23 @@ export function openAddressScreen(
   transport: Transport, publish: (view: AddressScreenView) => void, reload: () => void,
 ) {
   const entry = new AbortController();
-  let state = emptyAddressScreen;
+  let state: AddressScreenView = unready("loading");
   let active: AbortController | null = null;
   let timer: ReturnType<typeof setInterval> | undefined;
   let checking = false;
   function current() { return !entry.signal.aborted && scope.isCurrent(); }
-  function update(next: Partial<AddressScreenView>) {
+  function update(next: Partial<Omit<ReadyAddressScreen, "phase">>) {
+    if (state.phase !== "ready") return;
     state = { ...state, ...next };
     publish(state);
   }
-  function stop(message = "") {
+  function stop(phase: Exclude<UnreadyPhase, "loading"> = "concealed", message = "") {
     if (entry.signal.aborted) return;
     entry.abort();
     active?.abort();
     active = null;
     clearInterval(timer);
-    state = { ...emptyAddressScreen, message };
+    state = unready(phase, message);
     publish(state);
   }
   function check() {
@@ -87,8 +102,11 @@ export function openAddressScreen(
     if (error instanceof DshPublicError && [401, 403].includes(error.status)) {
       memory.retained = null;
       memory.notice = null;
+      if (error.status === 401) stop("session-required", "يلزم التحقق من الجلسة قبل عرض عناوينك.");
+      else stop("denied", "لا تتوفر صلاحية عرض العناوين لهذه الجلسة.");
+      return;
     }
-    stop(message);
+    stop("unavailable", message);
   }
   function admitPage(receipt: PageReceipt, owner?: OwnerScope) {
     admit(receipt.expiresAt);
@@ -167,14 +185,16 @@ export function openAddressScreen(
         message = "تعذّر التحقق من استرداد الحفظ السابق. لا يمكن إرسال عملية جديدة قبل التحقق.";
       }
       check();
-      update({ view: { ...owner, items: result.page.items, next: result.page.nextCursor }, draft, pending, recoveryBlocked, message });
+      state = { phase: "ready", view: { ...owner, items: result.page.items, next: result.page.nextCursor },
+        draft, pending, recoveryBlocked, message, busy: false, map: false };
+      publish(state);
       timer = setInterval(() => {
         if (!current() || active || checking) return;
         checking = true;
-        void verify(owner).catch(error => fail(error, "تعذّر التحقق من الجلسة. أعد التحقق من الحساب.")).finally(() => { checking = false; });
+        void verify(owner).catch(error => fail(error, "تعذّر التحقق من الجلسة. أعد المحاولة بعد التحقق من الاتصال.")).finally(() => { checking = false; });
       }, 15000);
     } catch (error) {
-      fail(error, "تعذّر التحقق من عناوين حسابك. تحقق من الدخول والاتصال ثم أعد المحاولة.");
+      fail(error, "تعذّر التحقق من عناوين حسابك. أعد المحاولة بعد التحقق من الاتصال.");
     }
   }
   function canEdit() {
