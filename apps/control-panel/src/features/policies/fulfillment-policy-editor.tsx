@@ -22,8 +22,8 @@ function modeLabel(mode: CityFulfillmentMode) {
 }
 
 /** The parent keys each visit by the verified Operator, city and relation. */
-export default function FulfillmentPolicyEditor({ session, city, relation, disabled }: Readonly<{
-  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean;
+export default function FulfillmentPolicyEditor({ session, city, relation, disabled, canChange }: Readonly<{
+  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean; canChange: boolean;
 }>) {
   const actorId = session.actorId;
   const [policy, setPolicy] = useState<CityFulfillmentPolicy | null>(null);
@@ -101,11 +101,11 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
   const draft = policy ? { operationId: "draft-policy", expectedVersion: policy.version, allowedModes: modes, reason } : null;
   const changed = policy !== null &&
     (policy.version === 0 || policy.allowedModes.length !== modes.length || policy.allowedModes.some(mode => !modes.includes(mode)));
-  const canEdit = recoveryReady && !disabled && !busy && !pending && policy !== null;
+  const canEdit = canChange && recoveryReady && !disabled && !busy && !pending && policy !== null;
   const canSave = canEdit && changed && isCityFulfillmentPolicyChange(draft);
 
   async function save() {
-    if (disabled || !recoveryReady || busy || active.current || (!pending && !canSave)) return;
+    if (!canChange || disabled || !recoveryReady || busy || active.current || (!pending && !canSave)) return;
     const recovering = pending !== null;
     const command = pending ?? (draft ? { ...draft, operationId: crypto.randomUUID() } : null);
     if (!command || !isCityFulfillmentPolicyChange(command)) return;
@@ -149,6 +149,7 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
 
   return <Card size="small" title={relation === "DIRECT" ? "المتاجر المباشرة" : "متاجر السوق"} data-scope={scope}>
     <Space direction="vertical" style={{ width: "100%" }}>
+      {!canChange && <Alert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية العمليات والسياسات." />}
       {!pending && <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void read()}>
         قراءة طرق التنفيذ الحالية
       </Button>}
@@ -172,7 +173,7 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
         <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion}</Typography.Paragraph>
         <Typography.Paragraph>الطرق: {pending.allowedModes.length ? pending.allowedModes.map(modeLabel).join("، ") : "لا توجد طرق مسموحة"}</Typography.Paragraph>
         <Typography.Paragraph>السبب: {pending.reason}</Typography.Paragraph>
-        <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
+        <Button disabled={!canChange || disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
       </>}
       {message && <Alert type="success" role="status" title={message} />}
       {failure && <Alert type="error" role="alert" title={failure} />}

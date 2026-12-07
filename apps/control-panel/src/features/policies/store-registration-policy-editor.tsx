@@ -10,8 +10,9 @@ import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy, registrationPolicyRecovery } from "./store-registration-command";
 
 
-export default function StoreRegistrationPolicyEditor({ session, directory = { cities: [], status: "unavailable" } }: Readonly<{
+export default function StoreRegistrationPolicyEditor({ session, canChange, directory = { cities: [], status: "unavailable" } }: Readonly<{
   session: BrowserIdentitySession;
+  canChange: boolean;
   directory?: PolicyCityDirectory;
 }>) {
   const actorId = session.actorId;
@@ -82,7 +83,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
 
   const validCity = isPublicId(city);
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
-  const canWrite = recoveryReady && !!validCity && !needsRead && activity === null && pending === null && policy !== null &&
+  const canWrite = canChange && recoveryReady && !!validCity && !needsRead && activity === null && pending === null && policy !== null &&
     validOperatorStoreRegistrationChange({
       operationId: "registration-form-validation", expectedVersion: policy.version,
       enabled, termsVersion, termsText, reason,
@@ -179,7 +180,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   }
 
   async function save() {
-    if (!validCity || activity !== null || (!pending && !canWrite)) return;
+    if (!canChange || !validCity || activity !== null || (!pending && !canWrite)) return;
     const recovering = pending !== null;
     const controller = start("save");
     if (!controller) return;
@@ -261,8 +262,9 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
       <Typography.Paragraph>
         يملك DSH قبول المتاجر الجديدة لكل مدينة وطريقة عمل. هذه السياسة لا تنشر متجرًا،
         ولا تمنح دور التاجر في Identity، ولا تفعّل الطلبات أو أي تسوية لدى WLT.
-        لا يستطيع تغييرها إلا مشغّل مفوّض بصلاحية <code>platform_policies</code>.
+        لا يستطيع تغييرها إلا مشغّل مفوّض بصلاحيتي <code>platform_policies</code> و<code>merchant</code>.
       </Typography.Paragraph>
+      {!canChange && <Alert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية التجار بالإضافة إلى صلاحية السياسات." />}
       <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}
         title="نموذجان، سياسة قبول مستقلة لكل منهما"
         description="المباشر: ظهور صفحة المتجر عبر الرابط بعد النشر. السوق: أهلية الظهور في سوق بثواني بعد المراجعة. فتح التسجيل لا يوافق تلقائيًا على نشر المتجر أو اتفاقية WLT؛ العمولة والاشتراك والتحصيل والتوصيل ليست مشتقة من النموذج." />
@@ -404,7 +406,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           description="يسري القرار على تسجيل المتاجر الجديدة في المدينة وطريقة العمل المحددتين فقط. لا يغير النشر الحالي أو شروط الاتفاقيات القائمة أو الطلبات السابقة." />
         <Form layout="vertical" onFinish={() => void save()}>
           <Form.Item label="حالة قبول متاجر جديدة">
-            <Checkbox checked={enabled} disabled={locked || needsRead || !policy} onChange={event => {
+            <Checkbox checked={enabled} disabled={!canChange || locked || needsRead || !policy} onChange={event => {
               setEnabled(event.target.checked);
               setReviewed(false);
             }}>
@@ -413,7 +415,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           </Form.Item>
           <Form.Item label="إصدار الشروط القانونية المعتمد">
             <Input aria-label="إصدار شروط قبول المتاجر" value={termsVersion} maxLength={80}
-              disabled={locked || needsRead} onChange={event => {
+              disabled={!canChange || locked || needsRead} onChange={event => {
                 setTermsVersion(event.target.value);
                 setReviewed(false);
               }}
@@ -421,7 +423,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           </Form.Item>
           <Form.Item label="نص الشروط الذي سيقرأه التاجر قبل الموافقة">
             <Input.TextArea aria-label="نص شروط تسجيل المتجر" value={termsText} rows={5}
-              maxLength={4000} disabled={locked || needsRead}
+              maxLength={4000} disabled={!canChange || locked || needsRead}
               onChange={event => {
                 setTermsText(event.target.value);
                 setReviewed(false);
@@ -429,17 +431,17 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
           </Form.Item>
           <Form.Item label="سبب القرار (سجل تدقيق DSH)">
             <Input.TextArea aria-label="سبب قرار قبول المتاجر" value={reason} maxLength={300}
-              rows={2} disabled={locked || needsRead}
+              rows={2} disabled={!canChange || locked || needsRead}
               onChange={event => setReason(event.target.value)} />
           </Form.Item>
           {enabled && (
-            <Checkbox checked={reviewed} disabled={locked || needsRead} onChange={event => setReviewed(event.target.checked)}>
+            <Checkbox checked={reviewed} disabled={!canChange || locked || needsRead} onChange={event => setReviewed(event.target.checked)}>
               أؤكد مراجعة الشروط والمدينة وطريقة العمل قبل السماح بانضمام متاجر جديدة.
             </Checkbox>
           )}
           <Space wrap style={{ marginBlockStart: 16 }}>
             <Button type="primary" htmlType="submit" loading={busy}
-              disabled={!recoveryReady || busy || (!pending && !canWrite)}>
+              disabled={!canChange || !recoveryReady || busy || (!pending && !canWrite)}>
               {pending ? "إعادة العملية نفسها دون تكرار" : "حفظ سياسة قبول المتاجر في DSH"}
             </Button>
             {pending && <Button disabled={busy} onClick={() => void refresh()}>التحقق من نتيجة العملية لدى DSH</Button>}

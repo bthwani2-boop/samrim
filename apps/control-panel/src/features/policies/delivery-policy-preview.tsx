@@ -12,8 +12,8 @@ import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
-export default function DeliveryPolicyPreview({ policy, session, disabled, onDenied, onLockChange, onCommitted }: Readonly<{
-  policy: CityDeliveryPolicyState; session: BrowserIdentitySession; disabled: boolean; onDenied: () => void;
+export default function DeliveryPolicyPreview({ policy, session, disabled, canChange, onDenied, onLockChange, onCommitted }: Readonly<{
+  policy: CityDeliveryPolicyState; session: BrowserIdentitySession; disabled: boolean; canChange: boolean; onDenied: () => void;
   onLockChange: (locked: boolean) => void; onCommitted: (current: CityDeliveryPolicy) => void;
 }>) {
   const actorId = session.actorId;
@@ -83,7 +83,7 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     }
   }
   async function save() {
-    if (disabled || busy || active.current || stale || !recoveryReady) return;
+    if (!canChange || disabled || busy || active.current || stale || !recoveryReady) return;
     const proposed = pending ?? { ...draft, operationId: crypto.randomUUID() };
     if (!isCityDeliveryPolicyChange(proposed) || (!pending && !readyToSave)) return;
     let candidate: CityDeliveryPolicyChange;
@@ -139,7 +139,8 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
     </Typography.Paragraph>)}
     <Typography.Paragraph>سبب التعديل: {pending.reason}</Typography.Paragraph>
     {error && <Alert type="error" title={error} role="alert" />}
-    <Button disabled={busy || disabled} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
+    {!canChange && <Alert type="info" title="استرداد الحفظ يتطلب صلاحية العمليات والسياسات." />}
+    <Button disabled={!canChange || busy || disabled} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
   </section>;
   return <section aria-label="معاينة سياسة رسوم التوصيل" style={{ marginBlockStart: 16 }}>
     <Typography.Title level={4}>شرائح رسوم التوصيل</Typography.Title>
@@ -166,8 +167,9 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, onDen
       {error && <Alert type="error" title={error} role="alert" />}
       {result && <Alert type="info" role="status" title={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
         description="معاينة فقط — لا تحفظ السياسة ولا تسمح بالدفع أو تحصيل الأموال." />}
-      <label htmlFor="delivery-policy-reason">سبب تغيير السياسة<Input id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={blocked} onChange={event => setReason(event.target.value)} /></label>
-      <Button disabled={blocked || !readyToSave} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>
+      {!canChange && <Alert type="info" title="المعاينة متاحة؛ يتطلب الحفظ صلاحية العمليات والسياسات." />}
+      <label htmlFor="delivery-policy-reason">سبب تغيير السياسة<Input id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={!canChange || blocked} onChange={event => setReason(event.target.value)} /></label>
+      <Button disabled={!canChange || blocked || !readyToSave} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>
       <Typography.Paragraph type="secondary">الحفظ في بيئة التطوير فقط؛ لا يفعّل الدفع أو الإسناد ولا يعدّل الطلبات السابقة.</Typography.Paragraph>
     </Space>
   </section>;

@@ -2,8 +2,7 @@
 
 
 import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
-import type { BrowserIdentitySession } from "@bthwani/identity";
-import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { type BrowserOperatorWorkspaceAccess, identityDevelopmentBrowserOrigin, operatorOperationScopesPresent } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
 import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
@@ -17,10 +16,14 @@ import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
 
 
-export default function PoliciesWorkspace({ session, directory }: Readonly<{
-  session: BrowserIdentitySession;
+export default function PoliciesWorkspace({ access, directory }: Readonly<{
+  access: BrowserOperatorWorkspaceAccess;
   directory: PolicyCityDirectory;
 }>) {
+  const { session } = access;
+  const canChangeOperational = operatorOperationScopesPresent(access, "replaceCityStoreOperationalPolicy");
+  const canChangeDelivery = operatorOperationScopesPresent(access, "replaceCityDeliveryPolicy");
+  const canChangeFulfillment = operatorOperationScopesPresent(access, "replaceCityFulfillmentPolicy");
   const actorId = session.actorId;
   const [city, setCity] = useState("");
   const [policy, setPolicy] = useState<CityStoreOperationalPolicy | null>(null);
@@ -62,7 +65,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
 
   const validCity = isPublicId(city);
   let draft: Readonly<CityStoreOperationalPolicyChange> | null = null;
-  if (recoveryReady && !requiresRead && validCity && (policy !== null || (unconfigured && provision))) {
+  if (canChangeOperational && recoveryReady && !requiresRead && validCity && (policy !== null || (unconfigured && provision))) {
     try {
       draft = prepareCityStoreOperationalPolicyChange({
         operationId: "draft-policy", expectedVersion: policy?.version ?? 0,
@@ -72,6 +75,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   }
   const readyForChange = draft !== null && pending === null;
   const draftLocked = !recoveryReady || busy || pending !== null || deliveryLocked;
+  const operationalLocked = !canChangeOperational || draftLocked;
 
   function resetCommand() {
     setMessage("");
@@ -164,7 +168,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   }
 
   function draftHistoricalLimits(entry: CityStoreOperationalPolicy) {
-    if (!policy || draftLocked || active.current || requiresRead ||
+    if (!policy || operationalLocked || active.current || requiresRead ||
         entry.cityId !== city || policy.cityId !== city || entry.version >= policy.version) return;
     setMaxPause(entry.maxPauseSeconds);
     setMaxPreparation(entry.maxPreparationMinutes);
@@ -174,7 +178,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
   }
 
   async function apply() {
-    if (!recoveryReady || !validCity || busy || deliveryLocked || active.current) return;
+    if (!canChangeOperational || !recoveryReady || !validCity || busy || deliveryLocked || active.current) return;
     let change = pending;
     const recovering = change !== null;
     if (!change) {
@@ -317,9 +321,10 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                 <p>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</p>
                 <p>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</p>
               </section>}
+              {!canChangeOperational && <Alert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية العمليات بالإضافة إلى صلاحية السياسات." />}
               {unconfigured && !policy && !pending && <div className={styles.advanced}>
-                <Checkbox checked={provision} disabled={draftLocked || requiresRead} onChange={event => {
-                  if (draftLocked || active.current) return;
+                <Checkbox checked={provision} disabled={operationalLocked || requiresRead} onChange={event => {
+                  if (operationalLocked || active.current) return;
                   setProvision(event.target.checked);
                   resetCommand();
                 }}>تهيئة أول إصدار للمدينة بعد التحقق من عدم وجود سياسة.</Checkbox>
@@ -329,24 +334,24 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                   <Form.Item label="الحد الأعلى لإيقاف المتجر بالثواني">
                     <InputNumber aria-label="حد الإيقاف بالثواني" style={{ width: "100%" }}
                       min={0} max={31536000} precision={0} value={maxPause}
-                      disabled={draftLocked || (!policy && !provision)}
-                      onChange={value => { if (draftLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
+                      disabled={operationalLocked || (!policy && !provision)}
+                      onChange={value => { if (operationalLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
                   </Form.Item>
                   <Form.Item label="الحد الأعلى لوقت التحضير بالدقائق">
                     <InputNumber aria-label="حد التحضير بالدقائق" style={{ width: "100%" }}
                       min={0} max={1440} precision={0} value={maxPreparation}
-                      disabled={draftLocked || (!policy && !provision)}
-                      onChange={value => { if (draftLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
+                      disabled={operationalLocked || (!policy && !provision)}
+                      onChange={value => { if (operationalLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
                   </Form.Item>
                 </div>
                 <Form.Item label="سبب التغيير (يُسجّل في سجل السياسة)">
                   <Input.TextArea aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
-                    disabled={draftLocked || (!policy && !provision)} rows={3}
-                    onChange={event => { if (draftLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
+                    disabled={operationalLocked || (!policy && !provision)} rows={3}
+                    onChange={event => { if (operationalLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
                 </Form.Item>
                 <Space wrap>
                   <Button type="primary" htmlType="submit" loading={busy}
-                    disabled={!recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
+                    disabled={!canChangeOperational || !recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
                     {pending ? "إعادة إرسال نفس العملية للتحقق" : "اعتماد سياسة المدينة"}
                   </Button>
                   {pending && <Button disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
@@ -370,7 +375,7 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                   <p className={styles.muted}>آخر تحديث: <time dateTime={delivery.updatedAt}>{delivery.updatedAt}</time></p>
                 </>}
                 <DeliveryPolicyPreview key={JSON.stringify([actorId, session.familyId, city, delivery.version])}
-                  policy={delivery} session={session} disabled={busy || pending !== null}
+                  policy={delivery} session={session} canChange={canChangeDelivery} disabled={busy || pending !== null}
                   onLockChange={setDeliveryLocked} onCommitted={current => { setDelivery(current); setMessage("تم حفظ سياسة التوصيل والتحقق من الإصدار الحالي."); }}
                   onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setUnconfigured(false); setProvision(false); setRequiresRead(true); }} />
               </>}
@@ -383,13 +388,13 @@ export default function PoliciesWorkspace({ session, directory }: Readonly<{
                 <div className={styles.editorColumn}>
                   {(["MARKETPLACE", "DIRECT"] as const).map(relation =>
                     <FulfillmentPolicyEditor key={JSON.stringify([actorId, session.familyId, city, relation])}
-                      session={session} city={city} relation={relation} disabled={draftLocked} />)}
+                      session={session} city={city} relation={relation} canChange={canChangeFulfillment} disabled={draftLocked} />)}
                 </div>
               </> : <p className={styles.muted}>حدد مدينة لعرض خياراتها.</p>}
             </section>
             {recoveryReady && validCity && !draftLocked && <CityPolicyHistory key={JSON.stringify([actorId, session.familyId, city, policy?.version ?? 0])}
               session={session} city={city} current={requiresRead ? null : policy}
-              onDraft={policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
+              onDraft={canChangeOperational && policy && !pending && !requiresRead ? draftHistoricalLimits : undefined} />}
           </section>
           <aside className={styles.directory} aria-labelledby="policy-directory-title">
             <h2 id="policy-directory-title">مجالات السياسات</h2>

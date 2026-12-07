@@ -112,6 +112,40 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     }
     assert.equal(privateCalls().length,0);
     await selectCity();
+    // General policy authority admits reads and preview, never a mutation.
+    assert.equal(await limits().first().isDisabled(),true);
+    assert.equal(await limits().nth(1).isDisabled(),true);
+    assert.equal(await reason().isDisabled(),true);
+    assert.equal(await submit().isDisabled(),true);
+    const readOnlyFulfillment=page.locator('#city-fulfillment-policy [data-scope]').last();
+    await readOnlyFulfillment.getByRole("button").first().click();
+    await readOnlyFulfillment.locator('input[type="checkbox"]').first().waitFor();
+    assert.equal(await readOnlyFulfillment.locator('input[type="checkbox"]').first().isDisabled(),true);
+    assert.equal(await readOnlyFulfillment.locator("textarea").isDisabled(),true);
+    assert.equal(await readOnlyFulfillment.getByRole("button",{name:/DSH/}).last().isDisabled(),true);
+    await page.locator("#delivery-policy-radius").fill("20000");
+    await page.locator("#delivery-policy-distance").fill("2001");
+    const readOnlyDelivery=page.locator("section").filter({has:page.locator("#delivery-policy-radius")}).last();
+    await readOnlyDelivery.getByRole("button",{name:/DSH/}).first().click();
+    await readOnlyDelivery.locator('[role="status"]').waitFor();
+    assert.equal(await page.locator("#delivery-policy-reason").isDisabled(),true);
+    assert.equal(await readOnlyDelivery.getByRole("button",{name:/DSH/}).last().isDisabled(),true);
+    assert.equal(writes().length,0);
+    // Operations authority permits operational writes, not registration writes.
+    ui.setSession(actor,["platform_policies","operations"]);
+    await open("/policies/store-registration","main form");
+    const readOnlyRegistrationRead=page.locator("main form").first();
+    await readOnlyRegistrationRead.locator("details summary").click();
+    await readOnlyRegistrationRead.locator("details input").fill(city);
+    await readOnlyRegistrationRead.locator('button[type="submit"]').click();
+    await page.locator('section[aria-label="السياسة الفعلية لدى DSH"]').waitFor();
+    const readOnlyRegistrationEdit=page.locator("main form").last();
+    assert.equal(await readOnlyRegistrationEdit.locator('input[type="checkbox"]').first().isDisabled(),true);
+    assert.equal(await readOnlyRegistrationEdit.locator("textarea").first().isDisabled(),true);
+    assert.equal(await readOnlyRegistrationEdit.locator('button[type="submit"]').isDisabled(),true);
+    assert.equal(writes().length,0);
+    await open("/policies","#policies-title");
+    await selectCity();
     const baselineWrites=writes().length;
     assert.equal(await submit().isDisabled(),true,"reason required");
     await reason().fill("\u0085");
@@ -168,7 +202,7 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await page.locator("#delivery-policy-distance").fill("2001");
     const deliveryArea=page.locator("section").filter({has:page.locator("#delivery-policy-radius")}).last();
     await deliveryArea.getByRole("button",{name:/DSH/}).first().click();
-    await eventually(()=>calls().filter(e=>e.operation==="previewCityDeliveryPolicy").length===1,"delivery preview not dispatched");
+    await eventually(()=>calls().filter(e=>e.operation==="previewCityDeliveryPolicy").length===2,"delivery preview not dispatched");
     await deliveryArea.locator('[role="status"]').waitFor();
     assert.equal(delivery.version,4);
     await page.locator("#delivery-policy-reason").fill("\u0085");
@@ -205,6 +239,12 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await eventually(async()=>await area().getByRole("alert").count()>0&&await limits().first().isDisabled(),"foreign city was admitted");
     assert.equal(await submit().isDisabled(),true);
     foreign=false;
+    // Merchant authority admits registration but not operational mutations.
+    ui.setSession(actor,["platform_policies","merchant"]);
+    await open("/policies","#policies-title");
+    await selectCity();
+    assert.equal(await limits().first().isDisabled(),true);
+    assert.equal(await submit().isDisabled(),true);
     await open("/policies/store-registration","main form");
     const registrationRead=page.locator("main form").first();
     await registrationRead.locator("details summary").click();
@@ -222,6 +262,12 @@ test("Operator policy controls read and reconcile versioned DSH owner commands w
     await eventually(async()=>!(await registrationEdit.locator('button[type="submit"]').isDisabled())&&await page.getByRole("alert").count()>0,"registration recovery unavailable");
     const registrationWrites=()=>writes().filter(e=>e.operation==="changeOperatorStoreRegistrationPolicy");
     assert.equal(registrationWrites().length,1);
+    // Revocation must disable replay without erasing the uncertain command.
+    ui.setSession(actor,["platform_policies"]);
+    await page.reload();
+    await eventually(async()=>await registrationEdit.locator("textarea").first().inputValue()==="Synthetic registration terms"&&await registrationEdit.locator('button[type="submit"]').isDisabled(),"revoked registration replay was offered or command lost");
+    assert.equal(registrationWrites().length,1);
+    ui.setSession(actor,["platform_policies","merchant"]);
     await page.reload();
     await eventually(async()=>await registrationEdit.locator("textarea").first().inputValue()==="Synthetic registration terms"&&!(await registrationEdit.locator('button[type="submit"]').isDisabled()),"registration command not restored");
     await registrationEdit.locator('button[type="submit"]').click();

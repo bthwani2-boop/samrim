@@ -1,5 +1,6 @@
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
 import { browserOwnerOperations, identityOperations } from "./generated/identity-operations.ts";
+import type { BrowserOperatorWorkspaceAccess } from "./browser-sessions.ts";
 import type { IdentityRole } from "./identity-evidence.ts";
 import { IdentityClientError, type Method } from "./owner-response.ts";
 
@@ -16,6 +17,13 @@ export function browserOwnerOperationAdmits(value: unknown, role: IdentityRole):
   if (typeof value !== "string" || !Object.hasOwn(browserOwnerOperations, value)) return false;
   const allowed: readonly string[] = browserOwnerOperations[value as BrowserOwnerOperation].roles;
   return allowed.includes(role);
+}
+
+/** Presentation hint from the verified workspace snapshot and the generated
+ * owner contract. Identity and the destination still authorize every request. */
+export function operatorOperationScopesPresent(access: BrowserOperatorWorkspaceAccess, operation: BrowserOwnerOperation): boolean {
+  return access.session.role === "operator" && browserOwnerOperationAdmits(operation, "operator") &&
+    browserOwnerOperations[operation].permissions.every(permission => access.grants.some(grant => grant === permission));
 }
 
 /** The isolated phone browser topology uses distinct role and owner hosts.

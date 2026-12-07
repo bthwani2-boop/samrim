@@ -1,7 +1,26 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { identitySessionClock, parseBrowserIdentitySession, parseVerifiedIdentitySession } from "./index.ts";
+import { identitySessionClock, operatorOperationScopesPresent, parseBrowserIdentitySession, parseVerifiedIdentitySession } from "./index.ts";
 import { captureIdentityFamilyContext } from "./persistent-sessions.ts";
+
+test("policy presentation requires every generated scope without disabling independent read and preview", () => {
+  const reads = ["getCityStoreOperationalPolicy", "getCityDeliveryPolicy", "getCityFulfillmentPolicy",
+    "getOperatorStoreRegistrationPolicy", "listCityStoreOperationalPolicyHistory",
+    "listOperatorStoreRegistrationPolicyHistory", "previewCityDeliveryPolicy"];
+  const operationalWrites = ["replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy"];
+  const registration = "changeOperatorStoreRegistrationPolicy";
+  for (const grants of [[], ["platform_policies"], ["operations"], ["merchant"],
+    ["platform_policies", "operations"], ["platform_policies", "merchant"],
+    ["platform_policies", "operations", "merchant"], ["platform_policies", "finance"]]) {
+    const access = { session: { role: "operator" }, grants, originalOperator: false };
+    for (const operation of reads) assert.equal(operatorOperationScopesPresent(access, operation), grants.includes("platform_policies"), operation);
+    for (const operation of operationalWrites) assert.equal(operatorOperationScopesPresent(access, operation), grants.includes("platform_policies") && grants.includes("operations"), operation);
+    assert.equal(operatorOperationScopesPresent(access, registration), grants.includes("platform_policies") && grants.includes("merchant"));
+    assert.equal(operatorOperationScopesPresent({ ...access, originalOperator: true }, registration), grants.includes("platform_policies") && grants.includes("merchant"));
+    assert.equal(operatorOperationScopesPresent({ ...access, session: { role: "merchant" } }, registration), false);
+    assert.equal(operatorOperationScopesPresent(access, "unknownOperation"), false);
+  }
+});
 
 test("browser session receipt and family constraint admit one exact detached Identity representation", () => {
   const familyId = "11111111-1111-4111-a111-111111111111";
