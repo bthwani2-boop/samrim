@@ -4,6 +4,7 @@ import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeV
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
+import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { captainStandingRecovery, captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
@@ -168,7 +169,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
   return (
     <main style={{ padding: 24, maxWidth: 900, marginInline: "auto" }} aria-labelledby="captain-detail-heading">
       <Space wrap style={{ marginBottom: 16 }}>
-        <a href="/captains">العودة إلى قائمة الكباتن</a>
+        <Link prefetch={false} href="/captains">العودة إلى قائمة الكباتن</Link>
       </Space>
       <Typography.Title level={2} id="captain-detail-heading">ملف الكابتن</Typography.Title>
       <Typography.Paragraph>حالة الكابتن تُقرأ وتُراجع لدى DSH. قرارات المراجعة تسجل سببًا وإصدارًا، ولا تمنح دور Identity تلقائيًا.</Typography.Paragraph>

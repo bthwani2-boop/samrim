@@ -2,6 +2,7 @@
 
 import type { OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
 import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
+import Link from "next/link";
 import { useRouter } from "next/navigation";
 import { useEffect, useRef, useState, useTransition } from "react";
 import { captainInterestSearch, captainInterestHref as href } from "./captain-interest-query";
@@ -130,7 +131,7 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
             { value: "true", label: "تم الاتصال" }]}
           onChange={value => { setContacted(value); search(city, vehicle, value); }} />
         <Button disabled={unavailable} onClick={() => search(city, vehicle, contacted)}>بحث</Button>
-        <a href="/captains">الكباتن المعتمدون</a>
+        <Link prefetch={false} href="/captains">الكباتن المعتمدون</Link>
       </Space>
       {(error || message) && <Alert type="error" showIcon title={message || error} style={{ marginBottom: 16 }}
         action={<Button disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</Button>} />}

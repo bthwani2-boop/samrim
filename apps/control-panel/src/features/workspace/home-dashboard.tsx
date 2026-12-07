@@ -1,5 +1,6 @@
 import type { IdentityOperatorPermission } from "@bthwani/identity";
 import { Alert, Card, Tag } from "antd";
+import Link from "next/link";
 import type { ReactNode } from "react";
 import { visibleWorkspaceEntries } from "../navigation/workspace-registry";
 import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
@@ -50,13 +51,13 @@ export default function HomeDashboard({ grants, originalOperator = false, market
             <ul className={styles.jobs}>
               {orderedEntries.map(entry => (
                 <li key={entry.href}>
-                  <a href={entry.href} className={styles.job}>
+                  <Link prefetch={false} href={entry.href} className={styles.job}>
                     <span className={styles.jobIcon}><OperatorIcon name={workspaceEntryIcons[entry.href] ?? "layers"} /></span>
                     <span className={styles.jobContent}>
                       <strong>{entry.label}</strong>
                       <span>{descriptions[entry.href] ?? "فتح مساحة العمل المصرح بها"}</span>
                     </span>
-                  </a>
+                  </Link>
                 </li>
               ))}
             </ul>

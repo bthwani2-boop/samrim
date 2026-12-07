@@ -3,6 +3,7 @@ import { dshDevelopmentBrowserOrigin,
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
 import { publicSearchInputTitle } from "../../../../../src/features/navigation/public-search-query";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
@@ -70,9 +71,9 @@ async function load({
     <main className={styles.workspace} aria-labelledby="public-offers-heading">
       <h1 id="public-offers-heading">تفاصيل المتجر وعروضه العامة</h1>
       <p>بيانات منشورة مصدرها DSH مباشرة، للقراءة فقط؛ لا تمثل صلاحية إدارة المتجر أو تأكيد إنشاء طلب.</p>
-      <a href={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
+      <Link prefetch={false} href={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
         العودة إلى دليل المتاجر
-      </a>
+      </Link>
       {error ? <p role="alert">{error}</p> : null}
       {store && scope && directory ? (
         <section aria-labelledby="store-overview-title">
@@ -92,10 +93,10 @@ async function load({
                 style={{ minHeight: 44 }} />
             </label>
             <button type="submit" style={{ minHeight: 44, paddingInline: "1rem" }}>البحث في عروض المتجر</button>
-            {scope.offerQuery ? <a href={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</a> : null}
+            {scope.offerQuery ? <Link prefetch={false} href={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</Link> : null}
           </form>
           {offersError ? (
-            <p role="alert">{offersError} <a href={firstPage}>إعادة تحميل أول صفحة</a></p>
+            <p role="alert">{offersError} <Link prefetch={false} href={firstPage}>إعادة تحميل أول صفحة</Link></p>
           ) : null}
           {offers && (
             <>
@@ -114,10 +115,10 @@ async function load({
               <nav aria-label="صفحات عروض المتجر" style={{
                 display: "flex", gap: "1rem", marginBlock: "1rem",
               }}>
-                {scope.cursor ? <a href={firstPage}>أول صفحة عروض</a> : null}
-                {offers.nextCursor ? <a href={publicStoreDetailHref(scope.storeId, {
+                {scope.cursor ? <Link prefetch={false} href={firstPage}>أول صفحة عروض</Link> : null}
+                {offers.nextCursor ? <Link prefetch={false} href={publicStoreDetailHref(scope.storeId, {
                   ...directory, offerQuery: scope.offerQuery, cursor: offers.nextCursor,
-                })}>عرض المزيد من العروض</a> : null}
+                })}>عرض المزيد من العروض</Link> : null}
               </nav>
             </>
           )}

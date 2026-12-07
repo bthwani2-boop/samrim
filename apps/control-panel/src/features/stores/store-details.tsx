@@ -1,4 +1,5 @@
 import type { PublicationReviewItem } from "@bthwani/dsh";
+import Link from "next/link";
 import { type PublicationReviewScope, publicationReviewHref } from "./publication-review-query";
 
 // These are DSH observation fields, not publication conditions or an eligibility engine.
@@ -50,6 +51,6 @@ export default function StoreDetails({ store, scope }: Readonly<{ store: Publica
     <h3>حقائق التأسيس والإجراءات التالية</h3>
     <PublicationReviewFacts store={store} />
     <p>غير منشور. تتطلب الموافقة على النشر والاتفاق المالي أدلة مستقلة.</p>
-    <a href={publicationReviewHref(scope)}>العودة إلى صفحة المراجعة</a>
+    <Link prefetch={false} href={publicationReviewHref(scope)}>العودة إلى صفحة المراجعة</Link>
   </section>;
 }

@@ -12,6 +12,7 @@ import {
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
+import Link from "next/link";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
 import styles from "./employees.module.css";
 
@@ -211,7 +212,7 @@ export default function EmployeeRegistration({
         </fieldset>
       )}
       {result ? <p role={result.status === "confirmed" ? "status" : "alert"}>{result.message}</p> : null}
-      {result?.status === "confirmed" && <a href={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</a>}
+      {result?.status === "confirmed" && <Link prefetch={false} href={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</Link>}
     </form>
   );
 }

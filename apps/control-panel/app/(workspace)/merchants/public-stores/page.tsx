@@ -2,6 +2,7 @@
 
 import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
 import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
@@ -92,9 +93,9 @@ async function load({
       {!scope?.city && !error ? <p role="status">حدد مدينة لقراءة متاجرها من DSH.</p> : null}
       {verticalsError ? <p role="status">{verticalsError}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {error && scope?.cursor ? <a href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+      {error && scope?.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
         العودة إلى أول صفحة
-      </a> : null}
+      </Link> : null}
       {page && scope ? (
         <section aria-label="نتائج المتاجر المنشورة">
           <p role="status">عدد المتاجر في هذه الصفحة: {page.items.length} — مراجعة DSH: {page.revision}</p>
@@ -103,9 +104,9 @@ async function load({
               {page.items.map(store => (
                 <li key={store.id} className={styles.sectionCard}>
                   <strong>{store.name}</strong>
-                  <a href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
+                  <Link prefetch={false} href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
                     عرض التفاصيل والعروض المنشورة
-                  </a>
+                  </Link>
                   <span>المدينة: {store.cityId} — القطاع: {store.verticalId}</span>
                   <span>معرّف المتجر: <code dir="ltr">{store.id}</code></span>
                   <span>{orderabilityLabels[store.orderabilityStatus]}</span>
@@ -114,12 +115,12 @@ async function load({
             </ul>
           )}
           <nav aria-label="صفحات المتاجر" style={{ display: "flex", gap: "1rem", marginBlock: "1rem" }}>
-            {scope.cursor ? <a href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+            {scope.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
               العودة إلى أول صفحة
-            </a> : null}
-            {page.nextCursor ? <a href={publicStorePageHref({
+            </Link> : null}
+            {page.nextCursor ? <Link prefetch={false} href={publicStorePageHref({
               city: scope.city, query: scope.query, vertical: scope.vertical, cursor: page.nextCursor,
-            })}>عرض الصفحة التالية</a> : null}
+            })}>عرض الصفحة التالية</Link> : null}
           </nav>
         </section>
       ) : null}

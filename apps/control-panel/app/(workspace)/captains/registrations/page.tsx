@@ -4,6 +4,7 @@ import { createBrowserCaptainInterest,
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession, BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import Link from "next/link";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
@@ -37,7 +38,7 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Query> }>
       : "الاتصال بخدمة التسجيلات غير متاح حاليًا."} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
   }
   const filter = parseCaptainInterestQuery(await searchParams);
-  if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><a href={route}>الصفحة الأولى</a></main>;
+  if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><Link prefetch={false} href={route}>الصفحة الأولى</Link></main>;
   const action = contactCandidate.bind(null, browserAccess.session);
   try {
     const page = (await createBrowserCaptainInterest(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, browserAccess.session).list(signal, filter)).value;

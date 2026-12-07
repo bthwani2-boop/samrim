@@ -1,6 +1,7 @@
 "use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { IdentityClientError, isOperatorActorId, type OperatorPermissionRevision } from "@bthwani/identity";
+import Link from "next/link";
 import styles from "../operator-shell/operator-shell.module.css";
 import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -29,7 +30,7 @@ async function load({ actorId }: Readonly<{ actorId: string }>, browserAccess: B
   };
   return (
     <main className={styles.workspace}>
-      <a href="/access">الوصول والصلاحيات</a>
+      <Link prefetch={false} href="/access">الوصول والصلاحيات</Link>
       <h1>صلاحيات المشغّل</h1>
       {review.status === "available" ? (
         <>

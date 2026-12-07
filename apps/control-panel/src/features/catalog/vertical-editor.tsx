@@ -3,6 +3,7 @@
 import { type CatalogVertical, type CatalogVerticalPage, prepareCatalogVerticalChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
+import Link from "next/link";
 import { useMemo, useState } from "react";
 import { useCatalogCommand, verticalCommands } from "./catalog-command";
 import styles from "./published-offers.module.css";
@@ -36,7 +37,7 @@ export default function VerticalEditor({ page, session }: Readonly<{ session: Br
           <div className={styles.tableScroll}><table className={styles.table} aria-label="سجل المجالات التجارية">
             <thead><tr><th scope="col">المعرف</th><th scope="col">الحالة</th><th scope="col">الإصدار</th><th scope="col">الإجراء</th></tr></thead>
             <tbody>{page.items.map(item => <tr key={item.id}>
-              <td><a href={`/catalog/categories?vertical=${item.id}`}><bdi>{item.id}</bdi></a></td>
+              <td><Link prefetch={false} href={`/catalog/categories?vertical=${item.id}`}><bdi>{item.id}</bdi></Link></td>
               <td>{item.active ? "مفعّل" : "غير مفعّل"}</td><td>{item.version}</td>
               <td><Button type="link" disabled={locked} onClick={() => select(item)}>تعديل {item.id}</Button></td>
             </tr>)}</tbody>

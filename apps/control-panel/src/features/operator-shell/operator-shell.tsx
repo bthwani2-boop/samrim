@@ -1,6 +1,7 @@
 "use client";
 
 import { Button, Drawer } from "antd";
+import Link from "next/link";
 import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
 import { canEnterOperatorWorkspace, findWorkspaceEntry, visibleWorkspaceEntries, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
@@ -60,12 +61,12 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
   }
   const navigationLink = ({ href, label }: { href: string; label: string }, selectedHref: string | null | undefined) => (
     <li key={href}>
-      {/* Full document requests re-verify Identity when switching protected areas. */}
-      <a href={href} aria-current={selectedHref === href ? "page" : undefined}
+      {/* Internal navigation retains the document observer and shared presentation. */}
+      <Link href={href} prefetch={false} aria-current={selectedHref === href ? "page" : undefined}
         onClick={() => setSidebarOpen(false)}>
         <OperatorIcon name={workspaceEntryIcons[href] ?? "layers"} />
         <span>{label}</span>
-      </a>
+      </Link>
     </li>
   );
 
@@ -147,7 +148,7 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
                   <strong>{activeEntry?.label ?? "مساحة العمل"}</strong>
                 </div>
               </div>
-              <OperatorNavigationSearch entries={permitted} />
+              <OperatorNavigationSearch key={pathname} entries={permitted} />
               <div className={styles.toolbarActions}>
                 <details className={styles.operatorMenu}>
                   <summary aria-label="حساب المشغّل والمظهر">
@@ -169,12 +170,12 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>
                   <ul>
-                    <li><a href={activeEntry.href} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</a></li>
+                    <li><Link href={activeEntry.href} prefetch={false} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</Link></li>
                     {subsectionLinks.map(item => (
                       <li key={item.href}>
-                        <a href={item.href} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
+                        <Link href={item.href} prefetch={false} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
                           {item.label}
-                        </a>
+                        </Link>
                       </li>
                     ))}
                   </ul>

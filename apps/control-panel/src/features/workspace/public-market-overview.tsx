@@ -4,6 +4,7 @@ import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { dshDevelopmentBrowserOrigin, isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { Alert, Button, Flex, Input, Tag } from "antd";
+import Link from "next/link";
 import { publicSearchInputTitle } from "../navigation/public-search-query";
 import styles from "../operator-shell/operator-shell.module.css";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -195,8 +196,8 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
               </li>)}
             </ul>}
           {products && (productStores?.cursor || stores.nextCursor) ? <nav aria-label="صفحات المتاجر">
-            {productStores?.cursor && <a href={productStoresHref()}>أول صفحة</a>}
-            {stores.nextCursor && <a href={productStoresHref(stores.nextCursor)}>الصفحة التالية</a>}
+            {productStores?.cursor && <Link prefetch={false} href={productStoresHref()}>أول صفحة</Link>}
+            {stores.nextCursor && <Link prefetch={false} href={productStoresHref(stores.nextCursor)}>الصفحة التالية</Link>}
           </nav> : null}
           {!products && stores.nextCursor && <p>توجد متاجر أخرى؛ المعروض ليس إجمالي المدينة.</p>}
         </div>
@@ -217,8 +218,8 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
         </div>
       )}
       {city && (canVisitStores || canVisitCatalog) && <nav aria-label="الانتقال إلى أقسام السوق" style={{ display: "flex", flexWrap: "wrap", gap: "1rem", marginBlock: "1rem" }}>
-        {canVisitStores && <a href={`/merchants/public-stores?city=${city}`}>استعراض المتاجر</a>}
-        {canVisitCatalog && <a href={`/catalog/categories?city=${city}`}>استعراض أنواع النشاط</a>}
+        {canVisitStores && <Link prefetch={false} href={`/merchants/public-stores?city=${city}`}>استعراض المتاجر</Link>}
+        {canVisitCatalog && <Link prefetch={false} href={`/catalog/categories?city=${city}`}>استعراض أنواع النشاط</Link>}
       </nav>}
     </section>
   );

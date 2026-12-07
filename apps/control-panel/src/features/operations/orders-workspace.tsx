@@ -3,6 +3,7 @@
 import { createBrowserOperatorOrderPreparation, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import Link from "next/link";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -72,10 +73,10 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
       </section> : null}
       <ul className={styles.sectionGrid}>
         <li>
-          <a className={styles.sectionCard} href="/operations/store-availability">
+          <Link prefetch={false} className={styles.sectionCard} href="/operations/store-availability">
             <strong>جدول وإتاحة متجر</strong>
             <span>التحقق من ساعات التشغيل والإيقاف المؤقت ووقت التجهيز عبر DSH.</span>
-          </a>
+          </Link>
         </li>
       </ul>
       <section aria-label="قدرات غير مفعلة">

@@ -60,3 +60,20 @@ test("session provider owns the observer and retires disabled generations", () =
   assert.match(provider, /useLayoutEffect\(\(\) => \{\s*if \(!enabled\) return;\s*return observeOperatorWorkspace\(setState\)/);
   assert.match(view, /useLayoutEffect\(\(\) => \{[\s\S]*?return \(\) => controller\.abort\(\)/);
 });
+
+test("ordinary workspace navigation preserves the document, appearance and session observer", () => {
+  const search = readFileSync(new URL("./operator-navigation-search.tsx", import.meta.url), "utf8");
+  const dashboard = readFileSync(new URL("../workspace/home-dashboard.tsx", import.meta.url), "utf8");
+  const config = readFileSync(new URL("../../../next.config.mjs", import.meta.url), "utf8");
+  assert.match(shell, /<Link href=\{href\} prefetch=\{false\}/);
+  assert.match(shell, /<Link href=\{activeEntry.href\}/);
+  assert.match(shell, /<Link href=\{item.href\}/);
+  assert.doesNotMatch(shell, /<a href=\{(?:href|activeEntry.href|item.href)\}/);
+  assert.match(search, /router.push\(matches\[0\].href\)/);
+  assert.match(search, /<Link[^>]*href=\{entry.href\}/);
+  assert.doesNotMatch(search, /window.location.assign/);
+  assert.match(dashboard, /<Link[^>]*href=\{entry.href\}/);
+  assert.match(config, /source: "\/:path\*"[\s\S]*?key: "Referrer-Policy", value: "no-referrer"/);
+  // Intentional session termination must still leave the authenticated document.
+  assert.match(shell, /window.location.replace\("\/"\)/);
+});

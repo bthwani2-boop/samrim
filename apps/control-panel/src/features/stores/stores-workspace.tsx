@@ -1,4 +1,5 @@
 import { Alert, Card, Flex } from "antd";
+import Link from "next/link";
 import type { ReactNode } from "react";
 import styles from "../operator-shell/operator-shell.module.css";
 
@@ -16,16 +17,16 @@ export default function StoresWorkspace({ title = "التجار والمتاجر
         <Card size="small" title="إدارة المتاجر">
           <ul className={styles.sectionGrid}>
             <li>
-              <a className={styles.sectionCard} href="/merchants/joining">
+              <Link prefetch={false} className={styles.sectionCard} href="/merchants/joining">
                 <strong>مراجعة المتاجر غير المنشورة</strong>
                 <span>التجهيز والنواقص حسب المدينة وطريقة عمل المتجر.</span>
-              </a>
+              </Link>
             </li>
             <li>
-              <a className={styles.sectionCard} href="/merchants/public-stores">
+              <Link prefetch={false} className={styles.sectionCard} href="/merchants/public-stores">
                 <strong>المتاجر المعروضة للعملاء</strong>
                 <span>المتاجر المنشورة وحالة توفرها.</span>
-              </a>
+              </Link>
             </li>
           </ul>
         </Card>

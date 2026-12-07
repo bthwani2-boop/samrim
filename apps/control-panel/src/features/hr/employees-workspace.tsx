@@ -4,6 +4,7 @@ import { createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, is
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import Link from "next/link";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -21,7 +22,7 @@ async function load({
   const endState = admitted?.endState;
   if (!admitted || (cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) {
     return <main className={shellStyles.workspace}><h1>موظفو بثواني</h1><p role="alert">رابط الصفحة غير صالح.</p>
-      <a href="/hr/employees">صفحة الموظفين الأولى</a></main>;
+      <Link prefetch={false} href="/hr/employees">صفحة الموظفين الأولى</Link></main>;
   }
   function pageHref(next?:string) {
     const params=new URLSearchParams();
@@ -42,7 +43,7 @@ async function load({
       return <main className={shellStyles.workspace}>
         <h1>موظفو بثواني</h1>
         <p role="alert">{description}</p>
-        <a href={pageHref()}>صفحة الموظفين الأولى</a>
+        <Link prefetch={false} href={pageHref()}>صفحة الموظفين الأولى</Link>
       </main>;
     }
     return <WorkspaceUnavailable title="الموظفون" reason={denied ? "access-unverified" : "read-unavailable"}
@@ -54,9 +55,9 @@ async function load({
       {!cursor ? <EmployeeRegistration key={JSON.stringify([actorId, familyId])} session={browserAccess.session} /> : null}
       <h2>سجلات الموظفين</h2>
       <nav className={styles.pagination} aria-label="تصفية سجلات الموظفين">
-        <a href="/hr/employees" aria-current={endState===undefined?"page":undefined}>كل السجلات</a>
-        <a href="/hr/employees?endState=NO_END_DATE" aria-current={endState==="NO_END_DATE"?"page":undefined}>دون تاريخ انتهاء</a>
-        <a href="/hr/employees?endState=HAS_END_DATE" aria-current={endState==="HAS_END_DATE"?"page":undefined}>بتاريخ انتهاء</a>
+        <Link prefetch={false} href="/hr/employees" aria-current={endState===undefined?"page":undefined}>كل السجلات</Link>
+        <Link prefetch={false} href="/hr/employees?endState=NO_END_DATE" aria-current={endState==="NO_END_DATE"?"page":undefined}>دون تاريخ انتهاء</Link>
+        <Link prefetch={false} href="/hr/employees?endState=HAS_END_DATE" aria-current={endState==="HAS_END_DATE"?"page":undefined}>بتاريخ انتهاء</Link>
       </nav>
       {page.items.length === 0 ? <p role="status">{cursor ? "لا توجد سجلات أخرى." : endState ? "لا توجد سجلات مطابقة للتصفية." : "لم يُسجّل أي موظف حتى الآن."}</p> : (
         <div className={styles.tableScroll}>
@@ -64,7 +65,7 @@ async function load({
             <thead><tr><th scope="col">الموظف</th><th scope="col">القسم</th><th scope="col">المسمى الوظيفي</th><th scope="col">الحالة</th></tr></thead>
             <tbody>{page.items.map(employee => (
               <tr key={employee.id}>
-                <td><a href={`/hr/employees/${employee.id}`}>{employee.displayName}</a></td>
+                <td><Link prefetch={false} href={`/hr/employees/${employee.id}`}>{employee.displayName}</Link></td>
                 <td>{employee.department}</td><td>{employee.jobTitle}</td>
                 <td>{employee.endDate ? "له تاريخ انتهاء" : "له سجل عمل مفتوح"}</td>
               </tr>
@@ -74,8 +75,8 @@ async function load({
       )}
       {cursor || page.nextCursor ? (
         <nav className={styles.pagination} aria-label="صفحات الموظفين">
-          {cursor ? <a href={pageHref()}>الصفحة الأولى</a> : null}
-          {page.nextCursor ? <a href={pageHref(page.nextCursor)}>الصفحة التالية</a> : null}
+          {cursor ? <Link prefetch={false} href={pageHref()}>الصفحة الأولى</Link> : null}
+          {page.nextCursor ? <Link prefetch={false} href={pageHref(page.nextCursor)}>الصفحة التالية</Link> : null}
         </nav>
       ) : null}
     </main>

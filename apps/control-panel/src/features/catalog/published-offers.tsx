@@ -2,6 +2,7 @@
 
 import { dshDevelopmentBrowserOrigin, getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
 import { publicSearchInputTitle } from "../navigation/public-search-query";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
@@ -91,8 +92,8 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
       {selection.kind === "stores" && <PublicMarketOverview storePicker={selection.scope} action="/catalog/products"
         canVisitStores={false} canVisitCatalog />}
       <nav aria-label="نطاق البحث" className={catalogStyles.pagination}>
-        <a href={pathname} aria-current={!marketplace ? "page" : undefined}>عروض متجر محدد</a>
-        <a href={pathname + "?mode=marketplace"} aria-current={marketplace ? "page" : undefined}>البحث عبر متاجر السوق</a>
+        <Link prefetch={false} href={pathname} aria-current={!marketplace ? "page" : undefined}>عروض متجر محدد</Link>
+        <Link prefetch={false} href={pathname + "?mode=marketplace"} aria-current={marketplace ? "page" : undefined}>البحث عبر متاجر السوق</Link>
       </nav>
       {marketplace ? <form action={pathname} method="get" className={catalogStyles.filters} aria-label="البحث عبر متاجر السوق">
         <input type="hidden" name="mode" value="marketplace" />
@@ -131,11 +132,11 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
       {!products && scope && !scope.storeId && !error ? (
         <div role="status" className={catalogStyles.empty}>
           <p>أدخل معرّف متجر منشور لعرض عروضه العامة، أو اختر المتجر من دليل السوق المنشور لدى DSH.</p>
-          <a href="/workspace">اختيار المتجر من لمحة السوق</a>
+          <Link prefetch={false} href="/workspace">اختيار المتجر من لمحة السوق</Link>
         </div>
       ) : null}
       {error ? <p role="alert" className={catalogStyles.error}>{error}</p> : null}
-      {error && cursor ? <a href={href()}>العودة إلى أول صفحة</a> : null}
+      {error && cursor ? <Link prefetch={false} href={href()}>العودة إلى أول صفحة</Link> : null}
 
       {rows && (marketOffers || (store && offers)) ? (
         <section className={catalogStyles.results} aria-label="العروض المنشورة لدى DSH">
@@ -164,7 +165,7 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
                   {rows.map(({ offer, storeName, verticalId }) => (
                     <tr key={offer.id}>
                       <td><strong>{offer.name}</strong></td>
-                      {marketplace && <><td><a href={publishedOfferHref({ storeId: offer.storeId, query: marketScope?.query ?? "" }, pathname)}>{storeName}</a></td><td>{verticalId}</td></>}
+                      {marketplace && <><td><Link prefetch={false} href={publishedOfferHref({ storeId: offer.storeId, query: marketScope?.query ?? "" }, pathname)}>{storeName}</Link></td><td>{verticalId}</td></>}
                       <td><span className={offer.available ? catalogStyles.available : catalogStyles.unavailable}>{offer.available ? "متاح" : "غير متاح"}</span></td>
                       <td><code dir="ltr">{String(offer.priceYer)} YER</code></td>
                       <td><code dir="ltr">{offer.id}</code></td>
@@ -175,8 +176,8 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
             </div>
           )}
           <nav aria-label="صفحات العروض" className={catalogStyles.pagination}>
-            {cursor ? <a href={href()}>العودة إلى أول صفحة</a> : null}
-            {next ? <a href={href(next)}>الصفحة التالية</a> : null}
+            {cursor ? <Link prefetch={false} href={href()}>العودة إلى أول صفحة</Link> : null}
+            {next ? <Link prefetch={false} href={href(next)}>الصفحة التالية</Link> : null}
           </nav>
         </section>
       ) : null}

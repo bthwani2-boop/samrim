@@ -1,5 +1,6 @@
 "use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import Link from "next/link";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
@@ -24,9 +25,9 @@ async function load({ params, searchParams }: Readonly<{
       <p role="alert">{review.kind === "invalid" ? "اختر المتجر من قائمة المراجعة لفتح نطاق القراءة الصحيح."
         : review.kind === "ready" ? "تعذّر تأكيد هذا المتجر في صفحة المراجعة الحالية."
           : "تعذّر التحقق من بيانات المتجر لدى DSH."}</p>
-      <a href={"scope" in review && review.scope.city ? publicationReviewHref(review.scope) : "/merchants/joining"}>
+      <Link prefetch={false} href={"scope" in review && review.scope.city ? publicationReviewHref(review.scope) : "/merchants/joining"}>
         العودة إلى مراجعة المتاجر
-      </a>
+      </Link>
     </>}
   </main>;
 }
