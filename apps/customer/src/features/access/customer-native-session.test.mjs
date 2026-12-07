@@ -300,7 +300,7 @@ test("Identity public predicates admit exactly owner opaque credentials and UTF-
   for (const value of [null, "", "\u0634".repeat(65), "\u0085a", "\ud800", "a "]) assert.equal(isIdentityActorId(value), false);
 });
 
-test("native disabled, incomplete and foreign storage snapshots never dispatch", async t => {
+test("native disabled and foreign storage snapshots never dispatch", async t => {
   const f = await fixture(t);
   for (const origin of [undefined, "not a URL", "ftp://127.0.0.1:18101", "http://127.0.0.1"]) assert.equal(isolatedIdentityStorageOrigin(origin), null);
   assert.equal(isolatedIdentityStorageOrigin("https://10.0.2.2:18101"), "https://10.0.2.2:18101");
@@ -315,13 +315,27 @@ test("native disabled, incomplete and foreign storage snapshots never dispatch",
     await assert.rejects(createCustomerNativeSession(local.store, f.origin).read(signal()), /OWNER_UNAVAILABLE/);
     assert.equal(local.values.get(bindingKey), raw);
   }
-  for (const initial of [{[accessKey]:access,[bindingKey]:binding}, {[refreshKey]:refresh,[bindingKey]:binding}]) {
-    await assert.rejects(createCustomerNativeSession(storage(initial).store, f.origin).read(signal()), /SIGN_OUT_REQUIRED/);
-  }
   const active = createCustomerNativeSession(storage({[accessKey]:access,[refreshKey]:refresh,[bindingKey]:binding}).store,f.origin);
   await assert.rejects(active.requestCode("+967770000001",signal()), /SIGN_OUT_REQUIRED/);
   await assert.rejects(active.verify(ticket,"123456",signal()), /SIGN_OUT_REQUIRED/);
   assert.equal(f.calls.length,0);
+});
+
+test("entry reconciles an incomplete bound Customer generation through its original owner", async t => {
+  for (const missing of [accessKey, refreshKey]) {
+    await t.test(missing, async child => {
+      const f = await fixture(child);
+      const local = storage({ [accessKey]: access, [refreshKey]: refresh,
+        [bindingKey]: JSON.stringify({ origin: f.origin, actorId: actor }) });
+      local.values.delete(missing);
+      assert.deepEqual(await createCustomerNativeSession(local.store, f.origin).read(signal()), { enabled: true, session: null });
+      assert.equal(local.values.size, 0);
+      assert.equal(f.current(), null);
+      assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), missing === accessKey
+        ? [["DELETE", ops.revokePersistentIdentitySession.path]]
+        : [["GET", ops.getVerifiedIdentitySession.path], ["DELETE", ops.getVerifiedIdentitySession.path]]);
+    });
+  }
 });
 
 test("native verified read returns an exact current result; renewal remains independent of settlement", async t => {

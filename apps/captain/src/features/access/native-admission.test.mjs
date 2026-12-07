@@ -297,7 +297,7 @@ for (const admissionStatus of [201, 409, 503]) {
       assert.equal(stored.get(refreshKey), refreshToken);
       assert.equal(stored.has(pendingKey), false);
       assert.deepEqual(await api.readCaptainAdmission(signal), {
-        enabled: true, standingReady: true, recoveryRequired: false, session: principal("captain"), standing,
+        enabled: true, standingReady: true, session: principal("captain"), standing,
       });
       const readInbox = () => api.withVerifiedCaptainOwner(signal, standing, principal("captain"), undefined, false,
         (origin, token, actor, lifetime) => dsh.listActorNotifications(origin, token, actor, undefined, lifetime));
@@ -352,8 +352,8 @@ test("context-bound signout refuses an unverified access credential or refresh-o
   }
 });
 
-test("verified matching actor and explicit recovery retain pending handoff cleanup", async () => {
-  for (const expected of [session.actorId, undefined]) {
+test("verified matching actor retains pending handoff cleanup", async () => {
+  for (const expected of [session.actorId]) {
     const h = fixture({ rotate: true });
     h.stored.set(pendingKey, "refreshing");
     await h.leave(expected);
@@ -385,31 +385,54 @@ test("cancelled logout neither creates a marker nor revokes the credential snaps
   }
 });
 
-test("explicit recovery of a refresh-only credential does not require an actor proof", async () => {
+test("unidentified logout cannot revoke a refresh-only credential; entry abandons it locally", async () => {
   const h = fixture({ rotate: true });
   h.stored.delete(accessKey);
-  await h.leave();
+  const before = [...h.stored];
+  await assert.rejects(h.leave(), { code: "CAPTAIN_CONTEXT_CHANGED" });
+  assert.deepEqual([...h.stored], before);
+  assert.equal(h.count("revoke-refresh"), 0);
+  await h.read();
   assert.equal(h.stored.size, 0);
-  assert.equal(h.count("revoke-refresh"), 1);
+  assert.equal(h.count("revoke-refresh"), 0);
 });
 
-test("refresh-only and quarantined visits require explicit recovery without passive retirement", async () => {
+test("entry automatically retires an interrupted bound family without user action", async () => {
+  for (const marker of [null, "refreshing", "sign-out", "owner-denied"]) {
+    const h = fixture();
+    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+    h.stored.set(refreshKey, refresh);
+    if (marker) h.stored.set(pendingKey, marker);
+    assert.deepEqual(await h.read(), { enabled: true, standingReady: true, session: null });
+    assert.equal(h.stored.size, 0);
+    assert.equal(h.count("revoke-refresh"), 1);
+  }
+});
+
+test("entry preserves a bound interrupted family when its owner refuses or is unavailable", async () => {
+  for (const error of [new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"), new IdentityClientError(503, "OWNER_UNAVAILABLE")]) {
+    const h = fixture({ afterRefreshRevocation() { throw error; } });
+    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+    h.stored.set(refreshKey, refresh);
+    h.stored.set(pendingKey, "refreshing");
+    const before = [...h.stored];
+    await assert.rejects(h.read(), { code: error.code });
+    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke-refresh"), 1);
+  }
+});
+test("unbound incomplete or quarantined generations are abandoned locally without remote revocation", async () => {
   for (const [access, savedRefresh, marker] of [
-    [false, true, null], [true, true, "refreshing"],
-    [false, false, "in-flight"], [false, true, "sign-out"],
+    [false, true, null], [true, true, "refreshing"], [false, false, "in-flight"], [false, true, "sign-out"],
   ]) {
     const h = fixture();
     if (access) h.stored.set(accessKey, bearer);
     if (savedRefresh) h.stored.set(refreshKey, refresh);
     if (marker) h.stored.set(pendingKey, marker);
-    const before = [...h.stored];
-    const result = await h.read();
-    assert.equal(result.session, null);
-    assert.equal(result.recoveryRequired, true);
-    assert.deepEqual([...h.stored], before);
+    assert.deepEqual(await h.read(), { enabled: true, standingReady: true, session: null });
+    assert.equal(h.stored.size, 0);
     assert.equal(h.count("revoke-refresh"), 0);
-    await assert.rejects(h.verify(), { code: "SIGN_OUT_REQUIRED" });
-    assert.deepEqual([...h.stored], before);
+    assert.equal(h.count("revoke:" + bearer), 0);
     assert.equal(h.count("phone"), 0);
   }
 });
@@ -417,22 +440,18 @@ test("refresh-only and quarantined visits require explicit recovery without pass
 test("a genuinely empty device is eligible for new admission", async () => {
   const h = fixture();
   assert.deepEqual(await h.read(), {
-    enabled: true, standingReady: true, session: null, recoveryRequired: false,
+    enabled: true, standingReady: true, session: null,
   });
 });
 
-test("explicit installed-context recovery stays available without a DSH origin", async () => {
+test("local unbound recovery does not require a DSH origin or send secrets", async () => {
   const h = fixture({ dshOrigin: "" });
   h.stored.set(refreshKey, refresh);
   assert.deepEqual(await h.read(), {
-    enabled: true, standingReady: false, session: null, recoveryRequired: true,
+    enabled: true, standingReady: false, session: null,
   });
-  await h.leave();
   assert.equal(h.stored.size, 0);
-  assert.equal(h.count("revoke-refresh"), 1);
-  assert.deepEqual(await h.read(), {
-    enabled: true, standingReady: false, session: null, recoveryRequired: false,
-  });
+  assert.equal(h.count("revoke-refresh"), 0);
 });
 
 test("unconfigured admission cannot authorize recovery or a new login", async () => {
@@ -440,7 +459,7 @@ test("unconfigured admission cannot authorize recovery or a new login", async ()
     const h = fixture(options);
     h.stored.set(refreshKey, refresh);
     assert.deepEqual(await h.read(), {
-      enabled: false, standingReady: false, session: null, recoveryRequired: false,
+      enabled: false, standingReady: false, session: null,
     });
     await assert.rejects(h.leave(), { code: "OWNER_UNAVAILABLE" });
     assert.equal(h.stored.get(refreshKey), refresh);
@@ -533,7 +552,7 @@ test("Captain admission revalidates Identity after the DSH standing receipt", as
       const read = () => api.readCaptainAdmission(AbortSignal.timeout(8000));
       if (scenario === "current") {
         assert.deepEqual(await read(), {
-          enabled: true, standingReady: true, recoveryRequired: false, session: current, standing,
+          enabled: true, standingReady: true, session: current, standing,
         });
       } else {
         await assert.rejects(read, { code: scenario === "revoked" ? "UNAUTHORIZED" :
@@ -624,7 +643,11 @@ test("Captain bound logout narrows the refresh family and preserves unverified i
         },
       });
       const leave = () => api.leaveCaptainAdmission(AbortSignal.timeout(8000), scenario === "explicit" ? undefined : actorId);
-      if (scenario === "foreign" || scenario === "unknown") {
+      if (scenario === "explicit") {
+        await assert.rejects(leave, { code: "CAPTAIN_CONTEXT_CHANGED" });
+        assert.deepEqual([...stored], before);
+        assert.deepEqual(calls, []);
+      } else if (scenario === "foreign" || scenario === "unknown") {
         await assert.rejects(leave, { code: "CAPTAIN_CONTEXT_CHANGED" });
         assert.deepEqual([...stored], before);
         assert.equal(foreignRetired, false);
@@ -633,8 +656,8 @@ test("Captain bound logout narrows the refresh family and preserves unverified i
       } else {
         await leave();
         assert.equal(stored.size, 0);
-        assert.deepEqual(calls, [...(scenario === "explicit" ? [] : [["GET", "/v1/sessions/current", null]]),
-          ["DELETE", "/v1/sessions/refresh", scenario === "explicit" ? null : "captain:" + actorId],
+        assert.deepEqual(calls, [["GET", "/v1/sessions/current", null],
+          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId],
           ["DELETE", "/v1/sessions/current", null]]);
       }
     });
@@ -699,7 +722,7 @@ test("verified Captain admission persists actor expectation across restart and a
   assert.equal((await make().readCaptainAdmission(AbortSignal.timeout(5000))).session?.actorId, actorId);
   expired = true;
   const renewed = await make().readCaptainAdmission(AbortSignal.timeout(5000));
-  assert.equal(renewed.recoveryRequired, false);
+  assert.deepEqual(renewed.standing, standing);
   assert.equal(renewed.session?.actorId, actorId);
   assert.equal(rotations, 1);
   assert.equal(stored.get(accessKey), next);
@@ -713,13 +736,13 @@ test("verified Captain admission persists actor expectation across restart and a
   stored.set(refreshKey, grant);
   const legacy = await make().readCaptainAdmission(AbortSignal.timeout(5000));
   assert.equal(legacy.session, null);
-  assert.equal(legacy.recoveryRequired, true);
+  assert.equal(legacy.standing, undefined);
   assert.equal(rotations, 1);
-  assert.equal(stored.get(pendingKey), "owner-denied");
-  assert.equal(stored.has(bindingKey), false);
+  assert.equal(stored.size, 0);
 
   // A different retained principal is refused by the owner before rotation.
-  stored.delete(pendingKey);
+  stored.set(accessKey, token);
+  stored.set(refreshKey, grant);
   stored.set(bindingKey, JSON.stringify({ origin, actorId: "another-captain" }));
   await assert.rejects(make().readCaptainAdmission(AbortSignal.timeout(5000)), { code: "SESSION_CONTEXT_CHANGED" });
   assert.equal(rotations, 2);
@@ -901,7 +924,7 @@ test("native DSH denial retains only verified actor-bound explicit recovery", as
   for (const code of ["CAPTAIN_NOT_ELIGIBLE", "FORBIDDEN"]) {
     const h = fixture({ installed: true, standing() { throw new dsh.CaptainStandingError(403, code); } });
     const observed = await h.read();
-    assert.deepEqual(observed, { enabled: true, standingReady: true, recoveryRequired: true, session });
+    assert.deepEqual(observed, { enabled: true, standingReady: true, session });
     assert.equal(h.count("revoke-refresh"), 0);
     assert.equal(h.stored.get(accessKey), bearer);
     await assert.rejects(h.verify(), { code: "SIGN_OUT_REQUIRED" });
@@ -965,7 +988,7 @@ test("unknown application outcome reconciles once and cannot turn malformed refu
 test("missing DSH configuration preserves verified actor-bound recovery instead of treating a complete session as unidentified", async () => {
   const h = fixture({ installed: true, dshOrigin: "", standing() { assert.fail("unconfigured DSH must never be contacted"); } });
   const observed = await h.read();
-  assert.deepEqual(observed, { enabled: true, standingReady: false, recoveryRequired: true, session });
+  assert.deepEqual(observed, { enabled: true, standingReady: false, session });
   assert.equal(h.count("revoke-refresh"), 0);
   await assert.rejects(h.leave("replacement-actor"), { code: "CAPTAIN_CONTEXT_CHANGED" });
   assert.equal(h.stored.get(accessKey), bearer);
@@ -994,7 +1017,7 @@ test("initial Captain handoff refuses owner context replacement after persistent
   assert.equal(h.stored.get(pendingKey), "in-flight");
   assert.equal(h.stored.get(accessKey), bearer);
   assert.equal(h.stored.get(refreshKey), refresh);
-  assert.equal((await h.read()).recoveryRequired, true);
+  await assert.rejects(h.read(), { code: "CAPTAIN_CONTEXT_CHANGED" });
 });
 
 test("initial Captain handoff cannot release persistent credentials after its original receipt expires", async t => {

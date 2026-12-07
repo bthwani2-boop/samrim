@@ -2,7 +2,7 @@ import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
 import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
-import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
+import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainAdmission, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
 type Binding = Readonly<{
@@ -44,8 +44,7 @@ export function createCaptainAdmission(binding: Binding) {
   const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
   const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
   const contextChanged = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
-  const guest = (enabled: boolean, standingReady: boolean, recoveryRequired: boolean): CaptainAdmissionState =>
-    ({ enabled, standingReady, recoveryRequired, session: null });
+
 
   function configured(): boolean {
     return platform !== "web" && Boolean(identityOrigin);
@@ -81,7 +80,10 @@ export function createCaptainAdmission(binding: Binding) {
     return Boolean(saved.marker || saved.bearer || saved.refresh || saved.binding);
   }
   async function entryGuest(standingReady: boolean): Promise<CaptainAdmissionState> {
-    return storage.run(async () => guest(true, standingReady, await hasLocalCredentials()));
+    return storage.run(async () => {
+      if (await hasLocalCredentials()) throw unknown();
+      return captainAdmission(true, standingReady, null);
+    });
   }
 
   // Entry chooses the admitted retirement scope; Identity owns the
@@ -103,17 +105,27 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  async function currentCredential(signal: AbortSignal): Promise<Current | null> {
+  async function currentCredential(signal: AbortSignal, entry = false): Promise<Current | null> {
     return identityReads.run(async () => {
       if (signal.aborted || admissionBusy) return null;
       const saved = await storage.run(async () => {
         const snapshot = await installed();
-        return admissionBusy || snapshot.marker || !snapshot.bearer ? null : { ...snapshot, bearer: snapshot.bearer };
+        if (admissionBusy) return null;
+        if (snapshot.marker || !snapshot.bearer) {
+          if (entry && !await credentials.recover(identityOrigin, snapshot, actorOf(snapshot), signal, identity)) throw unknown();
+          return null;
+        }
+        return { ...snapshot, bearer: snapshot.bearer };
       });
       if (!saved) return null;
       const result = await credentials.renew(identityOrigin, saved, actorOf(saved), signal,
         expiryNow, storage.run, () => admissionBusy, readPersistentIdentityRole);
-      return result.kind === "ready" ? result : null;
+      if (result.kind === "ready") return result;
+      if (entry) await storage.run(async () => {
+        if (admissionBusy) throw stale();
+        if (!await credentials.recover(identityOrigin, result.snapshot, actorOf(result.snapshot), signal, identity)) throw unknown();
+      });
+      return null;
     });
   }
 
@@ -130,30 +142,28 @@ export function createCaptainAdmission(binding: Binding) {
 
   async function readCaptainAdmission(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
     if (expected !== undefined) throw contextChanged();
-    if (!configured()) return guest(false, false, false);
+    if (!configured()) return captainAdmission(false, false, null);
     const standingReady = Boolean(dshOrigin);
-    const current = await currentCredential(signal);
+    const current = await currentCredential(signal, true);
     if (!current || signal.aborted) return entryGuest(standingReady);
     const settlement = settlementFor(current, signal);
     await settlement.requireCurrent();
-    let outcome: { kind: "approved"; standing: CaptainStanding } | { kind: "recovery" };
+    let outcome: { kind: "approved"; standing: CaptainStanding } | { kind: "not-admitted" };
     if (standingReady) {
       try {
         outcome = { kind: "approved", standing: await readApprovedCaptainStanding(dshOrigin, current.bearer, "captain", current.session.actorId, signal) };
       } catch (error) {
         if (!captainStandingDenied(error)) throw error;
-        outcome = { kind: "recovery" };
+        outcome = { kind: "not-admitted" };
       }
     } else {
-      outcome = { kind: "recovery" };
+      outcome = { kind: "not-admitted" };
     }
     // Missing DSH configuration and definitive refusal withdraw workspace
     // access without erasing a verifiable Identity context. Only incomplete
     // installed credentials enter the unidentified recovery path above.
     const verified = await settlement.confirm();
-    return outcome.kind === "recovery"
-      ? { enabled: true, standingReady, recoveryRequired: true, session: verified.session }
-      : { enabled: true, standingReady, recoveryRequired: false, session: verified.session, standing: outcome.standing };
+    return captainAdmission(true, standingReady, verified.session, undefined, outcome.kind === "approved" ? outcome.standing : undefined);
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -304,24 +314,23 @@ export function createCaptainAdmission(binding: Binding) {
     }
   }
 
-  // The protected view may retire only a verified actor context. Entry
-  // recovery is explicitly unbound and owns the installed credential state.
-  async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId?: string, familyId?: string): Promise<void> {
+  // Logout is an explicit operation on a verified actor. Unidentified
+  // device state is reconciled by the Identity storage lifecycle on entry.
+  async function leaveCaptainAdmission(signal: AbortSignal, expectedActorId: string, familyId?: string): Promise<void> {
     if (familyId !== undefined) throw contextChanged();
     if (!configured()) throw unavailable();
+    if (!isIdentityActorId(expectedActorId)) throw contextChanged();
     if (admissionBusy) throw signOutRequired();
     await storage.run(async () => {
       if (admissionBusy) throw signOutRequired();
       checkActive(signal);
       const before = await installed();
       if (!before.marker && !before.bearer && !before.refresh && !before.binding) return;
-      const scope: Retirement = expectedActorId === undefined ? { kind: "installed" } : { kind: "bound", actorId: expectedActorId };
-      if (scope.kind === "bound") {
-        if (!before.bearer || (before.binding !== null && actorOf(before) !== scope.actorId)) throw contextChanged();
-        const current = await readVerifiedIdentitySession(identityOrigin, before.bearer, signal)
-          .catch(error => { if (isIdentitySessionDenied(error)) throw contextChanged(); throw error; });
-        if (current.role !== "captain" || current.actorId !== scope.actorId) throw contextChanged();
-      }
+      const scope = { kind: "bound", actorId: expectedActorId } as const;
+      if (!before.bearer || (before.binding !== null && actorOf(before) !== scope.actorId)) throw contextChanged();
+      const current = await readVerifiedIdentitySession(identityOrigin, before.bearer, signal)
+        .catch(error => { if (isIdentitySessionDenied(error)) throw contextChanged(); throw error; });
+      if (current.role !== "captain" || current.actorId !== scope.actorId) throw contextChanged();
       if (!sameInstalled(before, await installed())) throw contextChanged();
       checkActive(signal);
       const saved = before.marker ? before : await credentials.change(before, "marker", "sign-out");

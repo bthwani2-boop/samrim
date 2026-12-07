@@ -62,7 +62,7 @@ export function createCaptainProtectedAccess(port: Port) {
         signal.throwIfAborted();
         try {
           const { admission, expiresAt } = captureCaptainAdmission(result, lifetime.now);
-          if (!admission.session || expiresAt === null || admission.recoveryRequired || admission.standing === undefined) return null;
+          if (!admission.session || expiresAt === null || admission.standing === undefined) return null;
           const { session, familyId, standing } = admission;
           if (expected && (session.actorId !== expected.actorId || familyId !== expected.familyId)) return null;
           const previous = getSnapshot();

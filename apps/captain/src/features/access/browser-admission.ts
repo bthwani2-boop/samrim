@@ -3,12 +3,10 @@ import {
   type BrowserIdentitySession, createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError,
   identitySessionClock, identitySessionExpiryMilliseconds, isIdentitySessionContextChanged, parseVerifiedIdentitySession, type VerifiedIdentitySession,
 } from "@bthwani/identity";
-import { type CaptainAdmissionPort, type CaptainAdmissionState, type CaptainFamily, captainStandingDenied } from "./admission-contract.ts";
+import { type CaptainAdmissionPort, type CaptainAdmissionState, type CaptainFamily, captainAdmission, captainStandingDenied } from "./admission-contract.ts";
 
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const changed = () => new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
-const guest = (enabled: boolean, standingReady: boolean, recoveryRequired = false): CaptainAdmissionState =>
-  ({ enabled, standingReady, recoveryRequired, session: null });
 
 function projection(session: BrowserIdentitySession, expiresAt?: number): VerifiedIdentitySession {
   return parseVerifiedIdentitySession({ actorId: session.actorId, role: session.role,
@@ -25,28 +23,28 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
   async function read(signal: AbortSignal, expected?: CaptainFamily): Promise<CaptainAdmissionState> {
     const now = createIdentityExpiryClock();
     signal.throwIfAborted();
-    if (!identity.configured()) return guest(false, false);
+    if (!identity.configured()) return captainAdmission(false, false, null);
     const state = await identity.renew(signal, expected);
     signal.throwIfAborted();
-    if (!state.enabled) return guest(false, false);
+    if (!state.enabled) return captainAdmission(false, false, null);
     const session = state.session;
     if (!session) {
       if (expected) throw changed();
-      return guest(true, standingReady, state.renewalRequired);
+      if (state.renewalRequired) throw new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
+      return captainAdmission(true, standingReady, null);
     }
     if (expected && (session.actorId !== expected.actorId || session.familyId !== expected.familyId)) throw changed();
     const original = identitySessionExpiryMilliseconds(session.sessionExpiresAt);
     const logoutOnly = (standingReady: boolean): CaptainAdmissionState => {
       if (original === null || original <= now()) throw changed();
-      return { enabled: true, standingReady, recoveryRequired: true, session: projection(session), familyId: session.familyId };
+      return captainAdmission(true, standingReady, projection(session), session.familyId);
     };
     if (!standingReady) return logoutOnly(false);
     try {
       const { value: standing, expiresAt } = await readBrowserCaptainStanding(identityOrigin, dshOrigin, session, signal);
       signal.throwIfAborted();
       if (original === null || !Number.isFinite(expiresAt) || expiresAt <= now() || expiresAt > original) throw changed();
-      return { enabled: true, standingReady: true, recoveryRequired: false,
-        session: projection(session, expiresAt), familyId: session.familyId, standing };
+      return captainAdmission(true, true, projection(session, expiresAt), session.familyId, standing);
     } catch (error) {
       // DSH refusal cannot authorize a workspace. The SDK verifies the same
       // family after the refusal; keep only the context for explicit logout.
@@ -67,8 +65,8 @@ export function createCaptainBrowserAdmission(identityOrigin: string, dshOrigin:
     },
     async leave(signal, actorId, familyId) {
       if (!identity.configured()) throw unavailable();
-      if ((actorId === undefined) !== (familyId === undefined)) throw changed();
-      const expected = actorId === undefined || familyId === undefined ? null : { actorId, familyId };
+      if (actorId === undefined || familyId === undefined) throw changed();
+      const expected = { actorId, familyId };
       try {
         await identity.leave(signal, expected);
       } catch (error) {

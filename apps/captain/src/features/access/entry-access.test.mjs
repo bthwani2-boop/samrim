@@ -6,8 +6,8 @@ import { IdentityClientError } from "@bthwani/identity";
 import { captainEntryErrorMessage, createCaptainEntryAccess } from "./entry-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
-const guest = Object.freeze({ enabled: true, standingReady: true, recoveryRequired: false, session: null });
-const recovery = Object.freeze({ ...guest, recoveryRequired: true });
+const guest = Object.freeze({ enabled: true, standingReady: true, session: null });
+const deniedStanding = Object.freeze({ ...guest });
 const approved = (actorId = "captain-a", lifetime = 60_000) => ({
   ...guest,
   session: { actorId, role: "captain", sessionExpiresAt: new Date(now + lifetime).toISOString() },
@@ -103,27 +103,19 @@ test("verified logout captures actor; a stale action cannot revoke replacement c
   assert.equal(h.state().admission.session.actorId, "captain-c");
 });
 
-test("only explicit current recovery can retire an unidentified installed session", async t => {
+test("entry rejects obsolete unidentified recovery envelopes without dispatching logout", async t => {
   const h = harness(t);
   await h.answer(guest);
   h.owner.signOut(h.state());
   assert.equal(h.leaves.length, 0);
   h.owner.refresh(h.state());
-  await h.answer(recovery);
-  const installed = h.state();
-  h.owner.setPhone(h.state(), "771234567");
-  h.owner.requestCode(installed);
+  await h.answer({ ...guest, recoveryRequired: true });
+  assert.equal(h.state().admission, null);
+  assert.equal(h.state().error.cause.code, "OWNER_RESPONSE_INVALID");
+  h.owner.signOut(h.state());
+  assert.equal(h.leaves.length, 0);
   assert.equal(h.codes.length, 0);
-  h.owner.signOut(installed);
-  assert.deepEqual(h.leaves[0].args, [undefined]);
-  h.leaves[0].resolve();
-  await settle();
-  assert.equal(h.reads.length, 3);
-  await h.answer(guest);
-  h.owner.signOut(installed);
-  assert.equal(h.leaves.length, 1);
 });
-
 test("a phone proof belongs only to its focused visit and an approved receipt requires fresh standing", async t => {
   const h = harness(t);
   await h.answer(guest);
@@ -485,7 +477,7 @@ test("DSH-denied browser session permits only explicit logout of its exact famil
   const familyId = "12345678-1234-4234-8234-123456789abc";
   const leaves = [];
   const owner = createCaptainEntryAccess({
-    read: async () => ({ ...recovery, session: approved().session, familyId }),
+    read: async () => ({ ...deniedStanding, session: approved().session, familyId }),
     requestCode: async () => assert.fail("unexpected phone challenge"),
     verify: async () => assert.fail("unexpected verification"),
     leave: (signal, actorId, family) => new Promise(resolve => leaves.push({ signal, actorId, family, resolve })),
@@ -494,7 +486,7 @@ test("DSH-denied browser session permits only explicit logout of its exact famil
   t.after(scope.dispose);
   await settle();
   const state = owner.getSnapshot();
-  assert.equal(state.admission.recoveryRequired, true);
+  assert.equal(state.admission.standing, undefined);
   assert.equal(state.admission.familyId, familyId);
   owner.requestCode(state);
   owner.verify(state);
@@ -522,9 +514,9 @@ test("entry cannot regain an expired grant after a wall clock rollback", async t
 
 test("native DSH-denied session can only retire the verified actor, never request a new login", async t => {
   const h = harness(t);
-  await h.answer({ ...recovery, session: approved().session });
+  await h.answer({ ...deniedStanding, session: approved().session });
   const state = h.state();
-  assert.equal(state.admission.recoveryRequired, true);
+  assert.equal(state.admission.standing, undefined);
   assert.equal(state.admission.session.actorId, "captain-a");
   h.owner.setPhone(state, "771234567");
   h.owner.requestCode(state);
@@ -537,7 +529,7 @@ test("native DSH-denied session can only retire the verified actor, never reques
   h.leaves[0].resolve();
   await settle();
   await h.answer(guest);
-  assert.equal(h.state().admission.recoveryRequired, false);
+  assert.equal(h.state().admission.session, null);
 });
 
 test("entry refuses malformed admission flags, family and contradictory guest evidence", async t => {
@@ -549,7 +541,7 @@ test("entry refuses malformed admission flags, family and contradictory guest ev
     { ...guest, familyId: "12345678-1234-4234-8234-123456789abc" },
     { ...guest, standing: approved().standing },
     { ...guest, session: undefined },
-    { ...recovery, enabled: false },
+    { ...deniedStanding, enabled: false },
   ]) {
     await h.answer(value);
     assert.equal(h.state().admission, null);
@@ -565,7 +557,7 @@ test("entry rejects accessor and inherited admission flags without executing the
   let accessed = 0;
   for (const result of [
     { ...approved(), get enabled() { accessed++; return true; } },
-    Object.assign(Object.create({ enabled: true }), { standingReady: true, recoveryRequired: false, session: approved().session, standing: approved().standing }),
+    Object.assign(Object.create({ enabled: true }), { standingReady: true, session: approved().session, standing: approved().standing }),
     { ...approved(), obsolete: true },
   ]) {
     await h.answer(result);

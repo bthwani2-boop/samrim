@@ -273,7 +273,7 @@ test("native isolated boundary admits only configured origins and starts signed 
   assert.equal(f.calls.length, count);
 });
 
-test("native storage rejects malformed, foreign and incomplete snapshots without modifying them", async t => {
+test("native storage rejects malformed and foreign snapshots without modifying them", async t => {
   const f = await fixture(t);
   const binding = JSON.stringify({ origin: f.origin, actorId: actor });
   for (const [entries, code] of [
@@ -283,8 +283,6 @@ test("native storage rejects malformed, foreign and incomplete snapshots without
     [[[key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor, extra: true })]], "SESSION_BINDING_UNVERIFIED"],
     [[[key + ".binding.v1", binding], [key, "invalid"], [key + ".refresh.v1", refresh]], "SESSION_BINDING_UNVERIFIED"],
     [[[key + ".binding.v1", binding], [key, access], [key + ".refresh.v1", "invalid"]], "SESSION_BINDING_UNVERIFIED"],
-    [[[key + ".binding.v1", binding], [key, access]], "SIGN_OUT_REQUIRED"],
-    [[[key + ".binding.v1", binding], [key + ".refresh.v1", refresh]], "SIGN_OUT_REQUIRED"],
     [[[key + ".pending.v1", "unrecognized"]], "SESSION_BINDING_UNVERIFIED"],
   ]) {
     const saved = storage(entries);
@@ -294,6 +292,23 @@ test("native storage rejects malformed, foreign and incomplete snapshots without
     assert.deepEqual([...saved.values], entries);
   }
   assert.equal(f.calls.length, 0);
+});
+
+test("entry reconciles an incomplete bound Merchant generation through its original owner", async t => {
+  for (const missing of [key, key + ".refresh.v1"]) {
+    await t.test(missing, async child => {
+      const f = await fixture(child);
+      const saved = storage([[key, access], [key + ".refresh.v1", refresh],
+        [key + ".binding.v1", JSON.stringify({ origin: f.origin, actorId: actor })]]);
+      saved.values.delete(missing);
+      assert.deepEqual(await createMerchantNativeSession(saved, f.origin).read(signal()), { enabled: true, session: null });
+      assert.equal(saved.values.size, 0);
+      assert.equal(f.live(), null);
+      assert.deepEqual(f.calls.map(({ method, path }) => [method, path]), missing === key
+        ? [["DELETE", ids.revokePersistentIdentitySession.path]]
+        : [["GET", ids.getVerifiedIdentitySession.path], ["DELETE", ids.getVerifiedIdentitySession.path]]);
+    });
+  }
 });
 
 test("native refresh rotates a single bound family across a restarted client", async t => {

@@ -21,7 +21,7 @@ const signal = () => new AbortController().signal;
 test("unadmitted host cannot dispatch native or browser credentials", async t => {
   const app = browser(t, "http://localhost:8083");
   t.mock.method(globalThis, "fetch", async () => assert.fail("owner request from foreign origin"));
-  assert.deepEqual(await app.read(signal()), { enabled: false, standingReady: false, recoveryRequired: false, session: null });
+  assert.deepEqual(await app.read(signal()), { enabled: false, standingReady: false, session: null });
   await assert.rejects(app.requestCode("+967771234567", signal()), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(app.verify("ticket", "123456", signal()), { code: "OWNER_UNAVAILABLE" });
   await assert.rejects(app.leave(signal()), { code: "OWNER_UNAVAILABLE" });
@@ -43,13 +43,13 @@ test("unadmitted DSH destination blocks new admission but retains verified Ident
         }
         return json({ enabled: true, renewalRequired: false, session: current, familyId: current ? familyId : null });
       });
-      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, recoveryRequired: false, session: null });
+      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, session: null });
       const before = network.mock.callCount();
       await assert.rejects(app.requestCode("fixture", signal()), { code: "OWNER_UNAVAILABLE" });
       await assert.rejects(app.verify("fixture", "fixture", signal()), { code: "OWNER_UNAVAILABLE" });
       assert.equal(network.mock.callCount(), before);
       current = actor;
-      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, recoveryRequired: true, session: actor, familyId });
+      assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: false, session: actor, familyId });
       await app.leave(signal(), actor.actorId, familyId);
       assert.equal(deletions, 1);
     });
@@ -78,7 +78,7 @@ test("browser admission returns exact Identity projection and bound DSH standing
     return json(standing);
   });
   assert.deepEqual(await app.read(signal()), {
-    enabled: true, standingReady: true, recoveryRequired: false, session: actor, familyId, standing,
+    enabled: true, standingReady: true, session: actor, familyId, standing,
   });
   assert.deepEqual(requests, [
     [identity + "/v1/browser/sessions/current", "GET"],
@@ -110,7 +110,7 @@ test("DSH refusal gives only family-bound logout; replacement family is never re
     return json({ error: "CAPTAIN_NOT_ELIGIBLE" }, 403);
   });
   const denied = await app.read(signal());
-  assert.deepEqual(denied, { enabled: true, standingReady: true, recoveryRequired: true, session: actor, familyId });
+  assert.deepEqual(denied, { enabled: true, standingReady: true, session: actor, familyId });
   await assert.rejects(app.leave(signal(), actor.actorId), { code: "CAPTAIN_CONTEXT_CHANGED" });
   current = replacement;
   await assert.rejects(app.leave(signal(), actor.actorId, denied.familyId), { code: "CAPTAIN_CONTEXT_CHANGED" });
@@ -143,7 +143,7 @@ test("browser guest and phone verification remain owner-managed, no application 
     installed = true;
     return json({ enabled: true, renewalRequired: false, session: actor, familyId });
   });
-  assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: true, recoveryRequired: false, session: null });
+  assert.deepEqual(await app.read(signal()), { enabled: true, standingReady: true, session: null });
   assert.equal(await app.requestCode("+967771234567", signal()), ticket);
   assert.deepEqual(await app.verify(ticket, "123456", signal()), { state: "approved", session: actor, familyId });
   assert.equal(calls.length, 6);

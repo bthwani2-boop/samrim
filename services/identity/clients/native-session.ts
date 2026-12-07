@@ -138,8 +138,8 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
   }
   async function recover(signal: AbortSignal, expected?: Snapshot) {
     const saved = expected ? await requireSnapshot(expected, signal) : await snapshot();
-    if (!saved.pending) return;
-    await credentials.retire(owner(), saved.stored, saved.binding?.actorId ?? null, { kind: "installed" }, signal);
+    if (!saved.pending && ((!saved.access && !saved.refresh && !saved.binding) || (saved.access && saved.refresh))) return;
+    if (!await credentials.recover(owner(), saved.stored, saved.binding?.actorId ?? null, signal)) throw unverified();
   }
   async function readCurrent(signal: AbortSignal): Promise<Current | null> {
     signal.throwIfAborted();

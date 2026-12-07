@@ -8,7 +8,7 @@ import { createCaptainProtectedAccess } from "./protected-route-access.ts";
 
 const now = Date.parse("2026-12-01T00:00:00Z");
 const admitted = (actorId = "captain-a", version = 1, lifetime = 60_000) => ({
-  enabled: true, standingReady: true, recoveryRequired: false,
+  enabled: true, standingReady: true,
   session: { actorId, role: "captain", sessionExpiresAt: new Date(now + lifetime).toISOString() },
   standing: { actorId, status: "APPROVED", version },
 });

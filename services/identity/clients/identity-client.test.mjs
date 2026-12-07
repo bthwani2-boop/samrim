@@ -1343,8 +1343,12 @@ test("native session binding rejects ambiguous stored identity before any owner 
     // The existing valid representation remains readable, including escaped names.
     for (const raw of [valid, valid.replace("actorId", "\\u0061ctorId")]) {
       const effects = [];
-      const store = { get: async k => k === bindingKey ? raw : null,
-        put: async () => { effects.push("put"); }, remove: async () => { effects.push("remove"); } };
+      const values = new Map([[bindingKey, raw]]);
+      const store = {
+        get: async k => values.get(k) ?? null,
+        put: async (k, v) => { values.set(k, v); },
+        remove: async k => { values.delete(k); },
+      };
       await withFetch(async () => {
         effects.push("fetch");
         throw new Error("unexpected owner call");
@@ -1352,6 +1356,7 @@ test("native session binding rejects ambiguous stored identity before any owner 
         assert.deepEqual(await createNativeIdentitySession(store, owner, role).read(new AbortController().signal),
           { enabled: true, session: null });
       });
+      assert.equal(values.size, 0);
       assert.deepEqual(effects, []);
     }
   }

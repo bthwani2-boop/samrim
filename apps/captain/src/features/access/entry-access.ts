@@ -41,7 +41,7 @@ export function captainEntryErrorMessage(error: EntryAccess["error"]): string {
         : `يمكنك طلب رمز جديد بعد ${cause.retryAfterSeconds} ثانية.`;
       case "OPERATION_RESULT_UNKNOWN": return "نتيجة العملية غير مؤكدة. تحقق من حالة الحساب قبل إعادة المحاولة.";
       case "PHONE_CHALLENGE_CONSUMED": return "استخدمت خدمة الهوية الرمز بالفعل، لكن تعذّر إكمال دخول الكابتن. اطلب رمزًا جديدًا.";
-      case "SIGN_OUT_REQUIRED": return "توجد جلسة سابقة أو تحقق غير مكتمل. سجّل الخروج أو أعد التحقق من حالة الحساب قبل طلب رمز آخر.";
+      case "SIGN_OUT_REQUIRED": return "تغيّرت حالة تسجيل الدخول. أعد التحقق من الحالة.";
       case "SESSION_CONTEXT_CHANGED": case "CAPTAIN_CONTEXT_CHANGED": return "تغيّرت جلسة الكابتن. أعد التحقق من الحساب الحالي قبل أي إجراء.";
       case "UNAUTHORIZED": return operation === "verify"
         ? "الرمز غير صالح أو انتهت محاولاته. تحقّق منه أو اطلب رمزًا جديدًا."
@@ -86,8 +86,7 @@ export function createCaptainEntryAccess(port: Port) {
     return sessionLive(snapshot) ? snapshot : initial;
   }
   function isGuest(value: EntryAccess) {
-    return value.admission?.enabled &&
-      !value.admission.recoveryRequired && value.admission.session === null;
+    return value.admission?.enabled && value.admission.session === null;
   }
   function consumed(error: unknown) {
     return error instanceof IdentityClientError &&
@@ -148,7 +147,7 @@ export function createCaptainEntryAccess(port: Port) {
       if ((expectedActor !== undefined && admission.session?.actorId !== expectedActor) || (familyId !== undefined && admission.familyId !== familyId)) {
         throw new IdentityClientError(409, "CAPTAIN_CONTEXT_CHANGED");
       }
-      const change = admission.session || admission.recoveryRequired || !admission.enabled
+      const change = admission.session || !admission.enabled
         ? { admission, phone: "", ticket: "", code: "", pending: false }
         : { admission };
       return at === null ? { change } : { change, expiresAt: at };
@@ -209,11 +208,11 @@ export function createCaptainEntryAccess(port: Port) {
         void read(visit);
         return;
       }
-      if (!session && !expected.admission.recoveryRequired) return;
+      if (!session) return;
       void run(visit, "leave", async signal => {
         const family = captainFamily(session, expected.admission?.familyId);
         if (family) await port.leave(signal, family.actorId, family.familyId);
-        else await port.leave(signal, session?.actorId);
+        else await port.leave(signal, session.actorId);
         return { change: initial, reconcile: {} };
       }, true);
     },

@@ -196,5 +196,28 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
     await guard();
     await clear(saved);
   }
-  return { read, change, clear, release, renew, retire };
+  // Entry recovery belongs to the same durable storage owner as retirement.
+  // Unknown actor credentials cannot authorize implicit remote revocation.
+  async function recover(origin: string, saved: NativeCredentialSnapshot, actor: string | null,
+    signal: AbortSignal, owner = { readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession },
+  ): Promise<boolean> {
+    signal.throwIfAborted();
+    if (!sameNativeCredentialSnapshot(saved, await read())) throw unknown();
+    signal.throwIfAborted();
+    if (!saved.marker && !saved.bearer && !saved.refresh && !saved.binding) return true;
+    if (saved.marker !== null && !["issuing", "in-flight", "refreshing", "sign-out", "owner-denied"].includes(saved.marker)) return false;
+    if (saved.binding !== null && actor === null) return false;
+    const quarantined = saved.marker ? saved : await change(saved, "marker", "sign-out");
+    // A legacy unbound pair is not proof of a remote actor or family.
+    // Abandon only this exact local generation; do not send its secrets
+    // or claim that a remote family was revoked. A new login is independent.
+    if (actor === null) {
+      signal.throwIfAborted();
+      await clear(quarantined);
+    } else {
+      await retire(origin, quarantined, actor, { kind: "installed" }, signal, owner);
+    }
+    return true;
+  }
+  return { read, change, clear, release, renew, retire, recover };
 }

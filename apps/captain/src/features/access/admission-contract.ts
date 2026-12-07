@@ -6,11 +6,19 @@ import { type CaptainSessionView, captureCaptainSession } from "./captain-sessio
 export type CaptainAdmissionState = Readonly<{
   enabled: boolean;
   standingReady: boolean;
-  recoveryRequired: boolean;
   session: VerifiedIdentitySession | null;
   familyId?: string;
   standing?: CaptainStanding;
 }>;
+/** The admission envelope distinguishes Identity from DSH standing.
+ * A missing standing never authorizes the workspace. */
+export function captainAdmission(enabled: boolean, standingReady: boolean,
+  session: VerifiedIdentitySession | null, familyId?: string, standing?: CaptainStanding): CaptainAdmissionState {
+  return Object.freeze({ enabled, standingReady, session,
+    ...(familyId === undefined ? {} : { familyId }),
+    ...(standing === undefined ? {} : { standing }) });
+}
+
 export type CaptainVerifiedResult = Readonly<
   { state: "pending" } | { state: "approved"; session: VerifiedIdentitySession; familyId?: string }
 >;
@@ -19,7 +27,7 @@ export type CaptainAdmissionPort = Readonly<{
   read: (signal: AbortSignal, expected?: CaptainFamily) => Promise<CaptainAdmissionState>;
   requestCode: (phone: string, signal: AbortSignal) => Promise<string>;
   verify: (ticket: string, code: string, signal: AbortSignal) => Promise<CaptainVerifiedResult>;
-  leave: (signal: AbortSignal, actorId?: string, familyId?: string) => Promise<void>;
+  leave: (signal: AbortSignal, actorId: string, familyId?: string) => Promise<void>;
 }>;
 export function captainFamily(session: VerifiedIdentitySession | null, familyId?: string): CaptainFamily | undefined {
   return session && familyId !== undefined ? Object.freeze({ actorId: session.actorId, familyId }) : undefined;
@@ -40,12 +48,12 @@ export function captainStandingDenied(error: unknown): boolean {
 // truthiness decisions. Identity and DSH still validate their own evidence.
 export function captureCaptainAdmission(value: unknown, now: () => number): Readonly<{ admission: Readonly<Omit<CaptainAdmissionState, "session"> & { session: CaptainSessionView | null }>; expiresAt: number | null }> {
   const invalid = () => new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  const fields = captureJsonRecord(value, ["enabled", "standingReady", "recoveryRequired", "session"], ["familyId", "standing"]);
+  const fields = captureJsonRecord(value, ["enabled", "standingReady", "session"], ["familyId", "standing"]);
   if (!fields) throw invalid();
-  const { enabled, standingReady, recoveryRequired, session: original, familyId, standing } = fields;
-  if (typeof enabled !== "boolean" || typeof standingReady !== "boolean" || typeof recoveryRequired !== "boolean" ||
-      (!enabled && (standingReady || recoveryRequired || original !== null))) throw invalid();
-  const flags = { enabled, standingReady, recoveryRequired };
+  const { enabled, standingReady, session: original, familyId, standing } = fields;
+  if (typeof enabled !== "boolean" || typeof standingReady !== "boolean" ||
+      (!enabled && (standingReady || original !== null))) throw invalid();
+  const flags = { enabled, standingReady };
   if (original === null) {
     if (familyId !== undefined || standing !== undefined) throw invalid();
     return { admission: Object.freeze({ ...flags, session: null }), expiresAt: null } as const;
@@ -53,8 +61,7 @@ export function captureCaptainAdmission(value: unknown, now: () => number): Read
   const evidence = captureSessionContext(original, familyId, now);
   if (!enabled || !evidence) throw invalid();
   const { session, expiresAt, context } = evidence;
-  if (recoveryRequired) {
-    if (standing !== undefined) throw invalid();
+  if (standing === undefined) {
     return { admission: Object.freeze({ ...flags, ...context, session }), expiresAt } as const;
   }
   if (!standingReady) throw invalid();

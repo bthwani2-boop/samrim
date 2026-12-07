@@ -22,11 +22,11 @@ export default function CaptainIdentityGate() {
   const { admission, busy, error, phone, ticket, code, pending } = access;
   const enabled = admission?.enabled ?? null;
   const standingReady = admission?.standingReady ?? false;
-  const recoveryRequired = admission?.recoveryRequired ?? false;
+  const standing = admission?.standing;
   const verified = hasActiveCaptainSession(admission?.session);
   // A current owner-verified session enters the protected workspace directly.
   // Its route guard independently revalidates Identity and DSH before rendering.
-  if (!busy && enabled && standingReady && !recoveryRequired && verified) {
+  if (!busy && enabled && standingReady && standing !== undefined && verified) {
     return <Redirect href="/home" />;
   }
 
@@ -66,20 +66,21 @@ export default function CaptainIdentityGate() {
             accessibilityRole="alert" style={{ color: theme.warningText }}>
             تسجيل الدخول للكابتن ينتظر تفعيل خدمة الأهلية. يمكنك إدخال رقم الهاتف، لكن إرسال الرمز والدخول محجوبان حتى جاهزية DSH.
           </Text> : null}
-          {enabled && recoveryRequired ? (
+          {enabled && verified && standing === undefined ? (
             <>
-              <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
-                توجد جلسة سابقة أو عملية غير مكتملة على هذا الجهاز. يلزم إنهاؤها لدى Identity قبل تسجيل الدخول من جديد.
-              </Text>
-              {button("إنهاء الجلسة السابقة", () => owner.signOut(access))}
+              {standingReady ? <Text accessibilityRole="alert" style={{ color: theme.warningText }}>
+                الحساب غير معتمد للعمل ككابتن حاليًا.
+              </Text> : null}
+              {button("إعادة التحقق", () => owner.refresh(access))}
+              {button("تسجيل الخروج", () => owner.signOut(access))}
             </>
           ) : null}
-          {enabled && !verified && !recoveryRequired && pending ? (
+          {enabled && !verified && pending ? (
             <Text testID="captain-admission-pending" style={{ color: theme.color }}>
               تم تسجيل طلب أهليتك لدى DSH وهو بانتظار اعتماد المشغّل. لإعادة فحص الموافقة يلزم رمز تحقق جديد؛ رقم الهاتف وحده لا يفتح حساب الكابتن.
             </Text>
           ) : null}
-          {enabled && !verified && !recoveryRequired && !ticket ? (
+          {enabled && !verified && !ticket ? (
             <>
               <Text style={{ color: theme.color, fontWeight: "700", fontSize: 20 }}>تسجيل دخول الكابتن</Text>
               <View style={{ gap: 6 }}>
@@ -92,7 +93,7 @@ export default function CaptainIdentityGate() {
                 () => owner.requestCode(access), busy || !standingReady, true)}
             </>
           ) : null}
-          {enabled && !verified && !recoveryRequired && ticket ? (
+          {enabled && !verified && ticket ? (
             <>
               <View style={{ gap: 6 }}>
                 <Text style={{ color: theme.color, fontWeight: "600" }}>رمز التحقق</Text>
