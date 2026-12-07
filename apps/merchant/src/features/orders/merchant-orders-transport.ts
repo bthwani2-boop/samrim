@@ -24,6 +24,6 @@ export function merchantOrderReader(actorId: string, storeId: string): MerchantO
     }, actorId);
     current();
     if (result.expiresAt <= identitySessionClock(session)()) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
-    return result.value;
+    return result;
   };
 }

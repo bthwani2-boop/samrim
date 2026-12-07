@@ -17,7 +17,7 @@ function fixture() {
   const source = { getSnapshot: () => state, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
   const calls = [];
   const owner = createMerchantOrders("actor-a", "store-a", (target, signal, receipt) =>
-    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve, reject })));
+    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve: (value, expiresAt = Date.parse(receipt.sessionExpiresAt)) => resolve({ value, expiresAt }), reject })));
   const close = owner.bindWorkspace(source);
   return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
 }
@@ -446,4 +446,87 @@ test("orders reject a corrupt initial elapsed window before DSH dispatch", async
   await settle();
   assert.equal(f.calls.length, 0);
   assert.notEqual(f.owner.getSnapshot().kind, "ready");
+});
+
+test("order settlement rechecks original elapsed lifetime after transport retirement", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite"]) {
+    for (const outcome of ["page", "detail", "miss"]) {
+      await t.test(invalidation + ":" + outcome, async t => {
+        let mono = 100;
+        t.mock.method(performance, "now", () => mono);
+        const f = fixture(); t.after(f.close);
+        f.publish(f.admitted);
+        if (outcome !== "page") {
+          f.calls[0].resolve(page()); await settle();
+          f.owner.lookup(f.owner.getSnapshot(), other);
+        }
+        const call = f.calls.at(-1);
+        call.signal.addEventListener("abort", () => {
+          mono = invalidation === "elapsed" ? 20100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        if (outcome === "miss") call.reject(new DshPublicError(404, "NOT_FOUND"));
+        else call.resolve(outcome === "page" ? page() : detail(other));
+        await settle();
+        const result = f.owner.getSnapshot();
+        assert.notEqual(result.kind, "ready");
+        assert.equal(result.notFound, undefined);
+        assert.equal(call.signal.aborted, true);
+      });
+    }
+  }
+});
+
+
+test("order projection cannot outlive a shorter native receipt", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page(), Date.now() + 1000);
+  await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  mono += 1001;
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+});
+
+
+test("order receipt and scoped absence survive neither shortening nor a changed visit during retirement", async t => {
+  for (const kind of ["shorter-receipt", "shorter-session", "withdrawn", "replacement", "absence-expired"]) {
+    await t.test(kind, async t => {
+      let mono = 100;
+      const start = Date.parse("2026-12-01T00:00:00Z");
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+      t.mock.method(performance, "now", () => mono);
+      const f = fixture(); t.after(f.close);
+      f.publish(f.admitted);
+      if (kind === "absence-expired") {
+        f.calls[0].resolve(page()); await settle();
+        f.owner.lookup(f.owner.getSnapshot(), other);
+        f.calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+        assert.equal(f.owner.getSnapshot().notFound, true);
+        const session = { ...f.admitted.session, sessionExpiresAt: new Date(start + 1000).toISOString() };
+        f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+        mono += 1001;
+        assert.equal(f.owner.getSnapshot().kind, "hidden");
+        return;
+      }
+      f.calls[0].signal.addEventListener("abort", () => {
+        if (kind === "shorter-receipt") mono += 1001;
+        else if (kind === "shorter-session") {
+          const session = { ...f.admitted.session, sessionExpiresAt: new Date(start + 1000).toISOString() };
+          f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+          mono += 1001;
+        } else if (kind === "withdrawn") f.publish({ ...f.admitted, foreground: false });
+        else f.publish({ ...f.admitted, visit: {} });
+      });
+      f.calls[0].resolve(page(), kind === "shorter-receipt" ? start + 1000 : start + 120000);
+      await settle();
+      assert.notEqual(f.owner.getSnapshot().kind, "ready");
+      if (kind === "replacement") {
+        assert.equal(f.calls.length, 2);
+        f.calls[1].resolve(page([], null)); await settle();
+        assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
+      }
+    });
+  }
 });
