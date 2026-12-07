@@ -71,8 +71,8 @@ type Change struct {
 type Repository interface {
 	Read(context.Context, string) (Standing, error)
 	List(context.Context, Status, string, int) ([]Standing, error)
-	Apply(context.Context, string) (Standing, error)
-	Change(context.Context, Change) (Standing, error)
+	Apply(context.Context, string, func(context.Context) error) (Standing, error)
+	Change(context.Context, Change, func(context.Context) error) (Standing, error)
 }
 
 type Service struct {
@@ -164,6 +164,48 @@ func confirmAuthority(ctx context.Context, identity identityaccess.Sessions, bea
 	return err
 }
 
+// mutationAuthority binds the same original actor, role, credential and
+// operation to the actual database commit. The repository owns the timing;
+// the service owns the Identity decision and private publication.
+func mutationAuthority(identity identityaccess.Sessions, bearer string, actor identityaccess.VerifiedActor, operation string) func(context.Context) error {
+	return func(ctx context.Context) error {
+		return confirmAuthority(ctx, identity, bearer, actor, false, operation)
+	}
+}
+
+// commitAuthorityRejection is proof that the repository did not attempt commit.
+// It cannot be inferred from a failed post-commit observation.
+type commitAuthorityRejection struct{ cause error }
+
+func (e *commitAuthorityRejection) Error() string { return "authority rejected before owner commit" }
+func (e *commitAuthorityRejection) Unwrap() error { return e.cause }
+
+func checkCommitAuthority(ctx context.Context, confirm func(context.Context) error) error {
+	if confirm == nil || ctx.Err() != nil {
+		return &commitAuthorityRejection{cause: ErrOwnerUnavailable}
+	}
+	if err := confirm(ctx); err != nil {
+		return &commitAuthorityRejection{cause: err}
+	}
+	if ctx.Err() != nil {
+		return &commitAuthorityRejection{cause: ErrOwnerUnavailable}
+	}
+	return nil
+}
+
+func settleMutation(ctx context.Context, identity identityaccess.Sessions, bearer string, actor identityaccess.VerifiedActor, operation string, err error) error {
+	var rejected *commitAuthorityRejection
+	if errors.As(err, &rejected) {
+		return rejected.cause
+	}
+	// The repository distinguishes known pre-commit failures from ambiguous
+	// commit attempts. All private results still require a fresh observation.
+	if authorityErr := confirmAuthority(ctx, identity, bearer, actor, err == nil || errors.Is(err, ErrUnknownResult), operation); authorityErr != nil {
+		return authorityErr
+	}
+	return err
+}
+
 // Apply creates or recovers a DSH application for the current Customer actor.
 // The repository must never reactivate an existing suspended/revoked record.
 func (s *Service) Apply(ctx context.Context, bearer string) (Standing, error) {
@@ -171,11 +213,8 @@ func (s *Service) Apply(ctx context.Context, bearer string) (Standing, error) {
 	if err != nil {
 		return Standing{}, err
 	}
-	standing, err := s.repo.Apply(ctx, actor.Subject)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, ""); authorityErr != nil {
-		return Standing{}, authorityErr
-	}
-	if err != nil {
+	standing, err := s.repo.Apply(ctx, actor.Subject, mutationAuthority(s.identity, bearer, actor, ""))
+	if err = settleMutation(ctx, s.identity, bearer, actor, "", err); err != nil {
 		return Standing{}, err
 	}
 	return applicationStanding(standing, actor.Subject)
@@ -269,11 +308,8 @@ func (s *Service) change(ctx context.Context, bearer string, cmd Change, operati
 		return Standing{}, ErrForbidden
 	}
 	cmd.ActingActorID = actor.Subject
-	standing, err := s.repo.Change(ctx, cmd)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
-		return Standing{}, authorityErr
-	}
-	if err != nil {
+	standing, err := s.repo.Change(ctx, cmd, mutationAuthority(s.identity, bearer, actor, operation))
+	if err = settleMutation(ctx, s.identity, bearer, actor, operation, err); err != nil {
 		return Standing{}, err
 	}
 	if standing.ActorID != cmd.ActorID || standing.Status != cmd.Status ||

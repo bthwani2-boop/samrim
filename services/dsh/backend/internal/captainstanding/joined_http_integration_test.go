@@ -15,6 +15,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -428,7 +429,7 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 			if !t.Run(tc.name, func(t *testing.T) {
 				token := createBearer(customer, "customer")
 				var logoutErr error
-				identity := &notificationObservation{IdentitySessionHTTP: owner, at: tc.at, before: func(c context.Context) error {
+				identity := &timedIdentityObservation{IdentitySessionHTTP: owner, at: tc.at, before: func(c context.Context) error {
 					req, e := http.NewRequestWithContext(c, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
 					if e != nil {
 						return e
@@ -635,19 +636,158 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND revoked_at IS NOT NULL", operator).Scan(&revokedSessions); err != nil || revokedSessions != 1 {
 		t.Fatal("revoked Operator session not durable")
 	}
+
+	t.Run("CaptainMutationCommitAuthority", func(t *testing.T) {
+		// Add independent actors only in this disposable fixture. Revocation
+		// uses Identity's real logout endpoint at a precise observation.
+		const applicant = "captain-commit-authority-s02"
+		const reviewer = "operator-commit-authority-s02"
+		for _, v := range []struct{ actor, role string }{{applicant, "customer"}, {reviewer, "operator"}} {
+			if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+actors+" (id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp()-interval '1 hour')", v.actor); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+roles+" (actor_id,role,status) VALUES($1,$2,'ACTIVE')", v.actor, v.role); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+permissions+" (actor_id,role,permission,state) VALUES($1,'operator','operations','ACTIVE')", reviewer); e != nil {
+			t.Fatal(e)
+		}
+		owner, e := identityaccess.NewIdentitySessionHTTP(identityURL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		standing, e := NewPostgresRepository(db, dshSchema)
+		if e != nil {
+			t.Fatal(e)
+		}
+		interest, e := NewPostgresInterestRepository(db, dshSchema)
+		if e != nil {
+			t.Fatal(e)
+		}
+		standingHandler := func(i identityaccess.Sessions) http.Handler { return NewHTTPHandler(NewService(i, standing)) }
+		interestHandler := func(i identityaccess.Sessions) http.Handler {
+			return NewInterestHTTPHandler(NewInterestService(i, interest))
+		}
+		observe := func(actor, role, method, path, body string, at int, mount func(identityaccess.Sessions) http.Handler) {
+			t.Helper()
+			token := createBearer(actor, role)
+			fault := &timedIdentityObservation{IdentitySessionHTTP: owner, at: at, before: func(c context.Context) error {
+				req, e := http.NewRequestWithContext(c, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+				if e != nil {
+					return e
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				res, e := httpClient.Do(req)
+				if e != nil {
+					return e
+				}
+				defer res.Body.Close()
+				if res.StatusCode != 204 {
+					return fmt.Errorf("logout status=%d", res.StatusCode)
+				}
+				return nil
+			}}
+			req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			mount(fault).ServeHTTP(w, req)
+			want, code := 401, "UNAUTHORIZED"
+			if at == 3 {
+				want, code = 503, "OPERATION_RESULT_UNKNOWN"
+			}
+			var payload map[string]string
+			if fault.failure != nil || fault.calls != at || w.Code != want || json.Unmarshal(w.Body.Bytes(), &payload) != nil || len(payload) != 1 || payload["error"] != code || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("authority observation %s/%d: status=%d calls=%d logout=%v", path, at, w.Code, fault.calls, fault.failure)
+			}
+		}
+		observe(applicant, "customer", http.MethodPost, CaptainApplicationPath, "", 2, standingHandler)
+		var count int
+		if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".captain_standing WHERE actor_id=$1", applicant).Scan(&count); e != nil || count != 0 {
+			t.Fatalf("denied application effects=%d err=%v", count, e)
+		}
+		observe(applicant, "customer", http.MethodPost, CaptainApplicationPath, "", 3, standingHandler)
+		got := send("GET", dshURL+CaptainApplicationPath, createBearer(applicant, "customer"), "", 200)
+		if got.ActorID != applicant || got.Status != "PENDING" || got.Version != 1 {
+			t.Fatal("application recovery mismatch")
+		}
+		path := OperatorCaptainsPath + "/" + applicant + "/standing"
+		decision := `{"status":"APPROVED","expectedVersion":1,"operationId":"captain-commit-authority-01","reason":"synthetic current authority"}`
+		observe(reviewer, "operator", http.MethodPatch, path, decision, 2, standingHandler)
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit", "actor_notifications"} {
+			key := "actor_id"
+			if table == "actor_notifications" {
+				key = "recipient_actor_id"
+			}
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+"."+table+" WHERE "+key+"=$1", applicant).Scan(&count); e != nil || count != 0 {
+				t.Fatalf("denied decision effects %s=%d err=%v", table, count, e)
+			}
+		}
+		var current Standing
+		if e := independent.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+dshSchema+".captain_standing WHERE actor_id=$1", applicant).Scan(&current.ActorID, &current.Status, &current.Version); e != nil || current.Status != Pending || current.Version != 1 {
+			t.Fatalf("denied decision readback: %+v %v", current, e)
+		}
+		observe(reviewer, "operator", http.MethodPatch, path, decision, 3, standingHandler)
+		got = send("PATCH", dshURL+path, createBearer(reviewer, "operator"), decision, 200)
+		if got.ActorID != applicant || got.Status != "APPROVED" || got.Version != 2 {
+			t.Fatal("decision recovery mismatch")
+		}
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit", "actor_notifications"} {
+			key := "actor_id"
+			if table == "actor_notifications" {
+				key = "recipient_actor_id"
+			}
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+"."+table+" WHERE "+key+"=$1", applicant).Scan(&count); e != nil || count != 1 {
+				t.Fatalf("recovered decision effects %s=%d err=%v", table, count, e)
+			}
+		}
+		if e := NewInterestService(nil, interest).Submit(ctx, InterestSubmission{Name: "Synthetic authority candidate", Phone: "770000098", City: "Sanaa", District: "Synthetic district", VehicleType: "NONE", PhoneType: "SMART"}); e != nil {
+			t.Fatal(e)
+		}
+		var id int64
+		var before, after, recovered sql.NullTime
+		query := "SELECT id,contacted_at FROM " + dshSchema + ".captain_interest WHERE phone='770000098'"
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &before); e != nil || before.Valid {
+			t.Fatalf("contact fixture: %v", e)
+		}
+		contactPath := OperatorCaptainInterestPath + "/" + strconv.FormatInt(id, 10) + "/contact"
+		observe(reviewer, "operator", http.MethodPatch, contactPath, `{"contacted":true}`, 2, interestHandler)
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &before); e != nil || before.Valid {
+			t.Fatalf("denied contact committed: %v", e)
+		}
+		observe(reviewer, "operator", http.MethodPatch, contactPath, `{"contacted":true}`, 3, interestHandler)
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &after); e != nil || !after.Valid {
+			t.Fatalf("missing committed contact: %v", e)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPatch, contactPath, strings.NewReader(`{"contacted":true}`))
+		req.Header.Set("Authorization", "Bearer "+createBearer(reviewer, "operator"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		interestHandler(owner).ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("contact recovery status=%d", w.Code)
+		}
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &recovered); e != nil || !recovered.Valid || !recovered.Time.Equal(after.Time) {
+			t.Fatalf("contact receipt changed: %v", e)
+		}
+		t.Log("CAPTAIN_MUTATION_AUTHORITY_PASS real_identity_logout=true precommit_effects=0 postcommit_recovery=3 exact_audit=true")
+	})
 	t.Logf("PASS real Identity HTTP + real DSH HTTP + PostgreSQL owner readback: Captain actor=%s, current DSH standing=%s version=%d, audit=%d, Identity role=%d sessions=%d; synthetic only", customer, finalStatus, finalVersion, auditCount, roleCount, sessionsCount)
 }
 
 // Interpose only the timing of a real Identity observation; no synthetic
 // authorization decision, stored event or acknowledgement is fabricated.
-type notificationObservation struct {
+type timedIdentityObservation struct {
 	*identityaccess.IdentitySessionHTTP
 	at, calls int
 	before    func(context.Context) error
 	failure   error
 }
 
-func (i *notificationObservation) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+func (i *timedIdentityObservation) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
 	i.calls++
 	if i.calls == i.at {
 		i.failure = i.before(ctx)

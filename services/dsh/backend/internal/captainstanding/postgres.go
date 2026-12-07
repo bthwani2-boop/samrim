@@ -78,9 +78,22 @@ func (r *PostgresRepository) List(ctx context.Context, status Status, after stri
 	return items, nil
 }
 
+// commitAuthorized is the only commitment path for authenticated Captain
+// mutations. It holds tentative changes and their durable audit/event
+// projections inside the owner transaction until the authority observation.
+func commitAuthorized(ctx context.Context, tx *sql.Tx, confirm func(context.Context) error) error {
+	if err := checkCommitAuthority(ctx, confirm); err != nil {
+		return err
+	}
+	if tx.Commit() != nil {
+		return ErrUnknownResult
+	}
+	return nil
+}
+
 // Apply never reactivates an existing standing, including concurrent retries.
-func (r *PostgresRepository) Apply(ctx context.Context, actorID string) (Standing, error) {
-	if r == nil || r.db == nil || !identityaccess.ValidActorID(actorID) {
+func (r *PostgresRepository) Apply(ctx context.Context, actorID string, confirm func(context.Context) error) (Standing, error) {
+	if r == nil || r.db == nil || !identityaccess.ValidActorID(actorID) || confirm == nil {
 		return Standing{}, ErrInvalidChange
 	}
 	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
@@ -95,8 +108,8 @@ func (r *PostgresRepository) Apply(ctx context.Context, actorID string) (Standin
 	if err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
-	if tx.Commit() != nil {
-		return Standing{}, ErrUnknownResult
+	if err := commitAuthorized(ctx, tx, confirm); err != nil {
+		return Standing{}, err
 	}
 	return result, nil
 }
@@ -119,8 +132,8 @@ func validDecision(c Change) bool {
 
 // Change locks the applicant before checking immutable operation identity.
 // The decision, replay record and audit commit together on the same owner.
-func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, error) {
-	if r == nil || r.db == nil || !validDecision(c) {
+func (r *PostgresRepository) Change(ctx context.Context, c Change, confirm func(context.Context) error) (Standing, error) {
+	if r == nil || r.db == nil || !validDecision(c) || confirm == nil {
 		return Standing{}, ErrInvalidChange
 	}
 	fingerprint, err := hashCommand(c)
@@ -155,8 +168,8 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 		if priorStatus != c.Status || !validStandingVersion(priorStatus, priorVersion) || priorVersion != c.ExpectedVersion+1 || priorVersion > old.Version {
 			return Standing{}, ErrOwnerUnavailable
 		}
-		if tx.Commit() != nil {
-			return Standing{}, ErrUnknownResult
+		if err := commitAuthorized(ctx, tx, confirm); err != nil {
+			return Standing{}, err
 		}
 		return Standing{ActorID: c.ActorID, Status: priorStatus, Version: priorVersion}, nil
 	}
@@ -186,8 +199,8 @@ func (r *PostgresRepository) Change(ctx context.Context, c Change) (Standing, er
 		c.ActorID, next.Version, c.OperationID, old.Status, next.Status, c.ActingActorID, c.Reason); err != nil {
 		return Standing{}, ErrOwnerUnavailable
 	}
-	if tx.Commit() != nil {
-		return Standing{}, ErrUnknownResult
+	if err := commitAuthorized(ctx, tx, confirm); err != nil {
+		return Standing{}, err
 	}
 	return next, nil
 }

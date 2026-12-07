@@ -51,7 +51,7 @@ type InterestPage struct {
 type InterestRepository interface {
 	Insert(context.Context, InterestSubmission) error
 	List(context.Context, InterestFilter) (InterestPage, error)
-	MarkContacted(context.Context, int64, string) (Interest, error)
+	MarkContacted(context.Context, int64, string, func(context.Context) error) (Interest, error)
 }
 type InterestService struct {
 	identity identityaccess.Sessions
@@ -180,11 +180,8 @@ func (s *InterestService) markContacted(ctx context.Context, bearer string, id i
 	if err != nil {
 		return Interest{}, err
 	}
-	row, err := s.repo.MarkContacted(ctx, id, actor.Subject)
-	if authorityErr := confirmAuthority(ctx, s.identity, bearer, actor, true, operation); authorityErr != nil {
-		return Interest{}, authorityErr
-	}
-	if err != nil {
+	row, err := s.repo.MarkContacted(ctx, id, actor.Subject, mutationAuthority(s.identity, bearer, actor, operation))
+	if err = settleMutation(ctx, s.identity, bearer, actor, operation, err); err != nil {
 		return Interest{}, err
 	}
 	if row.ID != id || !row.Contacted {

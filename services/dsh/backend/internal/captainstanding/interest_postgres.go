@@ -95,11 +95,16 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	}
 	return page, nil
 }
-func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string) (Interest, error) {
-	if r == nil || r.db == nil || !jsonwire.ValidVersion(id) || !identityaccess.ValidActorID(actorID) {
+func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string, confirm func(context.Context) error) (Interest, error) {
+	if r == nil || r.db == nil || !jsonwire.ValidVersion(id) || !identityaccess.ValidActorID(actorID) || confirm == nil {
 		return Interest{}, ErrInvalidChange
 	}
-	row, err := scanInterest(r.db.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest
+	tx, err := r.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Interest{}, ErrOwnerUnavailable
+	}
+	defer tx.Rollback()
+	row, err := scanInterest(tx.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest
     SET contacted_at=COALESCE(contacted_at,pg_catalog.clock_timestamp()),
         contacted_by_actor=COALESCE(contacted_by_actor,$2)
     WHERE id OPERATOR(pg_catalog.=) $1 RETURNING id,name,phone,city,district,vehicle_type,plate_registered,phone_type,
@@ -109,6 +114,9 @@ func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64
 	}
 	if err != nil {
 		return Interest{}, ErrOwnerUnavailable
+	}
+	if err = commitAuthorized(ctx, tx, confirm); err != nil {
+		return Interest{}, err
 	}
 	return row, nil
 }

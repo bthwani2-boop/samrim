@@ -179,7 +179,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if err = missing.Insert(ctx, third); !errors.Is(err, ErrUnknownResult) {
 		t.Fatalf("missing canonical insert admitted: %v", err)
 	}
-	if _, err = missing.MarkContacted(ctx, newID, "operator-test-actor"); !errors.Is(err, ErrOwnerUnavailable) {
+	if _, err = missing.MarkContacted(ctx, newID, "operator-test-actor", context.Context.Err); !errors.Is(err, ErrOwnerUnavailable) {
 		t.Fatalf("missing canonical update admitted: %v", err)
 	}
 	if _, err = reader.ExecContext(ctx, "DELETE FROM pg_temp.captain_interest"); err != nil {
@@ -192,7 +192,7 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if err != nil || len(canonical.Items) != 3 || canonical.Items[0].Phone != third.Phone {
 		t.Fatalf("temporary table shadowed owner relation: %+v %v", canonical, err)
 	}
-	if updated, e := stored.MarkContacted(ctx, canonical.Items[0].ID, "operator-test-actor"); e != nil || !updated.Contacted {
+	if updated, e := stored.MarkContacted(ctx, canonical.Items[0].ID, "operator-test-actor", context.Context.Err); e != nil || !updated.Contacted {
 		t.Fatalf("canonical contact update failed: %+v %v", updated, e)
 	}
 	var ownerCount, temporaryCount int
@@ -217,14 +217,28 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		expectError := func(method, path, body string, status int, code string) {
 			t.Helper()
 			authority := &transitionAuthority{initial: operator, next: operator, revokePermission: true}
+			if method == http.MethodPatch {
+				authority.at = 3
+			}
 			res := interestCall(NewInterestHTTPHandler(NewInterestService(authority, repo)), method, path, body, "operator-test-token")
 			if res.Code != status || strings.TrimSpace(res.Body.String()) != `{"error":"`+code+`"}` ||
-				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 || authority.permissions != 2 {
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != authority.transitionAt() || authority.permissions != authority.transitionAt() {
 				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d permissions=%d", method, path, res.Code, res.Body, authority.resolves, authority.permissions)
 			}
 		}
 		expectError(http.MethodGet, OperatorCaptainInterestPath, "", http.StatusForbidden, "FORBIDDEN")
 		path := OperatorCaptainInterestPath + "/" + strconv.FormatInt(id, 10) + "/contact"
+		t.Run("authority-before-contact-commit", func(t *testing.T) {
+			denied := &transitionAuthority{initial: operator, next: operator, revokePermission: true}
+			res := interestCall(NewInterestHTTPHandler(NewInterestService(denied, repo)), http.MethodPatch, path, `{"contacted":true}`, "operator-test-token")
+			if res.Code != http.StatusForbidden || denied.resolves != 2 || !strings.Contains(res.Body.String(), "FORBIDDEN") {
+				t.Errorf("withdrawn contact: status=%d observations=%d", res.Code, denied.resolves)
+			}
+			var contacted bool
+			if e := reader.QueryRowContext(ctx, "SELECT contacted_at IS NOT NULL FROM "+escaped+".captain_interest WHERE id=$1", id).Scan(&contacted); e != nil || contacted {
+				t.Errorf("withdrawn contact committed: %v %v", contacted, e)
+			}
+		})
 		expectError(http.MethodPatch, path, `{"contacted":true}`, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
 		var contactedAt, recoveredAt time.Time
 		var contactedBy, recoveredBy string
@@ -261,10 +275,10 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 		if e != nil || len(page.Items) != 1 || page.Items[0].ID != max-1 {
 			t.Fatalf("exact continuation: %#v %v", page, e)
 		}
-		if _, e = stored.MarkContacted(ctx, max+1, "operator-1"); !errors.Is(e, ErrInvalidChange) {
+		if _, e = stored.MarkContacted(ctx, max+1, "operator-1", context.Context.Err); !errors.Is(e, ErrInvalidChange) {
 			t.Fatalf("unsafe contact: %v", e)
 		}
-		row, e := stored.MarkContacted(ctx, max, "operator-1")
+		row, e := stored.MarkContacted(ctx, max, "operator-1", context.Context.Err)
 		if e != nil || row.ID != max || !row.Contacted {
 			t.Fatalf("exact contact: %#v %v", row, e)
 		}

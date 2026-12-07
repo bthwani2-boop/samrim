@@ -32,10 +32,10 @@ func TestCaptainRepositoryRejectsMalformedActorBeforeSQL(t *testing.T) {
 		if _, err := repo.Read(t.Context(), actorID); !errors.Is(err, ErrInvalidChange) {
 			t.Errorf("read did not reject %q before SQL: %v", actorID, err)
 		}
-		if _, err := repo.Apply(t.Context(), actorID); !errors.Is(err, ErrInvalidChange) {
+		if _, err := repo.Apply(t.Context(), actorID, context.Context.Err); !errors.Is(err, ErrInvalidChange) {
 			t.Errorf("apply did not reject %q before SQL: %v", actorID, err)
 		}
-		if _, err := interest.MarkContacted(t.Context(), 1, actorID); !errors.Is(err, ErrInvalidChange) {
+		if _, err := interest.MarkContacted(t.Context(), 1, actorID, context.Context.Err); !errors.Is(err, ErrInvalidChange) {
 			t.Errorf("contact audit did not reject %q before SQL: %v", actorID, err)
 		}
 		cursor := base64.RawURLEncoding.EncodeToString([]byte("PENDING\n" + actorID))
@@ -45,7 +45,7 @@ func TestCaptainRepositoryRejectsMalformedActorBeforeSQL(t *testing.T) {
 	}
 	for _, actorID := range []string{".", "..", "a/b", "a\\b"} {
 		cmd := Change{ActorID: actorID, ActingActorID: "operator-test", Status: Approved, ExpectedVersion: 1, OperationID: "operation-123", Reason: "review"}
-		if _, err := repo.Change(t.Context(), cmd); !errors.Is(err, ErrInvalidChange) {
+		if _, err := repo.Change(t.Context(), cmd, context.Context.Err); !errors.Is(err, ErrInvalidChange) {
 			t.Errorf("path target %q reached SQL: %v", actorID, err)
 		}
 	}
@@ -132,12 +132,15 @@ func (f *fakeStandingRepository) Read(context.Context, string) (Standing, error)
 func (f *fakeStandingRepository) List(context.Context, Status, string, int) ([]Standing, error) {
 	return nil, f.err
 }
-func (f *fakeStandingRepository) Change(_ context.Context, cmd Change) (Standing, error) {
-	f.changes++
-	f.lastChange = cmd
+func (f *fakeStandingRepository) Change(ctx context.Context, cmd Change, confirm func(context.Context) error) (Standing, error) {
 	if f.err != nil {
 		return Standing{}, f.err
 	}
+	if err := checkCommitAuthority(ctx, confirm); err != nil {
+		return Standing{}, err
+	}
+	f.changes++
+	f.lastChange = cmd
 	if f.changeReply != nil {
 		return *f.changeReply, nil
 	}
@@ -223,9 +226,12 @@ func TestOperatorCannotApproveOwnCaptainStanding(t *testing.T) {
 	}
 }
 
-func (f *fakeStandingRepository) Apply(_ context.Context, actorID string) (Standing, error) {
+func (f *fakeStandingRepository) Apply(ctx context.Context, actorID string, confirm func(context.Context) error) (Standing, error) {
 	if f.err != nil {
 		return Standing{}, f.err
+	}
+	if err := checkCommitAuthority(ctx, confirm); err != nil {
+		return Standing{}, err
 	}
 	if f.standing.ActorID != "" {
 		return f.standing, nil
@@ -286,19 +292,26 @@ type transitionAuthority struct {
 	next                  identityaccess.VerifiedActor
 	nextError             error
 	revokePermission      bool
+	at                    int
 	resolves, permissions int
 }
 
+func (a *transitionAuthority) transitionAt() int {
+	if a.at == 0 {
+		return 2
+	}
+	return a.at
+}
 func (a *transitionAuthority) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
 	a.resolves++
-	if a.resolves == 1 {
+	if a.resolves < a.transitionAt() {
 		return a.initial, nil
 	}
 	return a.next, a.nextError
 }
 func (a *transitionAuthority) RequireOperatorPermission(context.Context, string, string, string) error {
 	a.permissions++
-	if a.revokePermission && a.permissions > 1 {
+	if a.revokePermission && a.resolves >= a.transitionAt() {
 		return identityaccess.ErrForbidden
 	}
 	return nil
@@ -319,13 +332,24 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 		{"contact-list", "operator", false},
 		{"contact-mark", "operator", true},
 	} {
-		for _, mode := range []string{"current", "revoked", "changed-actor", "changed-role", "owner-unavailable", "permission-revoked"} {
+		modes := []string{"current", "revoked", "changed-actor", "changed-role", "owner-unavailable", "permission-revoked"}
+		if op.mutation {
+			for _, mode := range modes[1:] {
+				modes = append(modes, "before-"+mode)
+			}
+		}
+		for _, scenario := range modes {
+			before := strings.HasPrefix(scenario, "before-")
+			mode := strings.TrimPrefix(scenario, "before-")
 			if mode == "permission-revoked" && op.role != "operator" {
 				continue
 			}
-			t.Run(op.name+"/"+mode, func(t *testing.T) {
+			t.Run(op.name+"/"+scenario, func(t *testing.T) {
 				a := identityaccess.VerifiedActor{Subject: "current-actor", Role: identityaccess.ActorRole(strings.ToUpper(op.role))}
 				id := &transitionAuthority{initial: a, next: a}
+				if op.mutation && !before {
+					id.at = 3
+				}
 				want := error(nil)
 				switch mode {
 				case "revoked":
@@ -339,7 +363,7 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 				case "permission-revoked":
 					id.revokePermission, want = true, ErrForbidden
 				}
-				if op.mutation && want != nil {
+				if op.mutation && !before && want != nil {
 					want = ErrUnknownResult
 				}
 				row := Standing{ActorID: a.Subject, Status: Approved, Version: 1}
@@ -368,7 +392,11 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 					var result Standing
 					result, err = svc.Apply(t.Context(), "synthetic-bearer")
 					disclosed = result != (Standing{})
-					if repo.standing.ActorID != a.Subject || repo.standing.Status != Pending {
+					if before {
+						if repo.standing != (Standing{}) {
+							t.Fatal("denied application committed")
+						}
+					} else if repo.standing.ActorID != a.Subject || repo.standing.Status != Pending {
 						t.Fatal("application owner result not retained")
 					}
 				case "review-list":
@@ -383,7 +411,11 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 					var result Standing
 					result, err = svc.change(t.Context(), "synthetic-bearer", Change{ActorID: row.ActorID, Status: Suspended, ExpectedVersion: 1, OperationID: "decision-123", Reason: "owner test"}, "")
 					disclosed = result != (Standing{})
-					if repo.changes != 1 || repo.standing.Status != Suspended {
+					if before {
+						if repo.changes != 0 || repo.standing != row {
+							t.Fatal("denied decision committed")
+						}
+					} else if repo.changes != 1 || repo.standing.Status != Suspended {
 						t.Fatal("decision owner result not retained")
 					}
 				case "contact-list":
@@ -394,15 +426,15 @@ func TestPrivateCaptainAuthorityMustSurviveOwnerOperation(t *testing.T) {
 					var result Interest
 					result, err = interest.markContacted(t.Context(), "synthetic-bearer", 42, "")
 					disclosed = result != (Interest{})
-					if !contact.entries[0].Contacted {
-						t.Fatal("contact owner result not retained")
+					if contact.entries[0].Contacted == before {
+						t.Fatal("contact owner result did not match commit boundary")
 					}
 				}
 				if !errors.Is(err, want) || disclosed != (want == nil) {
 					t.Fatalf("error=%v want=%v private projection returned=%t", err, want, disclosed)
 				}
-				if id.resolves != 2 {
-					t.Fatalf("expected initial and final Identity resolution, got %d", id.resolves)
+				if id.resolves != id.transitionAt() {
+					t.Fatalf("expected %d Identity observations, got %d", id.transitionAt(), id.resolves)
 				}
 			})
 		}
