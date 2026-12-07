@@ -243,18 +243,25 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
   let interrupt: (() => void) | undefined;
   let ended = false;
   let finished = false;
+
+  const assertLifetime = () => {
+    if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
+    const remaining = lifetime.remaining();
+    if (remaining <= 0) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+    return remaining;
+  };
+  const assertCurrent = () => {
+    if (finished) throw new HttpBodyError("deadline", "Body read deadline exceeded");
+    return assertLifetime();
+  };
+
+  let result: T;
   try {
     // Retain the original body for cleanup, but admit its lifetime before
     // reading metadata, acquiring a reader or projecting even an empty body.
     body = message.body;
     if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
     if (!lifetime.valid) throw new HttpBodyError("bounds", "Invalid body deadline");
-    const assertCurrent = () => {
-      if (signal?.aborted) throw new HttpBodyError("cancelled", "Body read cancelled");
-      const remaining = lifetime.remaining();
-      if (finished || remaining <= 0) throw new HttpBodyError("deadline", "Body read deadline exceeded");
-      return remaining;
-    };
 
     // Fetch body ownership requires both an undisturbed stream and an
     // unlocked reader. Recheck after metadata admission, which may call
@@ -269,52 +276,55 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     const frame = admitFrame(message.headers, options);
     assertUnread();
     if (body === null && options.mode === "empty") {
-      const result = project(new Uint8Array(0));
-      assertCurrent();
-      return result;
-    }
-    if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
-    reader = body.getReader();
-    const acquired = reader;
-    const remaining = assertCurrent();
-    const stopped = new Promise<never>((_, reject) => {
-      interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
-      signal?.addEventListener("abort", interrupt, { once: true });
-      timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
-    });
+      result = project(new Uint8Array(0));
+    } else {
+      if (!body?.getReader) throw new HttpBodyError("stream", "Body stream unavailable");
+      reader = body.getReader();
+      const acquired = reader;
+      const remaining = assertCurrent();
+      const stopped = new Promise<never>((_, reject) => {
+        interrupt = () => reject(new HttpBodyError("cancelled", "Body read cancelled"));
+        signal?.addEventListener("abort", interrupt, { once: true });
+        timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
+      });
 
-    const result = await Promise.race([stopped, (async () => {
-      const buffer = new Uint8Array(frame.ceiling);
-      let used = 0;
-      for (;;) {
-        assertCurrent();
-        const chunk = await acquired.read();
-        if (chunk.done) ended = true;
-        assertCurrent();
-        if (chunk.done) {
-          if (frame.expected !== null && frame.expected !== used) throw new HttpBodyError("length", "Body length mismatch");
-          return project(buffer.subarray(0, used));
+      result = await Promise.race([stopped, (async () => {
+        const buffer = new Uint8Array(frame.ceiling);
+        let used = 0;
+        for (;;) {
+          assertCurrent();
+          const chunk = await acquired.read();
+          if (chunk.done) ended = true;
+          assertCurrent();
+          if (chunk.done) {
+            if (frame.expected !== null && frame.expected !== used) throw new HttpBodyError("length", "Body length mismatch");
+            return project(buffer.subarray(0, used));
+          }
+          if (!(chunk.value instanceof Uint8Array) || (options.mode === "empty" && !options.allowEmptyChunks)) throw new HttpBodyError("stream", "Invalid body chunk");
+          if (chunk.value.byteLength > buffer.length - used) throw new HttpBodyError(frame.expected === null ? "bounds" : "length", frame.expected === null ? "Oversized body" : "Body length mismatch");
+          buffer.set(chunk.value, used);
+          used += chunk.value.byteLength;
         }
-        if (!(chunk.value instanceof Uint8Array) || (options.mode === "empty" && !options.allowEmptyChunks)) throw new HttpBodyError("stream", "Invalid body chunk");
-        if (chunk.value.byteLength > buffer.length - used) throw new HttpBodyError(frame.expected === null ? "bounds" : "length", frame.expected === null ? "Oversized body" : "Body length mismatch");
-        buffer.set(chunk.value, used);
-        used += chunk.value.byteLength;
-      }
-    })()]);
+      })()]);
+    }
     assertCurrent();
-    return result;
   } finally {
+    // Retire the losing read task before releasing any owned resources.
     finished = true;
     if (timer !== undefined) clearTimeout(timer);
     if (interrupt) signal?.removeEventListener("abort", interrupt);
     if (reader) {
       const acquired = reader;
       if (!ended) void discard(() => acquired);
-      try { acquired.releaseLock(); } catch { /* Cleanup cannot change the established outcome. */ }
+      try { acquired.releaseLock(); } catch { /* Cleanup cannot replace the original read error. */ }
     } else if (options.discardUnacquired !== false) {
       void discard(() => !message.bodyUsed && body && !body.locked ? body : null);
     }
   }
+  // The projection is not admitted until cleanup has completed. A losing
+  // read task is retired, but the original lifetime remains authoritative.
+  assertLifetime();
+  return result;
 }
 
 /** Capture plain JSON data fields once, without invoking accessors or

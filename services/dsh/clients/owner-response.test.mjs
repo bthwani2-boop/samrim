@@ -1062,3 +1062,35 @@ test("DSH header receipt retires the native exchange on a backwards clock", asyn
   assert.equal(caller.signal.aborted, false);
   assert.equal(cancelled, 1);
 });
+
+test("DSH header handoff rejects lifetime invalidation during cleanup", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    await t.test(invalidation, async t => {
+      let now = 100;
+      let cancelled = 0;
+      let reads = 0;
+      let transport;
+      const caller = new AbortController();
+      t.mock.method(performance, "now", () => now);
+      const remove = caller.signal.removeEventListener.bind(caller.signal);
+      t.mock.method(caller.signal, "removeEventListener", (...args) => {
+        remove(...args);
+        if (invalidation === "cancelled") caller.abort();
+        else now = invalidation === "elapsed" ? 10_100 : invalidation === "rollback" ? 99 : NaN;
+      });
+      t.mock.method(globalThis, "fetch", async (_input, init) => {
+        transport = init.signal;
+        return new Response(new ReadableStream({
+          pull(c) { reads++; c.enqueue(new TextEncoder().encode("{}")); c.close(); },
+          cancel() { cancelled++; },
+        }, { highWaterMark: 0 }));
+      });
+      await assert.rejects(fetchOwnerHeaders("http://127.0.0.1:3212", { signal: caller.signal }),
+        invalidation === "cancelled" ? { code: "OWNER_RESPONSE_STALE" } : /deadline/i);
+      assert.equal(transport.aborted, true);
+      assert.equal(caller.signal.aborted, invalidation === "cancelled");
+      assert.equal(reads, 0);
+      assert.equal(cancelled, 1);
+    });
+  }
+});

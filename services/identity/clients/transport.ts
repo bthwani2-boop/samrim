@@ -218,13 +218,23 @@ async function exchange(
   caller?.addEventListener("abort", stop, { once: true });
   if (caller?.aborted) stop();
   const deadline = setTimeout(stop, budget);
+  let outcome: { ok: true; value: unknown } | { ok: false; error: unknown };
   try {
-    const value = await admit(await dispatch(target, method, bearer, payload, scope, sessionContext, browser, grantOperation), expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
-    assertCurrent(scope);
-    return value;
+    const reply = await dispatch(target, method, bearer, payload, scope, sessionContext, browser, grantOperation);
+    const value = await admit(reply, expectedStatus, scope, path, method, bearer !== null, sessionContext !== undefined);
+    outcome = { ok: true, value };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", stop);
-    if (!current(scope) && !lifetime.signal.aborted) stop();
   }
+  // Both receipts and exact owner denials require a current exchange
+  // after cleanup. An interrupted mutation has an unknown result.
+  if (!current(scope)) {
+    if (!lifetime.signal.aborted) stop();
+    throw interrupted(scope);
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }

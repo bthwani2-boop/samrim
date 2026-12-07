@@ -783,3 +783,22 @@ test("HTTP deadline phases narrow the original cutoff and share permanent clock 
   assert.equal(shorter.remaining(), 0);
   assert.equal(next.remaining(), 0);
 });
+
+test("bounded body does not publish a projection invalidated during reader cleanup", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    await t.test(invalidation, async t => {
+      let now = 100;
+      const caller = new AbortController();
+      t.mock.method(performance, "now", () => now);
+      const remove = caller.signal.removeEventListener.bind(caller.signal);
+      t.mock.method(caller.signal, "removeEventListener", (...args) => {
+        remove(...args);
+        if (invalidation === "cancelled") caller.abort();
+        else now = invalidation === "elapsed" ? 2_100 : invalidation === "rollback" ? 99 : NaN;
+      });
+      const body = new ReadableStream({ start(c) { c.enqueue(encoder.encode("{}")); c.close(); } });
+      await assert.rejects(read(body, caller.signal), { kind: invalidation === "cancelled" ? "cancelled" : "deadline" });
+      assert.equal(body.locked, false);
+    });
+  }
+});

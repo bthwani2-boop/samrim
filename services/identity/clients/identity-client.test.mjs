@@ -3201,3 +3201,32 @@ test("all browser credential handoffs require exact installed family and the ear
     }
   }
 });
+
+test("Identity final exchange handoff never confirms an invalidated receipt or refusal", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    for (const kind of ["read", "denial", "revocation"]) {
+      await t.test(invalidation + ":" + kind, async t => {
+        let now = 100;
+        let transport;
+        const caller = new AbortController();
+        t.mock.method(performance, "now", () => now);
+        const remove = caller.signal.removeEventListener.bind(caller.signal);
+        t.mock.method(caller.signal, "removeEventListener", (...args) => {
+          remove(...args);
+          if (invalidation === "cancelled") caller.abort();
+          else now = invalidation === "elapsed" ? 10_100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        t.mock.method(globalThis, "fetch", async (_input, init) => {
+          transport = init.signal;
+          if (kind === "revocation") return new Response(null, { status: 204, headers: { "Cache-Control": "no-store" } });
+          return kind === "denial" ? response({ error: "UNAUTHORIZED" }, 401) : response(principal());
+        });
+        const call = kind === "read" ? readVerifiedIdentitySession : revokeVerifiedIdentitySession;
+        await rejectsAs(() => call(origin, bearer, caller.signal), 0,
+          kind === "read" ? invalidation === "cancelled" ? "OWNER_RESPONSE_STALE" : "OWNER_NETWORK_UNAVAILABLE" : "OPERATION_RESULT_UNKNOWN");
+        assert.equal(transport.aborted, true);
+        assert.equal(caller.signal.aborted, invalidation === "cancelled");
+      });
+    }
+  }
+});

@@ -16,28 +16,21 @@ export async function fetchOwnerHeaders(input: string | URL, init: RequestInit):
 
   const lifetime = createHttpDeadline(headerDeadlineMs);
   const transport = new AbortController();
-  let rejectStopped!: (error: Error) => void;
-  const stopped = new Promise<never>((_, reject) => { rejectStopped = reject; });
   const current = () => !transport.signal.aborted && !caller?.aborted && lifetime.remaining() > 0;
   const failure = () => caller?.aborted ? stale() : expired();
+  let rejectStopped!: (error: Error) => void;
+  const stopped = new Promise<never>((_, reject) => { rejectStopped = reject; });
 
   function interrupt(error: Error): void {
     if (transport.signal.aborted) return;
     rejectStopped(error);
     transport.abort();
   }
-  function admit(response: Response): Response {
-    if (current()) return response;
-    discardResponse(response);
-    const error = failure();
-    interrupt(error);
-    throw error;
-  }
 
   const onAbort = () => interrupt(stale());
   caller?.addEventListener("abort", onAbort, { once: true });
   const deadline = setTimeout(() => interrupt(failure()), headerDeadlineMs);
-
+  let outcome: { ok: true; response: Response } | { ok: false; error: unknown };
   try {
     const pending = (async () => {
       if (!current()) {
@@ -45,16 +38,33 @@ export async function fetchOwnerHeaders(input: string | URL, init: RequestInit):
         interrupt(error);
         throw error;
       }
-      return admit(await fetch(input, { ...init, signal: transport.signal }));
+      const response = await fetch(input, { ...init, signal: transport.signal });
+      // A fetch may resolve after losing the race. Its unread body still
+      // belongs here, not to a consumer that never received the response.
+      if (!current()) {
+        discardResponse(response);
+        const error = failure();
+        interrupt(error);
+        throw error;
+      }
+      return response;
     })();
-    return admit(await Promise.race([pending, stopped]));
+    outcome = { ok: true, response: await Promise.race([pending, stopped]) };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     clearTimeout(deadline);
     caller?.removeEventListener("abort", onAbort);
-    // A rejected native fetch can settle after the elapsed boundary before
-    // the timer fires. Retire that transport too, without aborting its caller.
-    if (!current() && !transport.signal.aborted) transport.abort();
   }
+  // Transfer ownership only after cleanup and the final lifetime sample.
+  // An expired exchange cannot publish a response or establish a refusal.
+  if (!current()) {
+    if (outcome.ok) discardResponse(outcome.response);
+    if (!transport.signal.aborted) transport.abort();
+    throw failure();
+  }
+  if (!outcome.ok) throw outcome.error;
+  return outcome.response;
 }
 
 // The response boundary owns unread bodies. The bounded decoder owns its
