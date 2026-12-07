@@ -307,6 +307,44 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 			}
 		})
 	}
+	// The same valid namespace on a pooled session with a temporary table is
+	// rejected by every registration-policy operation, without mutating history.
+	shadow, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer shadow.Close()
+	shadow.SetMaxOpenConns(1)
+	var before, after string
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&before); err != nil {
+		t.Fatal(err)
+	}
+	shadowSource, err := policies.NewPostgresPolicySource(shadow, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shadowSource.ReadRegistrationPolicy(ctx, "sanaa", "MARKETPLACE"); err != nil {
+		t.Fatal(err)
+	}
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+		t.Fatalf("namespace leaked: %q -> %q: %v", before, after, err)
+	}
+	if _, err = shadow.ExecContext(ctx, "CREATE TEMP TABLE registration_shadow_probe (id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	if _, err = shadowSource.ReadRegistrationPolicy(ctx, "sanaa", "MARKETPLACE"); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated policy read: %v", err)
+	}
+	if _, err = shadowSource.ReadRegistrationPolicyHistory(ctx, "sanaa", "MARKETPLACE", 1, 0); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated history read: %v", err)
+	}
+	if _, err = shadowSource.ApplyRegistrationPolicy(ctx, "operator-a", first); !errors.Is(err, storeaccess.ErrStoreOwnerUnavailable) {
+		t.Fatalf("contaminated policy command: %v", err)
+	}
+	if err = shadow.QueryRowContext(ctx, "SHOW search_path").Scan(&after); err != nil || after != before {
+		t.Fatalf("rejected namespace leaked: %q -> %q: %v", before, after, err)
+	}
+
 	// A failed owner read must not release an invented current policy.
 	closed, err := sql.Open("postgres", dsn)
 	if err != nil {

@@ -16,9 +16,9 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // DSH is the single authority for the admission policy governing all Store
@@ -106,21 +106,41 @@ func matchesRegistrationPolicyChange(policy StoreRegistrationPolicy, actor strin
 		policy.ChangeReason == strings.TrimSpace(change.Reason)
 }
 
+// Registration policy reads and writes bind the DSH namespace once, on the
+// same transaction that owns the statement. A missing or contaminated owner
+// cannot be interpreted as a valid empty policy or history.
+func (s *PostgresPolicySource) beginRegistrationPolicy(ctx context.Context, write bool) (*sql.Tx, error) {
+	if s == nil || s.db == nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: !write})
+	if err != nil {
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, s.schema); err != nil {
+		_ = tx.Rollback()
+		return nil, storeaccess.ErrStoreOwnerUnavailable
+	}
+	return tx, nil
+}
+
 func (s *PostgresPolicySource) ReadRegistrationPolicy(
 	ctx context.Context, cityID, relation string,
 ) (StoreRegistrationPolicy, error) {
 	if !publicid.Valid(cityID) || !storeaccess.ValidRelation(relation) {
 		return StoreRegistrationPolicy{}, storeaccess.ErrRegistrationInvalid
 	}
-	if s == nil || s.db == nil {
-		return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
+	tx, err := s.beginRegistrationPolicy(ctx, false)
+	if err != nil {
+		return StoreRegistrationPolicy{}, err
 	}
+	defer tx.Rollback()
 	policy := StoreRegistrationPolicy{CityID: cityID, Relation: relation}
 	var changedAt time.Time
-	err := s.db.QueryRowContext(ctx, `SELECT p.version,p.enabled,p.terms_version,t.body,
+	err = tx.QueryRowContext(ctx, `SELECT p.version,p.enabled,p.terms_version,t.body,
             p.changed_by_actor,p.change_reason,p.updated_at
-        FROM `+pq.QuoteIdentifier(s.schema)+`.store_registration_policies p
-        JOIN `+pq.QuoteIdentifier(s.schema)+`.store_registration_terms t ON t.version=p.terms_version
+        FROM store_registration_policies p
+        JOIN store_registration_terms t ON t.version=p.terms_version
         WHERE p.city_id=$1 AND p.relation=$2`, cityID, relation).
 		Scan(&policy.Version, &policy.Enabled, &policy.TermsVersion, &policy.TermsText,
 			&policy.ChangedByActor, &policy.ChangeReason, &changedAt)
@@ -132,6 +152,9 @@ func (s *PostgresPolicySource) ReadRegistrationPolicy(
 		policy.UpdatedAt = &changedAt
 	}
 	if !validRegistrationPolicyProjection(policy, cityID, relation) {
+		return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err := tx.Commit(); err != nil {
 		return StoreRegistrationPolicy{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	return policy, nil
@@ -146,15 +169,12 @@ func (s *PostgresPolicySource) ApplyRegistrationPolicy(
 	if !identityaccess.ValidActorID(actorID) || !validStoreRegistrationPolicyChange(change) {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrRegistrationInvalid
 	}
-	if s == nil || s.db == nil {
-		return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
-	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	tx, err := s.beginRegistrationPolicy(ctx, true)
 	if err != nil {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	defer tx.Rollback()
-	result, err := applyRegistrationPolicyTx(ctx, tx, s.schema, actorID, change)
+	result, err := applyRegistrationPolicyTx(ctx, tx, actorID, change)
 	if err != nil {
 		return StoreRegistrationPolicyResult{}, err
 	}
@@ -165,8 +185,8 @@ func (s *PostgresPolicySource) ApplyRegistrationPolicy(
 }
 
 // The owner transaction primitive is shared by normal Operator decisions and
-// the explicitly authorized fresh-only synthetic bootstrap.
-func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID string, change StoreRegistrationPolicyChange) (StoreRegistrationPolicyResult, error) {
+// the explicitly authorized fresh-only synthetic bootstrap. Callers bind the DSH namespace before invoking it.
+func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, actorID string, change StoreRegistrationPolicyChange) (StoreRegistrationPolicyResult, error) {
 	if !identityaccess.ValidActorID(actorID) || !validStoreRegistrationPolicyChange(change) {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrRegistrationInvalid
 	}
@@ -193,8 +213,8 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 	var timestamp time.Time
 	err = tx.QueryRowContext(ctx, `SELECT c.request_hash,c.city_id,c.relation,c.result_version,c.enabled,
         c.terms_version,t.body,c.actor_id,c.change_reason,c.applied_at
-        FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands c
-        JOIN `+pq.QuoteIdentifier(schema)+`.store_registration_terms t ON t.version=c.terms_version
+        FROM store_registration_policy_commands c
+        JOIN store_registration_terms t ON t.version=c.terms_version
         WHERE c.actor_id=$1 AND c.operation_id=$2`, actorID, change.OperationID).
 		Scan(&savedHash, &policy.CityID, &policy.Relation, &policy.Version, &policy.Enabled,
 			&policy.TermsVersion, &policy.TermsText, &policy.ChangedByActor, &policy.ChangeReason, &timestamp)
@@ -213,7 +233,7 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	var active bool
-	err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".service_cities WHERE id=$1 FOR SHARE", change.CityID).Scan(&active)
+	err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id=$1 FOR SHARE", change.CityID).Scan(&active)
 	if errors.Is(err, sql.ErrNoRows) {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrRegistrationInvalid
 	}
@@ -224,7 +244,7 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrRegistrationClosed
 	}
 	var currentVersion int64
-	err = tx.QueryRowContext(ctx, `SELECT version FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policies
+	err = tx.QueryRowContext(ctx, `SELECT version FROM store_registration_policies
         WHERE city_id=$1 AND relation=$2 FOR UPDATE`, change.CityID, change.Relation).Scan(&currentVersion)
 	if err != nil && !errors.Is(err, sql.ErrNoRows) {
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrStoreOwnerUnavailable
@@ -233,15 +253,15 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrPolicyVersionConflict
 	}
 	var recordedText string
-	err = tx.QueryRowContext(ctx, "SELECT body FROM "+pq.QuoteIdentifier(schema)+".store_registration_terms WHERE version=$1 FOR SHARE",
+	err = tx.QueryRowContext(ctx, "SELECT body FROM store_registration_terms WHERE version=$1 FOR SHARE",
 		change.TermsVersion).Scan(&recordedText)
 	if errors.Is(err, sql.ErrNoRows) {
-		_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(schema)+`.store_registration_terms(version,body)
+		_, err = tx.ExecContext(ctx, `INSERT INTO store_registration_terms(version,body)
             VALUES($1,$2) ON CONFLICT (version) DO NOTHING`, change.TermsVersion, change.TermsText)
 		if err != nil {
 			return StoreRegistrationPolicyResult{}, storeaccess.ErrUnknownResult
 		}
-		err = tx.QueryRowContext(ctx, "SELECT body FROM "+pq.QuoteIdentifier(schema)+".store_registration_terms WHERE version=$1",
+		err = tx.QueryRowContext(ctx, "SELECT body FROM store_registration_terms WHERE version=$1",
 			change.TermsVersion).Scan(&recordedText)
 	}
 	if err != nil {
@@ -252,12 +272,12 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 	}
 	resultVersion := currentVersion + 1
 	if currentVersion == 0 {
-		_, err = tx.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(schema)+`.store_registration_policies
+		_, err = tx.ExecContext(ctx, `INSERT INTO store_registration_policies
             (city_id,relation,version,enabled,terms_version,changed_by_actor,change_reason)
             VALUES($1,$2,$3,$4,$5,$6,$7)`,
 			change.CityID, change.Relation, resultVersion, change.Enabled, change.TermsVersion, actorID, change.Reason)
 	} else {
-		_, err = tx.ExecContext(ctx, `UPDATE `+pq.QuoteIdentifier(schema)+`.store_registration_policies SET version=$3,enabled=$4,
+		_, err = tx.ExecContext(ctx, `UPDATE store_registration_policies SET version=$3,enabled=$4,
             terms_version=$5,changed_by_actor=$6,change_reason=$7,updated_at=now()
             WHERE city_id=$1 AND relation=$2`,
 			change.CityID, change.Relation, resultVersion, change.Enabled, change.TermsVersion, actorID, change.Reason)
@@ -266,7 +286,7 @@ func applyRegistrationPolicyTx(ctx context.Context, tx *sql.Tx, schema, actorID 
 		return StoreRegistrationPolicyResult{}, storeaccess.ErrUnknownResult
 	}
 	var appliedAt time.Time
-	err = tx.QueryRowContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands
+	err = tx.QueryRowContext(ctx, `INSERT INTO store_registration_policy_commands
         (actor_id,operation_id,request_hash,city_id,relation,result_version,enabled,terms_version,change_reason)
         VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9) RETURNING applied_at`,
 		actorID, change.OperationID, fingerprint, change.CityID, change.Relation, resultVersion,

@@ -7,7 +7,6 @@ import (
 	"os"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/lib/pq"
 )
 
 // SeedFreshSyntheticRegistration initializes empty synthetic registration
@@ -25,22 +24,25 @@ func SeedFreshSyntheticRegistration(ctx context.Context, tx *sql.Tx, schema stri
 			(database == ownerschema.RegressionDatabase && role == ownerschema.RegressionOwnerRole)) {
 		return errors.New("synthetic registration bootstrap database denied")
 	}
-	var empty bool
-	if err := tx.QueryRowContext(ctx, `SELECT NOT (
-		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.service_cities) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.verticals) OR
-		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.stores) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_terms) OR
-		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policies) OR EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands) OR
-		EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_commands))`).Scan(&empty); err != nil || !empty {
-		return errors.New("synthetic registration bootstrap requires empty owner registries")
-	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(schema)+".service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')"); err != nil {
+	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
 		return err
 	}
-	if _, err := tx.ExecContext(ctx, "INSERT INTO "+pq.QuoteIdentifier(schema)+".verticals(id,active) VALUES('grocery',true)"); err != nil {
+	var empty bool
+	if err := tx.QueryRowContext(ctx, `SELECT NOT (
+		EXISTS(SELECT 1 FROM service_cities) OR EXISTS(SELECT 1 FROM verticals) OR
+		EXISTS(SELECT 1 FROM stores) OR EXISTS(SELECT 1 FROM store_registration_terms) OR
+		EXISTS(SELECT 1 FROM store_registration_policies) OR EXISTS(SELECT 1 FROM store_registration_policy_commands) OR
+		EXISTS(SELECT 1 FROM store_registration_commands))`).Scan(&empty); err != nil || !empty {
+		return errors.New("synthetic registration bootstrap requires empty owner registries")
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO service_cities(id,active,timezone_name) VALUES('sanaa',true,'Asia/Aden')"); err != nil {
+		return err
+	}
+	if _, err := tx.ExecContext(ctx, "INSERT INTO verticals(id,active) VALUES('grocery',true)"); err != nil {
 		return err
 	}
 	for _, relation := range []string{"MARKETPLACE", "DIRECT"} {
-		_, err := applyRegistrationPolicyTx(ctx, tx, schema, syntheticRegistrationActor, syntheticRegistrationChange(relation))
+		_, err := applyRegistrationPolicyTx(ctx, tx, syntheticRegistrationActor, syntheticRegistrationChange(relation))
 		if err != nil {
 			return err
 		}
@@ -93,7 +95,7 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 			return errors.New("synthetic reference initialization requires the isolated live owner")
 		}
 		var revision int64
-		if err = tx.QueryRowContext(ctx, "SELECT revision FROM "+pq.QuoteIdentifier(schema)+".public_revision WHERE singleton FOR UPDATE").Scan(&revision); err != nil {
+		if err = tx.QueryRowContext(ctx, "SELECT revision FROM dsh_test_dev.public_revision WHERE singleton FOR UPDATE").Scan(&revision); err != nil {
 			return err
 		}
 		if revision != 0 {
@@ -102,23 +104,26 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 		if err = SeedFreshSyntheticRegistration(ctx, tx, schema); err != nil {
 			return err
 		}
-		if _, err = tx.ExecContext(ctx, "SELECT "+pq.QuoteIdentifier(schema)+".advance_public_revision()"); err != nil {
+		if _, err = tx.ExecContext(ctx, "SELECT advance_public_revision()"); err != nil {
 			return err
 		}
 		return tx.Commit()
 	}
+	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
+		return err
+	}
 	var activeCity, activeVertical bool
-	if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".service_cities WHERE id='sanaa' FOR SHARE").Scan(&activeCity); err != nil || !activeCity {
+	if err = tx.QueryRowContext(ctx, "SELECT active FROM service_cities WHERE id='sanaa' FOR SHARE").Scan(&activeCity); err != nil || !activeCity {
 		return errors.New("development registration requires active Sanaa reference data")
 	}
-	if err = tx.QueryRowContext(ctx, "SELECT active FROM "+pq.QuoteIdentifier(schema)+".verticals WHERE id='grocery' FOR SHARE").Scan(&activeVertical); err != nil || !activeVertical {
+	if err = tx.QueryRowContext(ctx, "SELECT active FROM verticals WHERE id='grocery' FOR SHARE").Scan(&activeVertical); err != nil || !activeVertical {
 		return errors.New("development registration requires active grocery reference data")
 	}
 	for _, relation := range relations {
 		var exists, history bool
 		if err = tx.QueryRowContext(ctx, `SELECT
-			EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policies WHERE city_id='sanaa' AND relation=$1),
-			EXISTS(SELECT 1 FROM `+pq.QuoteIdentifier(schema)+`.store_registration_policy_commands WHERE city_id='sanaa' AND relation=$1)`,
+			EXISTS(SELECT 1 FROM store_registration_policies WHERE city_id='sanaa' AND relation=$1),
+			EXISTS(SELECT 1 FROM store_registration_policy_commands WHERE city_id='sanaa' AND relation=$1)`,
 			relation).Scan(&exists, &history); err != nil {
 			return err
 		}
@@ -128,7 +133,7 @@ func SeedDevelopmentRegistration(ctx context.Context, db *sql.DB, schema string)
 		if history {
 			return errors.New("missing registration policy has retained command history")
 		}
-		if _, err = applyRegistrationPolicyTx(ctx, tx, schema, syntheticRegistrationActor, syntheticRegistrationChange(relation)); err != nil {
+		if _, err = applyRegistrationPolicyTx(ctx, tx, syntheticRegistrationActor, syntheticRegistrationChange(relation)); err != nil {
 			return err
 		}
 	}

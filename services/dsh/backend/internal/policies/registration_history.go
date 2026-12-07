@@ -10,7 +10,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // Registration policy audit is sourced exclusively from immutable DSH commands.
@@ -38,12 +37,14 @@ func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
 		limit < 1 || limit > 50 || before < 0 {
 		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrRegistrationInvalid
 	}
-	if s == nil || s.db == nil {
-		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
+	tx, err := s.beginRegistrationPolicy(ctx, false)
+	if err != nil {
+		return StoreRegistrationPolicyHistoryPage{}, err
 	}
-	rows, err := s.db.QueryContext(ctx, `SELECT c.city_id,c.relation,c.result_version,c.enabled,c.terms_version,
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT c.city_id,c.relation,c.result_version,c.enabled,c.terms_version,
 			c.actor_id,c.change_reason,c.applied_at
-		FROM `+pq.QuoteIdentifier(s.schema)+`.store_registration_policy_commands c
+		FROM store_registration_policy_commands c
 		WHERE c.city_id=$1 AND c.relation=$2
 		  AND ($3::bigint=0 OR c.result_version<$3)
 		ORDER BY c.result_version DESC LIMIT $4`, cityID, relation, before, limit+1)
@@ -80,6 +81,9 @@ func (s *PostgresPolicySource) ReadRegistrationPolicyHistory(
 	scanErr := rows.Err()
 	closeErr := rows.Close()
 	if err != nil || scanErr != nil || closeErr != nil {
+		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err := tx.Commit(); err != nil {
 		return StoreRegistrationPolicyHistoryPage{}, storeaccess.ErrStoreOwnerUnavailable
 	}
 	return result, nil
