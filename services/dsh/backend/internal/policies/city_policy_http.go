@@ -226,16 +226,14 @@ func (a policyAuthority) resolve(r *http.Request) (string, error) {
 		return "", identityaccess.ErrForbidden
 	}
 	if !browser {
-		for _, permission := range permissions {
-			if err = a.identity.RequireOperatorPermission(r.Context(), token, actor.Subject, permission); err != nil {
-				switch {
-				case errors.Is(err, identityaccess.ErrIdentityUnavailable):
-					return "", identityaccess.ErrIdentityUnavailable
-				case errors.Is(err, identityaccess.ErrUnauthorized):
-					return "", identityaccess.ErrUnauthorized
-				default:
-					return "", identityaccess.ErrForbidden
-				}
+		if err = identityaccess.RequireOperatorPermissions(r.Context(), a.identity, token, actor.Subject, permissions); err != nil {
+			switch {
+			case errors.Is(err, identityaccess.ErrIdentityUnavailable):
+				return "", identityaccess.ErrIdentityUnavailable
+			case errors.Is(err, identityaccess.ErrUnauthorized):
+				return "", identityaccess.ErrUnauthorized
+			default:
+				return "", identityaccess.ErrForbidden
 			}
 		}
 	}

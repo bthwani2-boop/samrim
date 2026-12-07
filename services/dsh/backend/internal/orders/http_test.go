@@ -87,11 +87,16 @@ func TestOrderReadMissingOwnerConfiguration(t *testing.T) {
 
 type operationsIdentity struct {
 	orderIdentity
-	check func(string, string, string) error
+	check    func(string, string, string) error
+	checkSet func(string, string, []string) error
 }
 
 func (i operationsIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
 	return i.check(token, actor, permission)
+}
+
+func (i operationsIdentity) RequireOperatorPermissions(_ context.Context, token, actor string, scopes []string) error {
+	return i.checkSet(token, actor, scopes)
 }
 
 func TestOrderPreparationRequiresCurrentOperationsPermission(t *testing.T) {
@@ -283,24 +288,21 @@ func TestStageTargetReadAdmission(t *testing.T) {
 		{name: "merchant denied", method: "GET", path: path, token: token, role: identityaccess.MerchantRole, want: 403},
 		{name: "captain denied", method: "GET", path: path, token: token, role: identityaccess.CaptainRole, want: 403},
 		{name: "missing platform policies", method: "GET", path: path, token: token, role: identityaccess.OperatorRole, denyAt: 1, want: 403, checks: 1},
-		{name: "missing operations", method: "GET", path: path + "?version=1", token: token, role: identityaccess.OperatorRole, denyAt: 2, want: 403, checks: 2},
+		{name: "missing operations", method: "GET", path: path + "?version=1", token: token, role: identityaccess.OperatorRole, denyAt: 2, want: 403, checks: 1},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			checks := 0
 			identity := operationsIdentity{orderIdentity: func(context.Context, string) (identityaccess.VerifiedActor, error) {
 				return identityaccess.VerifiedActor{Subject: "stage-operator", Role: tc.role}, nil
-			}, check: func(gotToken, actor, permission string) error {
-				expected := []string{"platform_policies", "operations"}
-				if checks >= len(expected) || gotToken != token || actor != "stage-operator" || permission != expected[checks] {
-					t.Fatalf("unexpected permission check %q", permission)
-				}
+			}, check: func(string, string, string) error { t.Fatal("split grant read"); return identityaccess.ErrForbidden }, checkSet: func(gotToken, actor string, scopes []string) error {
 				checks++
-				if checks == tc.denyAt {
+				if gotToken != token || actor != "stage-operator" || len(scopes) != 2 || scopes[0] != "platform_policies" || scopes[1] != "operations" {
+					t.Fatalf("unexpected compound decision %v", scopes)
+				}
+				if tc.denyAt != 0 {
 					return identityaccess.ErrForbidden
 				}
-				if checks >= tc.checks {
-					t.Fatal("permission check should have been denied before storage")
-				}
+				t.Fatal("permission check should have been denied before storage")
 				return nil
 			}}
 			mux := http.NewServeMux()

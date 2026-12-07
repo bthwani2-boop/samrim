@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 413efe8495666566b882bd51198ccc40eceab5ed88dd11d5131c7e294d2b45b9
+// Normalized OpenAPI SHA-256: ce692ce5ec6572dba972d149ca4f5052cdfefac6aeaf7abb3f03467f26d1f994
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -21,6 +21,7 @@ export const identityOperations = {
   getBrowserOperatorAccess: { method: "GET", path: "/v1/browser/operators/me/access" },
   getBrowserSession: { method: "GET", path: "/v1/browser/sessions/current" },
   getEffectiveOperatorPermission: { method: "GET", path: "/v1/operators/me/permissions/{permission}" },
+  getEffectiveOperatorPermissionSet: { method: "GET", path: "/v1/operators/me/permission-sets/{permissions}" },
   getIdentityDevelopmentHealth: { method: "GET", path: "/health" },
   getVerifiedIdentitySession: { method: "GET", path: "/v1/sessions/current" },
   issueBrowserOwnerGrant: { method: "POST", path: "/v1/browser/sessions/owner-grant" },

@@ -73,6 +73,57 @@ paths:
           content:
             application/json:
               schema: {$ref: ../identity.openapi.yaml#/components/schemas/MethodNotAllowed}
+  /v1/operators/me/permission-sets/{permissions}:
+    get:
+      operationId: getEffectiveOperatorPermissionSet
+      summary: Read all required active Operator permissions in one owner snapshot
+      description: >-
+        Verify the same bearer, current actor and role epoch, and every requested
+        permission in one repeatable-read transaction. No partial approval or
+        permission mutation. Successful evidence echoes the exact ordered set.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: permissions
+          in: path
+          required: true
+          style: simple
+          explode: false
+          schema:
+            type: array
+            minItems: 2
+            maxItems: 7
+            uniqueItems: true
+            items:
+              type: string
+              enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
+      responses:
+        '200':
+          description: Every requested permission is active for the verified Operator
+          headers:
+            Cache-Control: {$ref: ../identity.openapi.yaml#/components/headers/NoStore}
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [actorId, permissions]
+                properties:
+                  actorId: { $ref: '../identity.openapi.yaml#/components/schemas/IdentityActorId' }
+                  permissions:
+                    type: array
+                    minItems: 2
+                    maxItems: 7
+                    uniqueItems: true
+                    items:
+                      type: string
+                      enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]
+        '400': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/400'}
+        '401': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/401'}
+        '403': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/403'}
+        '404': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/404'}
+        '503': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/503'}
+        '405': {$ref: '#/paths/~1v1~1operators~1me~1permissions~1{permission}/get/responses/405'}
   /v1/operators/{actorId}/permissions:
     get:
       operationId: reviewOriginalOperatorPermissions

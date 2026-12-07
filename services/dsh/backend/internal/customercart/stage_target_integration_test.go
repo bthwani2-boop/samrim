@@ -21,11 +21,11 @@ import (
 
 type stageTargetProofIdentity struct {
 	orderProofIdentity
-	permission func(string, string, string) error
+	permission func(string, string, []string) error
 }
 
-func (i stageTargetProofIdentity) RequireOperatorPermission(_ context.Context, token, actor, scope string) error {
-	return i.permission(token, actor, scope)
+func (i stageTargetProofIdentity) RequireOperatorPermissions(_ context.Context, token, actor string, scopes []string) error {
+	return i.permission(token, actor, scopes)
 }
 
 func stageTargetReadProof(t *testing.T, db *sql.DB, schema string, operator identityaccess.VerifiedActor, mode orders.FulfillmentMode, stage orders.Stage, version int64, denyAt, wantStatus int) []byte {
@@ -34,13 +34,13 @@ func stageTargetReadProof(t *testing.T, db *sql.DB, schema string, operator iden
 	checks, sessions := 0, 0
 	identity := stageTargetProofIdentity{
 		orderProofIdentity: func() (identityaccess.VerifiedActor, error) { sessions++; return operator, nil },
-		permission: func(received, actor, scope string) error {
+		permission: func(received, actor string, scopes []string) error {
 			expected := []string{"platform_policies", "operations"}
-			if received != token || actor != operator.Subject || scope != expected[checks%2] {
+			if received != token || actor != operator.Subject || !reflect.DeepEqual(scopes, expected) {
 				t.Fatal("incorrect stage target authority")
 			}
 			checks++
-			if checks == denyAt {
+			if denyAt != 0 && checks == (denyAt+1)/2 {
 				return identityaccess.ErrForbidden
 			}
 			return nil
@@ -56,9 +56,9 @@ func stageTargetReadProof(t *testing.T, db *sql.DB, schema string, operator iden
 	r.Header.Set("Authorization", "Bearer "+token)
 	w := httptest.NewRecorder()
 	mux.ServeHTTP(w, r)
-	wantChecks, wantSessions := 4, 2
+	wantChecks, wantSessions := 2, 2
 	if denyAt != 0 {
-		wantChecks, wantSessions = denyAt, (denyAt+1)/2
+		wantChecks, wantSessions = (denyAt+1)/2, (denyAt+1)/2
 	}
 	if w.Code != wantStatus || checks != wantChecks || sessions != wantSessions || w.Header().Get("Cache-Control") != "no-store" {
 		t.Fatalf("stage target read %s: %d %s checks=%d sessions=%d", path, w.Code, w.Body, checks, sessions)

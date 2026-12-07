@@ -39,6 +39,17 @@ func (i *FulfillmentTransportIdentity) RequireOperatorPermission(_ context.Conte
 	return nil
 }
 
+func (i *FulfillmentTransportIdentity) RequireOperatorPermissions(_ context.Context, token, actor string, scopes []string) error {
+	i.Permissions++
+	if token != Bearer("verified") || (actor != "operator-a" && actor != i.SecondActor) || len(scopes) != 2 || scopes[0] != "platform_policies" || (scopes[1] != "operations" && scopes[1] != "merchant") {
+		return identityaccess.ErrForbidden
+	}
+	if i.Resolves == 2 {
+		return i.SecondPermissionErr
+	}
+	return nil
+}
+
 type PolicyPublicationIdentity struct {
 	FulfillmentTransportIdentity
 	Withdrawal string
@@ -58,6 +69,13 @@ func (i *PolicyPublicationIdentity) ResolveCurrentSession(ctx context.Context, t
 		return identityaccess.VerifiedActor{Subject: "operator-b", Role: identityaccess.OperatorRole}, nil
 	}
 	return actor, nil
+}
+
+func (i *PolicyPublicationIdentity) RequireOperatorPermissions(ctx context.Context, token, actor string, scopes []string) error {
+	if i.Resolves >= 3 && i.Withdrawal == "grant" {
+		return identityaccess.ErrForbidden
+	}
+	return i.FulfillmentTransportIdentity.RequireOperatorPermissions(ctx, token, actor, scopes)
 }
 
 func (i *PolicyPublicationIdentity) RequireOperatorPermission(ctx context.Context, token, actor, permission string) error {

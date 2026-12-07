@@ -27,11 +27,25 @@ func TestPrivateVerifierMountsOnlyCartGrantResolution(t *testing.T) {
 		{http.MethodPost, session.OwnerGrantReadPath, grant, 405},
 		{http.MethodPost, session.BrowserOwnerGrantPath, grant, 404},
 		{http.MethodGet, "/v1/sessions/current", grant, 204},
+		{http.MethodGet, "/v1/operators/me/permission-sets/platform_policies,operations", grant, 204},
 	} {
 		reply := httptest.NewRecorder()
 		isolatedVerifierRoutes(verifier, tt.grant).ServeHTTP(reply, httptest.NewRequest(tt.method, tt.path, nil))
 		if reply.Code != tt.want {
 			t.Fatalf("%s %s: status %d, want %d", tt.method, tt.path, reply.Code, tt.want)
+		}
+	}
+}
+
+func TestPrivatePermissionReadMethodsFailClosed(t *testing.T) {
+	h := isolatedVerifierRoutes(session.NewHandler(nil), nil)
+	for _, path := range []string{"/v1/operators/me/permissions/operations", "/v1/operators/me/permission-sets/platform_policies,operations"} {
+		for _, method := range []string{"POST", "PATCH", "DELETE", "HEAD", "OPTIONS"} {
+			w := httptest.NewRecorder()
+			h.ServeHTTP(w, httptest.NewRequest(method, path, nil))
+			if w.Code != 405 || w.Header().Get("Allow") != "GET" || w.Header().Get("Cache-Control") != "no-store" || w.Body.String() != "{\"error\":\"METHOD_NOT_ALLOWED\"}\n" {
+				t.Errorf("%s %s: status=%d headers=%v body=%s", method, path, w.Code, w.Header(), w.Body.String())
+			}
 		}
 	}
 }

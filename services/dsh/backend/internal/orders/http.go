@@ -136,15 +136,8 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 			return identityaccess.VerifiedActor{}, false
 		}
-		permissions, ok := identity.(operationsPermissionReader)
-		if !ok {
-			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		if !admitOrderIdentityResult(ctx, w, identityaccess.RequireOperatorPermissions(ctx, identity, credential.token, actor.Subject, []string{"platform_policies", "operations"})) {
 			return identityaccess.VerifiedActor{}, false
-		}
-		for _, permission := range []string{"platform_policies", "operations"} {
-			if !admitOrderIdentityResult(ctx, w, permissions.RequireOperatorPermission(ctx, credential.token, actor.Subject, permission)) {
-				return identityaccess.VerifiedActor{}, false
-			}
 		}
 		return actor, true
 	}

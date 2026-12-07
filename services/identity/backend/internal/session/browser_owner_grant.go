@@ -105,7 +105,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		return
 	}
 	if scope.role == "operator" {
-		permission, err := h.owner.lookupPermissions(ctx, *credentials.access, operation.permissions)
+		permission, err := h.owner.LookupPermissions(ctx, *credentials.access, operation.permissions)
 		if err != nil {
 			browserFailure(w, err)
 			return
@@ -191,7 +191,7 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if role == "operator" {
-		permission, err := h.owner.lookupPermissions(ctx, digest, operation.permissions)
+		permission, err := h.owner.LookupPermissions(ctx, digest, operation.permissions)
 		if errors.Is(err, ErrUnauthorized) {
 			deny()
 			return

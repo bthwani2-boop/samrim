@@ -20,11 +20,17 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	isSession := r.URL.Path == "/v1/sessions/current"
 	isMerchantAdmission := r.URL.Path == "/v1/actors/me/merchant-role"
 	isMerchantReentry := r.URL.Path == "/v1/actors/me/merchant-session"
+	const setPath = "/v1/operators/me/permission-sets/"
+	var permissions []string
+	isSet := strings.HasPrefix(r.URL.Path, setPath)
+	if isSet {
+		permissions = strings.Split(strings.TrimPrefix(r.URL.Path, setPath), ",")
+	}
 	permission := ""
 	if strings.HasPrefix(r.URL.Path, permissionPath) {
 		permission = strings.TrimPrefix(r.URL.Path, permissionPath)
 	}
-	if !isSession && !isMerchantAdmission && !isMerchantReentry && !isOperatorPermission(permission) {
+	if !isSession && !isMerchantAdmission && !isMerchantReentry && !isOperatorPermission(permission) && !(isSet && len(permissions) >= 2 && validOperatorPermissions(permissions)) {
 		respond(w, http.StatusNotFound, map[string]string{"error": "NOT_FOUND"})
 		return
 	}
@@ -67,6 +73,8 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		err = h.verifier.Revoke(ctx, authorization)
 	} else if isSession {
 		principal, err = h.verifier.Verify(ctx, authorization)
+	} else if isSet {
+		principal, err = h.verifier.VerifyPermissions(ctx, authorization, permissions)
 	} else {
 		principal, err = h.verifier.VerifyPermission(ctx, authorization, permission)
 	}
@@ -103,6 +111,11 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		w.WriteHeader(http.StatusNoContent)
 	} else if isSession {
 		respond(w, http.StatusOK, principal)
+	} else if isSet {
+		respond(w, http.StatusOK, struct {
+			ActorID     string   `json:"actorId"`
+			Permissions []string `json:"permissions"`
+		}{principal.ActorID, permissions})
 	} else {
 		respond(w, http.StatusOK, struct {
 			ActorID    string `json:"actorId"`

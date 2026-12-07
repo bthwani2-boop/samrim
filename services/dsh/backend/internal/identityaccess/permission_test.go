@@ -1,6 +1,7 @@
 package identityaccess
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -138,5 +139,73 @@ func TestUnadmittedDSHGrantNeverDispatched(t *testing.T) {
 	}
 	if calls.Load() != 0 {
 		t.Fatalf("invalid local input crossed the owner boundary %d times", calls.Load())
+	}
+}
+
+func TestCompoundPermissionOwnerEvidence(t *testing.T) {
+	for _, tc := range []struct {
+		name, body string
+		status     int
+		want       error
+	}{
+		{"exact", `{"actorId":"operator-a","permissions":["platform_policies","operations"]}`, 200, nil},
+		{"missing", `{"actorId":"operator-a","permissions":["platform_policies"]}`, 200, ErrIdentityUnavailable},
+		{"foreign", `{"actorId":"operator-b","permissions":["platform_policies","operations"]}`, 200, ErrForbidden},
+		{"reordered", `{"actorId":"operator-a","permissions":["operations","platform_policies"]}`, 200, ErrForbidden},
+		{"duplicate", `{"actorId":"operator-a","permissions":["operations","operations"]}`, 200, ErrIdentityUnavailable},
+		{"unknown scope", `{"actorId":"operator-a","permissions":["operations","unknown"]}`, 200, ErrIdentityUnavailable},
+		{"unknown field", `{"actorId":"operator-a","permissions":["platform_policies","operations"],"extra":true}`, 200, ErrIdentityUnavailable},
+		{"denied", `{"error":"FORBIDDEN"}`, 403, ErrForbidden},
+		{"revoked", `{"error":"UNAUTHORIZED"}`, 401, ErrUnauthorized},
+		{"unavailable", `{"error":"OWNER_UNAVAILABLE"}`, 503, ErrIdentityUnavailable},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var calls atomic.Int32
+			owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+				calls.Add(1)
+				if r.URL.Path != "/v1/operators/me/permission-sets/platform_policies,operations" || r.Method != "GET" || r.Header.Get("Authorization") != "Bearer "+fixtureBearer() {
+					t.Error("incorrect compound owner request")
+				}
+				w.Header().Set("Cache-Control", "no-store")
+				w.Header().Set("Content-Type", "application/json")
+				if tc.status == 401 {
+					w.Header().Set("WWW-Authenticate", `Bearer realm="identity"`)
+				}
+				w.WriteHeader(tc.status)
+				fmt.Fprint(w, tc.body)
+			}))
+			defer owner.Close()
+			client, err := NewIdentitySessionHTTP(owner.URL)
+			if err != nil {
+				t.Fatal(err)
+			}
+			if got := RequireOperatorPermissions(t.Context(), client, fixtureBearer(), "operator-a", []string{"platform_policies", "operations"}); got != tc.want {
+				t.Fatalf("got %v want %v", got, tc.want)
+			}
+			if calls.Load() != 1 {
+				t.Fatal("not exactly one owner request")
+			}
+			for _, scopes := range [][]string{{"operations", "operations"}, {"operations", "marketing"}, {"operations", "../finance"}} {
+				if got := RequireOperatorPermissions(t.Context(), client, fixtureBearer(), "operator-a", scopes); got != ErrForbidden {
+					t.Fatalf("invalid scopes admitted: %v", got)
+				}
+			}
+			if calls.Load() != 1 {
+				t.Fatal("invalid scopes reached owner")
+			}
+		})
+	}
+}
+
+type singleOnlyPermissionProof struct{ calls int }
+
+func (p *singleOnlyPermissionProof) RequireOperatorPermission(_ context.Context, _, _, _ string) error {
+	p.calls++
+	return nil
+}
+func TestCompoundPermissionNeverFallsBackToSplitReads(t *testing.T) {
+	p := &singleOnlyPermissionProof{}
+	if got := RequireOperatorPermissions(t.Context(), p, fixtureBearer(), "operator-a", []string{"platform_policies", "operations"}); got != ErrIdentityUnavailable || p.calls != 0 {
+		t.Fatalf("split fallback: %v calls=%d", got, p.calls)
 	}
 }

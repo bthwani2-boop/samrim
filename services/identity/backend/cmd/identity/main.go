@@ -275,7 +275,8 @@ func runIdentity(verifyOnly bool) error {
 func isolatedVerifierRoutes(verifier, browserSession http.Handler) http.Handler {
 	routes := http.NewServeMux()
 	routes.Handle("GET /v1/sessions/current", verifier)
-	routes.Handle("GET /v1/operators/me/permissions/{permission}", verifier)
+	routes.Handle("/v1/operators/me/permissions/{permission}", verifier)
+	routes.Handle("/v1/operators/me/permission-sets/{permissions}", verifier)
 	if browserSession != nil {
 		routes.Handle("GET "+session.OwnerGrantReadPath, browserSession)
 	}

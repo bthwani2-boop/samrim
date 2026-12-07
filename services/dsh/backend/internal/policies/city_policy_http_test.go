@@ -35,6 +35,16 @@ func (x policyTestIdentity) RequireOperatorPermission(_ context.Context, _ strin
 	return nil
 }
 
+func (x policyTestIdentity) RequireOperatorPermissions(ctx context.Context, token, actor string, scopes []string) error {
+	if len(scopes) != 2 || scopes[0] != "platform_policies" || (scopes[1] != "operations" && scopes[1] != "merchant") {
+		return identityaccess.ErrForbidden
+	}
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole {
+		return identityaccess.ErrForbidden
+	}
+	return nil
+}
+
 type recordedCityPolicyReader struct {
 	reads int
 	value CityPolicy

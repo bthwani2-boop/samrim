@@ -81,6 +81,8 @@ paths:
     $ref: './paths/operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery'
   /v1/operators/me/permissions/{permission}:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1me~1permissions~1{permission}'
+  /v1/operators/me/permission-sets/{permissions}:
+    $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1me~1permission-sets~1{permissions}'
   /v1/operators/{actorId}/permissions:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions'
   /v1/operators/{actorId}/permissions/{permission}:

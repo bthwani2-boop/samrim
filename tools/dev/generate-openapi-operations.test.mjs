@@ -183,6 +183,7 @@ const retainedOperations = {
     ["finishInitialOperatorPasskeyRegistration", "POST", "/v1/operators/passkey/bootstrap"],
     ["finishOperatorPasskeyAuthentication", "POST", "/v1/operators/passkey/authentication"],
     ["getEffectiveOperatorPermission", "GET", "/v1/operators/me/permissions/{permission}"],
+    ["getEffectiveOperatorPermissionSet", "GET", "/v1/operators/me/permission-sets/{permissions}"],
     ["getIdentityDevelopmentHealth", "GET", "/health"],
     ["getVerifiedIdentitySession", "GET", "/v1/sessions/current"],
     ["issueCustomerPhoneChallenge", "POST", "/v1/customer-auth/phone-challenges"],
@@ -801,6 +802,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
+    "/v1/operators/me/permission-sets/{permissions}": "GET",
   };
   const gaps = [];
   for (const [route, item] of Object.entries(main.paths)) {

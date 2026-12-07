@@ -84,6 +84,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 
 	routes := http.NewServeMux()
 	routes.Handle("GET /v1/operators/me/permissions/{permission}", NewHandler(NewVerifier(reader)))
+	routes.Handle("GET /v1/operators/me/permission-sets/{permissions}", NewHandler(NewVerifier(reader)))
 	routes.Handle("GET /v1/operators/{actorId}/permissions", NewOperatorPermissionReviewHandler(reader, true))
 	routes.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}", NewOperatorPermissionManagementHandler(reader))
 	srv := httptest.NewServer(routes)
@@ -621,10 +622,42 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 				t.Fatal(e)
 			}
 			for _, scopes := range [][]string{{"platform_policies", domain}, {domain, "platform_policies"}} {
-				got, e := reader.lookupPermissions(ctx, digest, scopes)
+				got, e := reader.LookupPermissions(ctx, digest, scopes)
 				if !errors.Is(e, want) || (want == nil && (got.ActorID != actor || got.Role != "operator")) {
 					t.Fatalf("%s compound decision %v principal=%+v error=%v want=%v", domain, scopes, got, e, want)
 				}
+				req, e := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/operators/me/permission-sets/"+strings.Join(scopes, ","), nil)
+				if e != nil {
+					t.Fatal(e)
+				}
+				req.Header.Set("Authorization", "Bearer "+bearer)
+				resp, e := client.Do(req)
+				if e != nil {
+					t.Fatal(e)
+				}
+				expected := http.StatusOK
+				switch want {
+				case ErrUnauthorized:
+					expected = http.StatusUnauthorized
+				case ErrForbidden:
+					expected = http.StatusForbidden
+				}
+				if resp.StatusCode != expected || resp.Header.Get("Cache-Control") != "no-store" {
+					resp.Body.Close()
+					t.Fatalf("compound HTTP status=%d want=%d", resp.StatusCode, expected)
+				}
+				if expected == http.StatusOK {
+					var evidence struct {
+						ActorID     string   `json:"actorId"`
+						Permissions []string `json:"permissions"`
+					}
+					e = json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&evidence)
+					if e != nil || evidence.ActorID != actor || strings.Join(evidence.Permissions, ",") != strings.Join(scopes, ",") {
+						resp.Body.Close()
+						t.Fatalf("incorrect compound HTTP receipt: %+v %v", evidence, e)
+					}
+				}
+				resp.Body.Close()
 			}
 		}
 		change("platform_policies", "ACTIVE", 0)

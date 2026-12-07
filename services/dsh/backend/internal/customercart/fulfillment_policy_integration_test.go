@@ -36,6 +36,13 @@ func (fulfillmentPolicySession) RequireOperatorPermission(_ context.Context, tok
 	return identityaccess.ErrForbidden
 }
 
+func (fulfillmentPolicySession) RequireOperatorPermissions(_ context.Context, token, actor string, scopes []string) error {
+	if token == testfixture.Bearer("operator") && actor == "operator-a" && len(scopes) == 2 && scopes[0] == "platform_policies" && scopes[1] == "operations" {
+		return nil
+	}
+	return identityaccess.ErrForbidden
+}
+
 // Construct the actual representation: reads have neither a body nor
 // representation metadata; JSON commands retain their explicit media type.
 func fulfillmentPolicyFixtureRequest(method, relation, token, body string) *http.Request {

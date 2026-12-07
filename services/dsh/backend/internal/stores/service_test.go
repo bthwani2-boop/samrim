@@ -33,6 +33,18 @@ func (x fakeIdentity) RequireOperatorPermission(_ context.Context, _ string, act
 	return nil
 }
 
+func (x fakeIdentity) RequireOperatorPermissions(_ context.Context, _, actor string, scopes []string) error {
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || len(scopes) != 2 || scopes[0] == scopes[1] {
+		return identityaccess.ErrForbidden
+	}
+	for _, scope := range scopes {
+		if scope == "" || (x.permission != scope && x.additionalPermission != scope) {
+			return identityaccess.ErrForbidden
+		}
+	}
+	return nil
+}
+
 type fakeGrant struct {
 	denied              bool
 	unavailable         bool
