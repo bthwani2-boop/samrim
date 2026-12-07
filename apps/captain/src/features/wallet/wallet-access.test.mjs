@@ -17,7 +17,7 @@ function harness(t) {
   const owner = createCaptainWalletAccess(standing, (expected, signal) =>
     new Promise((resolve, reject) => requests.push({ expected, signal, resolve, reject })),
     (expected, cursor, signal) => new Promise((resolve, reject) => pages.push({ expected, cursor, signal, resolve, reject })));
-  const focus = owner.focus(false);
+  const focus = owner.focus(false, () => true);
   t.after(() => focus.dispose());
   return { owner, requests, focus, pages };
 }
@@ -258,7 +258,7 @@ test("wallet presentation rejects a corrupt operation clock even with a supplied
       const requests = [];
       const owner = createCaptainWalletAccess(standing, (_expected, signal) =>
         new Promise(resolve => requests.push({ signal, resolve })), async () => assert.fail("unexpected page"), () => now);
-      const focus = owner.focus(true);
+      const focus = owner.focus(true, () => true);
       child.after(() => focus.dispose());
       assert.equal(requests.length, 1);
       mono = invalid;

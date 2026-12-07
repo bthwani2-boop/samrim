@@ -35,7 +35,7 @@ export function createCaptainProtectedAccess(port: Port) {
     for (const notify of listeners) notify();
   }
   function getSnapshot(): CaptainRouteAccess {
-    return snapshot.kind === "allowed" && (!lifetime.isLive(snapshot.expiresAt) || !hasActiveCaptainSession(snapshot.session)) ? initial : snapshot;
+    return !lifetime.visible() || (snapshot.kind === "allowed" && (!lifetime.isLive(snapshot.expiresAt) || !hasActiveCaptainSession(snapshot.session))) ? initial : snapshot;
   }
   function unavailable() {
     lifetime.clearExpiry();

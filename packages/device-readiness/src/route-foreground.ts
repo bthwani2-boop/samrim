@@ -6,7 +6,7 @@ type NativeState = {
 };
 type ForegroundOwner = Readonly<{ sync(): void; hide(): void; stop(): void }>;
 type RouteFocusOwner = {
-  focus(active: boolean): { setActive(active: boolean): void; dispose(): void };
+  focus(active: boolean, admit: () => boolean): { setActive(active: boolean): void; dispose(): void };
 };
 
 /** One route-scoped interaction boundary. The caller owns data and recovery.
@@ -147,8 +147,8 @@ export function bindRouteForeground(
 
 /** Adapt a route-scoped interaction owner to the single foreground boundary. */
 export function bindRouteFocus(platform: string, native: NativeState, owner: RouteFocusOwner): () => void {
-  return bindRouteForeground(platform, native, () => {
-    const scope = owner.focus(false);
+  return bindRouteForeground(platform, native, active => {
+    const scope = owner.focus(false, active);
     return {
       sync: () => scope.setActive(true),
       hide: () => scope.setActive(false),

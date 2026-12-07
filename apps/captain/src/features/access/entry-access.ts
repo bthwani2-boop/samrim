@@ -83,7 +83,7 @@ export function createCaptainEntryAccess(port: Port) {
     return at !== null && lifetime.isLive(at) && hasActiveCaptainSession(session);
   }
   function getSnapshot() {
-    return sessionLive(snapshot) ? snapshot : initial;
+    return lifetime.visible() && sessionLive(snapshot) ? snapshot : initial;
   }
   function isGuest(value: EntryAccess) {
     return value.admission?.enabled && value.admission.session === null;

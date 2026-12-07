@@ -4,7 +4,7 @@ type Idle = Readonly<{ kind: "checking" }> | Readonly<{ kind: "opening" }>;
 type Failed = Readonly<{ kind: "unavailable" }> | Readonly<{ kind: "settings-failed" }>;
 type Ready = Readonly<{ kind: "ready" }>;
 export type Reading<R extends Ready> = Idle | Failed | R;
-type Scope = { active: boolean; revision: number; cancelRead: (() => void) | null };
+type Scope = { active: boolean; admit: () => boolean; revision: number; cancelRead: (() => void) | null };
 
 type ReadinessPort<R extends Ready> = Readonly<{
   supported: boolean;
@@ -30,8 +30,28 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
     for (const notify of listeners) notify();
   }
 
+  function visible(scope: Scope) {
+    return current === scope && scope.active && scope.admit();
+  }
+
+  function deactivate(scope: Scope) {
+    if (current !== scope || !scope.active) return;
+    scope.active = false;
+    scope.revision++;
+    scope.cancelRead?.();
+    publish(initial);
+  }
+
+  // Observing a live platform denial retires the generation, even before its
+  // event arrives. A subsequent sync must acquire fresh permission facts.
+  function admitted(scope: Scope) {
+    if (visible(scope)) return true;
+    deactivate(scope);
+    return false;
+  }
+
   async function read(scope: Scope) {
-    if (current !== scope || !scope.active || pending || scope.cancelRead) return;
+    if (!admitted(scope) || pending || scope.cancelRead) return;
     return new Promise<void>(resolve => {
       const deadline = createHttpDeadline(readDeadlineMs);
       const finish = (next: Reading<R> | null) => {
@@ -40,7 +60,7 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
         clearTimeout(timer);
         // Timer delivery may lag behind native completion. Elapsed time, not
         // the timer callback, determines whether the receipt remains admissible.
-        if (next !== null) publish(deadline.remaining() > 0 ? next : { kind: "unavailable" });
+        if (next !== null && admitted(scope)) publish(deadline.remaining() > 0 ? next : { kind: "unavailable" });
         resolve();
       };
       const cancel = () => finish(null);
@@ -48,28 +68,29 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
       scope.cancelRead = cancel;
       publish(initial);
       // Publishing may synchronously retire the scope. Never start a retired read.
-      if (scope.cancelRead === cancel) {
+      if (scope.cancelRead === cancel && admitted(scope)) {
         if (deadline.remaining() <= 0) finish({ kind: "unavailable" });
         else void port.read().then(finish, () => finish({ kind: "unavailable" }));
       }
     });
   }
 
-  function focus(active: boolean) {
+  function focus(active: boolean, admit: () => boolean) {
     current?.cancelRead?.();
-    const scope: Scope = { active: port.supported && active, revision: 0, cancelRead: null };
+    const scope: Scope = { active: port.supported && active && admit(), admit, revision: 0, cancelRead: null };
     current = scope;
     publish(scope.active && pending ? port.busy : initial);
     if (scope.active) void read(scope);
     return {
       setActive(next: boolean) {
-        const enabled = port.supported && next;
-        if (current !== scope || scope.active === enabled) return;
-        scope.cancelRead?.();
-        scope.active = enabled;
+        if (current !== scope) return;
+        const enabled = port.supported && next && scope.admit();
+        if (!enabled) { deactivate(scope); return; }
+        if (scope.active) return;
+        scope.active = true;
         scope.revision++;
-        publish(scope.active && pending ? port.busy : initial);
-        if (enabled) void read(scope);
+        publish(pending ? port.busy : initial);
+        void read(scope);
       },
       dispose() {
         if (current !== scope) return;
@@ -83,8 +104,9 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   }
 
   function actionable(expected: Reading<R>) {
-    return current?.active && !pending && reading === expected &&
-      reading.kind !== "checking" && reading.kind !== "opening" ? current : null;
+    const scope = current;
+    return scope && admitted(scope) && !pending && reading === expected &&
+      reading.kind !== "checking" && reading.kind !== "opening" ? scope : null;
   }
 
   async function refresh(expected: Reading<R>) {
@@ -96,7 +118,7 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
     const scope = actionable(expected);
     if (!scope) return;
     const action = port.command(expected);
-    if (!action) return;
+    if (!action || !admitted(scope) || reading !== expected) return;
     pending = true;
     const revision = ++scope.revision;
     let failed = false;
@@ -104,7 +126,7 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
       publish(port.busy);
       // Reserve before notifying listeners, but dispatch only if the same
       // interactive scope and revision survived synchronous publication.
-      if (current === scope && scope.active && scope.revision === revision) await action();
+      if (admitted(scope) && scope.revision === revision) await action();
     } catch {
       failed = true;
     } finally {
@@ -113,13 +135,13 @@ export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
     // Dialog results are not permission facts. Re-read only the current active
     // scope; an obsolete failure must not contaminate a replacement focus.
     const active = current;
-    if (!active?.active) return;
+    if (!active || !admitted(active)) return;
     if (failed && active === scope && active.revision === revision) publish({ ...port.failure });
     else await read(active);
   }
 
   return {
-    getSnapshot: () => reading,
+    getSnapshot: () => current && visible(current) ? reading : initial,
     getServerSnapshot: () => initial,
     subscribe(notify: () => void) {
       listeners.add(notify);

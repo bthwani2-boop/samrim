@@ -16,7 +16,7 @@ test("Captain settles neither success nor refusal after its original deadline cr
         });
         const events = [];
         const lifetime = createCaptainAccessLifetime(() => {}, () => {}, () => {}, () => 100);
-        const focus = lifetime.focus(true);
+        const focus = lifetime.focus(true, () => true);
         t.after(() => focus.dispose());
         let signal;
         await lifetime.run(lifetime.capture(), {
@@ -44,7 +44,7 @@ test("Captain settles neither success nor refusal after its original deadline cr
 test("Captain delivery can synchronously reserve the next operation without reviving the retired one", async t => {
   const events = [];
   const lifetime = createCaptainAccessLifetime(() => {}, () => {}, () => {});
-  const focus = lifetime.focus(true);
+  const focus = lifetime.focus(true, () => true);
   t.after(() => focus.dispose());
   const visit = lifetime.capture();
   let next;
@@ -63,4 +63,30 @@ test("Captain delivery can synchronously reserve the next operation without revi
   await next;
   assert.deepEqual(events, [1, 2]);
   assert.equal(lifetime.busy(), false);
+});
+
+test("Captain lifetime refuses operation dispatch and outcomes on live platform denial", async t => {
+  const { bindRouteFocus } = await import("@bthwani/device-readiness/route-foreground");
+  for (const phase of ["start", "receipt"]) {
+    await t.test(phase, async () => {
+      const native = { currentState: "active", addEventListener() { return { remove() {} }; } };
+      const lifetime = createCaptainAccessLifetime(() => {}, () => {}, () => {});
+      const stop = bindRouteFocus("android", native, lifetime);
+      try {
+        let dispatches = 0, receipts = 0;
+        const visit = lifetime.capture();
+        await lifetime.run(visit, {
+          timeout: 1000,
+          start() { if (phase === "start") native.currentState = "background"; },
+          async task() { dispatches++; native.currentState = "background"; return 1; },
+          success() { receipts++; },
+          failure: assert.fail, timeoutReached: assert.fail,
+        });
+        assert.equal(dispatches, phase === "start" ? 0 : 1);
+        assert.equal(receipts, 0);
+        assert.equal(lifetime.capture(), undefined);
+        assert.equal(lifetime.busy(), false);
+      } finally { stop(); }
+    });
+  }
 });

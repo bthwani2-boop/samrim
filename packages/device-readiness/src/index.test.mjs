@@ -35,7 +35,7 @@ test("focus reads current device facts without prompting and snapshots remain st
   assert.equal(owner.getSnapshot(), initial);
   let notifications = 0;
   const unsubscribe = owner.subscribe(() => { notifications++; });
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "ready", granted: false, servicesEnabled: false, action: "request-permission" });
   assert.deepEqual(calls, { permission: 1, services: 1, request: 0, settings: 0 });
@@ -48,7 +48,7 @@ test("focus reads current device facts without prompting and snapshots remain st
 
 test("non-active focus and duplicate activation do not read or prompt", async () => {
   const { owner, calls } = harness();
-  const focus = owner.focus(false);
+  const focus = owner.focus(false, () => true);
   await settle();
   assert.equal(calls.permission, 0);
   focus.setActive(false);
@@ -64,7 +64,7 @@ test("non-active focus and duplicate activation do not read or prompt", async ()
 
 test("foreground permission command is explicit single flight and re-reads authoritative facts", async () => {
   const { owner, port, calls, setFacts } = harness();
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   const stale = owner.getSnapshot();
   const dialog = deferred();
@@ -87,7 +87,7 @@ test("foreground permission command is explicit single flight and re-reads autho
 
 test("permanent denial opens only settings and waits across foreground transitions", async () => {
   const { owner, port, calls, setFacts } = harness(false, false);
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   const old = owner.getSnapshot();
   const dialog = deferred();
@@ -112,7 +112,7 @@ test("permanent denial opens only settings and waits across foreground transitio
 
 test("refresh invalidates stale actions and late reads after background", async () => {
   const { owner, port, calls } = harness();
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   const stale = owner.getSnapshot();
   const old = deferred();
@@ -136,7 +136,7 @@ test("read failures and current native command failures expose retry without fak
   const { owner, port, calls } = harness();
   const original = port.getServices;
   port.getServices = async () => { throw Error("services unavailable"); };
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
   port.getServices = original;
@@ -159,14 +159,14 @@ test("read failures and current native command failures expose retry without fak
 test("old dialog success or failure cannot publish into a newer focus without fresh facts", async () => {
   for (const fails of [false, true]) {
     const { owner, port, calls, setFacts } = harness();
-    const first = owner.focus(true);
+    const first = owner.focus(true, () => true);
     await settle();
     const old = owner.getSnapshot();
     const dialog = deferred();
     port.requestPermission = () => dialog.promise;
     const pending = owner.command(old);
     first.dispose();
-    const next = owner.focus(true);
+    const next = owner.focus(true, () => true);
     await settle();
     assert.equal(calls.permission, 1);
     await owner.command(old);
@@ -187,7 +187,7 @@ test("old dialog success or failure cannot publish into a newer focus without fr
 test("dialog completion when inactive does not read until active again", async () => {
   for (const blur of [false, true]) {
     const { owner, port, calls, setFacts } = harness();
-    const focus = owner.focus(true);
+    const focus = owner.focus(true, () => true);
     await settle();
     const dialog = deferred();
     port.requestPermission = () => dialog.promise;
@@ -197,7 +197,7 @@ test("dialog completion when inactive does not read until active again", async (
     dialog.resolve();
     await pending;
     assert.equal(calls.permission, 1);
-    const next = blur ? owner.focus(true) : focus;
+    const next = blur ? owner.focus(true, () => true) : focus;
     if (!blur) focus.setActive(true);
     await settle();
     assert.equal(calls.permission, 2);
@@ -210,9 +210,9 @@ test("a superseded focus cannot dispose the current scope or publish a late resu
   const { owner, port, calls } = harness();
   const delayed = deferred();
   port.getPermission = () => delayed.promise;
-  const old = owner.focus(true);
+  const old = owner.focus(true, () => true);
   port.getPermission = async () => ({ granted: true, canAskAgain: true });
-  const next = owner.focus(true);
+  const next = owner.focus(true, () => true);
   await settle();
   old.dispose();
   delayed.resolve({ granted: false, canAskAgain: true });
@@ -241,7 +241,7 @@ function notificationHarness(platform = "android", permission = { granted: false
 test("notification scope reads native permission only when supported and active", async () => {
   for (const platform of ["web", "windows"]) {
     const { owner, calls } = notificationHarness(platform);
-    const focus = owner.focus(true);
+    const focus = owner.focus(true, () => true);
     focus.setActive(false);
     focus.setActive(true);
     await settle();
@@ -251,7 +251,7 @@ test("notification scope reads native permission only when supported and active"
     focus.dispose();
   }
   const { owner, calls } = notificationHarness();
-  const focus = owner.focus(false);
+  const focus = owner.focus(false, () => true);
   await settle();
   assert.equal(calls.reads, 0);
   focus.setActive(true);
@@ -272,7 +272,7 @@ test("iOS limited authorization never becomes unrestricted; Android ignores iOS 
     ["android", { granted: true, ios: { status: 3 } }, "granted"],
   ]) {
     const { owner } = notificationHarness(platform, permission);
-    const focus = owner.focus(true);
+    const focus = owner.focus(true, () => true);
     await settle();
     assert.deepEqual(owner.getSnapshot(), { kind: "ready", permission: expected });
     focus.dispose();
@@ -281,7 +281,7 @@ test("iOS limited authorization never becomes unrestricted; Android ignores iOS 
 
 test("notification settings launch is explicit single flight and completion reads fresh facts", async () => {
   const { owner, calls, port, setPermission } = notificationHarness();
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   const old = owner.getSnapshot();
   const dialog = deferred();
@@ -308,7 +308,7 @@ test("notification settings launch is explicit single flight and completion read
 test("notification settings may recover read failure; native launch failure is distinct", async () => {
   const { owner, calls, port } = notificationHarness();
   port.read = async () => { throw Error("read"); };
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
   port.open = async () => { throw Error("open"); };
@@ -327,7 +327,7 @@ test("old notification reads cannot publish across a newer active focus", async 
   const { owner, port } = notificationHarness();
   const delayed = deferred();
   port.read = () => delayed.promise;
-  const first = owner.focus(true);
+  const first = owner.focus(true, () => true);
   first.setActive(false);
   port.read = async () => ({ granted: false });
   first.setActive(true);
@@ -340,14 +340,14 @@ test("old notification reads cannot publish across a newer active focus", async 
 
 test("obsolete notification settings failure does not contaminate a replacement focus", async () => {
   const { owner, calls, port, setPermission } = notificationHarness();
-  const first = owner.focus(true);
+  const first = owner.focus(true, () => true);
   await settle();
   const old = owner.getSnapshot();
   const dialog = deferred();
   port.open = () => dialog.promise;
   const pending = owner.command(old);
   first.dispose();
-  const replacement = owner.focus(true);
+  const replacement = owner.focus(true, () => true);
   await settle();
   assert.equal(owner.getSnapshot().kind, "opening");
   setPermission({ granted: true });
@@ -369,7 +369,7 @@ test("native permission facts must arrive before the monotonic deadline independ
       const delayed = deferred();
       if (kind === "location") h.port.getPermission = () => delayed.promise;
       else h.port.read = () => delayed.promise;
-      const focus = h.owner.focus(true);
+      const focus = h.owner.focus(true, () => true);
       now += elapsed;
       delayed.resolve({ granted: true, canAskAgain: true });
       await settle();
@@ -382,7 +382,7 @@ test("native permission facts must arrive before the monotonic deadline independ
 test("native command is not dispatched if busy publication synchronously invalidates the initiating focus", async () => {
   for (const kind of ["location", "notification"]) {
     const h = kind === "location" ? harness() : notificationHarness();
-    const focus = h.owner.focus(true);
+    const focus = h.owner.focus(true, () => true);
     await settle();
     const ready = h.owner.getSnapshot();
     let replacement;
@@ -390,7 +390,7 @@ test("native command is not dispatched if busy publication synchronously invalid
       if (h.owner.getSnapshot().kind === (kind === "location" ? "checking" : "opening") && !replacement) {
         unsubscribe();
         focus.dispose();
-        replacement = h.owner.focus(true);
+        replacement = h.owner.focus(true, () => true);
       }
     });
     await h.owner.command(ready);
@@ -408,7 +408,7 @@ test("read admission rechecks cancellation and elapsed time after synchronous pu
   for (const kind of ["location", "notification"]) {
     for (const cancel of [true, false]) {
       const h = kind === "location" ? harness() : notificationHarness();
-      const focus = h.owner.focus(true);
+      const focus = h.owner.focus(true, () => true);
       await settle();
       const ready = h.owner.getSnapshot();
       const unsubscribe = h.owner.subscribe(() => {
@@ -429,7 +429,7 @@ test("a command cannot inherit authority from a new revision of the same focus",
   for (const kind of ["location", "notification"]) {
     for (const regain of [true, false]) {
       const h = kind === "location" ? harness() : notificationHarness();
-      const focus = h.owner.focus(true);
+      const focus = h.owner.focus(true, () => true);
       await settle();
       const ready = h.owner.getSnapshot();
       const unsubscribe = h.owner.subscribe(() => {
@@ -451,7 +451,7 @@ test("stalled location read expires and retry ignores its late result", async t 
   const { owner, port, calls } = harness();
   const stalled = deferred();
   port.getPermission = () => stalled.promise;
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   t.mock.timers.tick(20000);
   await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
@@ -470,7 +470,7 @@ test("stalled notification read expires and late rejection cannot overwrite a fr
   const { owner, port, calls } = notificationHarness();
   const stalled = deferred();
   port.read = () => stalled.promise;
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   t.mock.timers.tick(20000);
   await settle();
   assert.equal(owner.getSnapshot().kind, "unavailable");
@@ -492,7 +492,7 @@ test("iOS notification status, not a conflicting root flag, owns permission clas
     [{ granted: true, ios: { status: 99 } }, { kind: "unavailable" }],
   ]) {
     const { owner } = notificationHarness("ios", permission);
-    const focus = owner.focus(true);
+    const focus = owner.focus(true, () => true);
     await settle();
     assert.deepEqual(owner.getSnapshot(), expected);
     focus.dispose();
@@ -521,7 +521,7 @@ test("shared notification presentation distinguishes all permission and operatio
 
 test("location readiness rejects malformed native facts and recovers only from verified booleans", async () => {
   const { owner, port, calls } = harness();
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   const invalid = [
     [{ granted: "false", canAskAgain: true }, true],
@@ -561,7 +561,7 @@ test("notification readiness rejects malformed Android facts and missing iOS aut
     ["android", { granted: 1 }], ["ios", null], ["ios", { granted: true, ios: { status: "2" } }],
   ]) {
     const { owner, port } = notificationHarness(platform, permission);
-    const focus = owner.focus(true);
+    const focus = owner.focus(true, () => true);
     await settle();
     assert.deepEqual(owner.getSnapshot(), { kind: "unavailable" });
     port.read = async () => platform === "ios" ? { granted: false, ios: { status: 2 } } : { granted: true };
@@ -581,7 +581,7 @@ test("granted location with disabled services opens only the native service sett
     openSettings: async () => assert.fail("app permission settings is not device location settings"),
     openServicesSettings: async () => { opens++; },
   });
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   assert.equal(opens, 0);
   const old = owner.getSnapshot();
@@ -610,7 +610,7 @@ test("service settings share the current foreground command slot and cannot fabr
     openSettings: async () => { permissions++; },
     openServicesSettings: () => { opens++; return dialog.promise; },
   });
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   assert.equal(owner.getSnapshot().action, "permission-settings");
   await owner.command(owner.getSnapshot());
@@ -643,7 +643,7 @@ test("service settings failure does not grant location or silently change system
     openSettings: async () => assert.fail("unexpected app settings"),
     openServicesSettings: async () => { throw Error("native settings unavailable"); },
   });
-  const focus = owner.focus(true);
+  const focus = owner.focus(true, () => true);
   await settle();
   await owner.command(owner.getSnapshot());
   assert.equal(owner.getSnapshot().kind, "unavailable");
@@ -660,7 +660,7 @@ test("both device permission readers reject a corrupt initial clock before nativ
     for (const invalid of [NaN, Infinity, -Infinity, -1]) {
       now = invalid;
       const h = make();
-      const focus = h.owner.focus(true);
+      const focus = h.owner.focus(true, () => true);
       try {
         await settle();
         assert.equal(h.owner.getSnapshot().kind, "unavailable");
@@ -684,7 +684,7 @@ test("both device permission readers reject clock regression at receipt settleme
       const pending = deferred();
       if ("getPermission" in h.port) h.port.getPermission = () => pending.promise;
       else h.port.read = () => pending.promise;
-      const focus = h.owner.focus(true);
+      const focus = h.owner.focus(true, () => true);
       try {
         now = invalid;
         pending.resolve({ granted: true, canAskAgain: true });

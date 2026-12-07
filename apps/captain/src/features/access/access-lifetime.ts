@@ -18,14 +18,25 @@ type Operation<T> = {
 export function createCaptainAccessLifetime(reset: () => void,
   activated: (visit: Visit) => void, poll: (visit: Visit) => void, now = createIdentityExpiryClock()) {
   const isLive = (at: number) => Number.isFinite(at) && at > now();
-  let binding: object | undefined;
+  type Binding = { admit: () => boolean };
+  let binding: Binding | undefined;
   let visit: Visit | undefined;
   let current: Request | undefined;
   let expiry: Timer | undefined;
   let periodic: ReturnType<typeof setInterval> | undefined;
 
+  function visible() {
+    return visit !== undefined && binding?.admit() === true;
+  }
   function owns(expected: Visit) {
-    return visit === expected;
+    if (visit !== expected) return false;
+    if (visible()) return true;
+    suspend();
+    return false;
+  }
+  function capture() {
+    const expected = visit;
+    return expected && owns(expected) ? expected : undefined;
   }
   function clearExpiry() {
     clearTimeout(expiry);
@@ -66,8 +77,8 @@ export function createCaptainAccessLifetime(reset: () => void,
     try { reset(); }
     finally { request?.controller.abort(); }
   }
-  function activate(token: object) {
-    if (binding !== token || visit) return;
+  function activate(token: Binding) {
+    if (binding !== token || visit || !token.admit()) return;
     const next = {};
     visit = next;
     periodic = setInterval(() => { if (owns(next)) poll(next); }, 30_000);
@@ -121,19 +132,19 @@ export function createCaptainAccessLifetime(reset: () => void,
     else operation.failure(outcome.error);
   }
   return {
-    capture: () => visit,
+    capture, visible,
     busy: () => current !== undefined,
     now, isLive, clearExpiry, scheduleExpiry, cancel, run,
-    focus(interactive: boolean) {
-      const token = {};
+    focus(interactive: boolean, admit: () => boolean) {
+      const token: Binding = { admit };
       binding = token;
       suspend();
       if (interactive) activate(token);
       return {
         setActive(next: boolean) {
-          if (binding !== token || next === Boolean(visit)) return;
-          if (next) activate(token);
-          else suspend();
+          if (binding !== token) return;
+          if (next && token.admit()) activate(token);
+          else if (visit) suspend();
         },
         dispose() {
           if (binding !== token) return;

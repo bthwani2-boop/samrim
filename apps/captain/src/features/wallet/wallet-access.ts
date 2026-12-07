@@ -40,7 +40,7 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
     return Number.isSafeInteger(at) && lifetime.isLive(at);
   }
   function getSnapshot(): CaptainWalletView {
-    return snapshot.kind === "ready" && !currentExpiry(snapshot.expiresAt) ? checking : snapshot;
+    return !lifetime.visible() || (snapshot.kind === "ready" && !currentExpiry(snapshot.expiresAt)) ? checking : snapshot;
   }
   function rejectRead() {
     lifetime.clearExpiry();

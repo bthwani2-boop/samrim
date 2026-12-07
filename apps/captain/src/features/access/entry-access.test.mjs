@@ -482,7 +482,7 @@ test("DSH-denied browser session permits only explicit logout of its exact famil
     verify: async () => assert.fail("unexpected verification"),
     leave: (signal, actorId, family) => new Promise(resolve => leaves.push({ signal, actorId, family, resolve })),
   });
-  const scope = owner.focus(true);
+  const scope = owner.focus(true, () => true);
   t.after(scope.dispose);
   await settle();
   const state = owner.getSnapshot();

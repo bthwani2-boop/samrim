@@ -64,7 +64,8 @@ type Request = { controller: AbortController; dispatched: boolean };
  * withdraws interaction authority before retiring an unsubmitted draft. */
 export function createCaptainInterestForm(origin: string) {
   let interaction: object | null = null;
-  let binding: object | null = null;
+  type Binding = { admit: () => boolean };
+  let binding: Binding | null = null;
   let active: Request | null = null;
   const listeners = new Set<() => void>();
 
@@ -82,8 +83,19 @@ export function createCaptainInterestForm(origin: string) {
     for (const notify of listeners) notify();
   }
 
+  function visible() {
+    return interaction !== null && binding?.admit() === true;
+  }
+
+  function owns(expected: object | null) {
+    if (interaction === null || interaction !== expected) return false;
+    if (visible()) return true;
+    withdraw(false);
+    return false;
+  }
+
   function canEdit(expected: object | null) {
-    return interaction !== null && interaction === expected && state.kind === "editing";
+    return owns(expected) && state.kind === "editing";
   }
 
   function setField<K extends keyof Draft>(expected: object | null, key: K, value: Draft[K]) {
@@ -102,7 +114,7 @@ export function createCaptainInterestForm(origin: string) {
     active = request;
     publish(snapshot(draft, "pending"));
     // A synchronous subscriber can retire the visit before SDK dispatch.
-    if (active !== request || interaction !== expected.interaction) return;
+    if (active !== request || !owns(expected.interaction)) return;
     let next: FormView;
     try {
       request.dispatched = true;
@@ -120,7 +132,7 @@ export function createCaptainInterestForm(origin: string) {
         next = snapshot(emptyDraft, "unknown");
       }
     }
-    if (active !== request) return;
+    if (active !== request || !owns(expected.interaction)) return;
     active = null;
     publish(next);
   }
@@ -137,23 +149,23 @@ export function createCaptainInterestForm(origin: string) {
     finally { request?.controller.abort(); }
   }
 
-  function activate(token: object) {
-    if (binding !== token || interaction !== null) return;
+  function activate(token: Binding) {
+    if (binding !== token || interaction !== null || !token.admit()) return;
     interaction = {};
     publish(snapshot(state.draft, state.kind, state.message));
   }
 
-  function focus(enabled: boolean) {
+  function focus(enabled: boolean, admit: () => boolean) {
     const previous = binding;
-    const token = {};
+    const token: Binding = { admit };
     binding = token;
     if (previous !== null) withdraw(true);
     if (enabled) activate(token);
     return {
       setActive(next: boolean) {
-        if (binding !== token || next === (interaction !== null)) return;
-        if (next) activate(token);
-        else withdraw(false);
+        if (binding !== token) return;
+        if (next && token.admit()) activate(token);
+        else if (interaction !== null) withdraw(false);
       },
       dispose() {
         if (binding !== token) return;
@@ -164,7 +176,7 @@ export function createCaptainInterestForm(origin: string) {
   }
 
   return {
-    getSnapshot: () => state,
+    getSnapshot: () => interaction !== null && !visible() ? initial : state,
     getServerSnapshot: () => initial,
     subscribe(notify: () => void) {
       listeners.add(notify);
