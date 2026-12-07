@@ -1,10 +1,11 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: b71513615fb829a3e43e389ada23b8bc57802fbd7bb84bfa13140f170ba24df5
+// Normalized OpenAPI SHA-256: 247bf71b7df4d5b25b8d56b50f561a5ae51c9407102a8ba7eef2cba5a601df7c
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
+  approveOrderStageTarget: { method: "PATCH", path: "/v1/operators/order-stage-targets/{mode}/{stage}" },
   attachCurrentMerchantSharedVariant: { method: "POST", path: "/v1/stores/{storeID}/catalog/shared-offers" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
   changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },
@@ -98,6 +99,7 @@ export const dshOperations = {
 
 export const dshBrowserGrantRoles = {
   advanceMerchantCatalogImport: ["merchant"],
+  approveOrderStageTarget: ["operator"],
   attachCurrentMerchantSharedVariant: ["merchant"],
   changeCaptainStandingByAuthorizedOperator: ["operator"],
   changeCompanyEmployeeProfile: ["operator"],
@@ -178,6 +180,7 @@ export const dshBrowserGrantRoles = {
 
 export const dshBrowserRequestShapes = {
   advanceMerchantCatalogImport: {"body":false,"query":[],"requiredQuery":[]},
+  approveOrderStageTarget: {"body":true,"query":[],"requiredQuery":[]},
   attachCurrentMerchantSharedVariant: {"body":true,"query":[],"requiredQuery":[]},
   changeCaptainStandingByAuthorizedOperator: {"body":true,"query":[],"requiredQuery":[]},
   changeCompanyEmployeeProfile: {"body":true,"query":[],"requiredQuery":[]},

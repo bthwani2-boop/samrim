@@ -7,6 +7,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 	switch operation {
 	case "advanceMerchantCatalogImport":
 		return false, false, true, false
+	case "approveOrderStageTarget":
+		return false, false, false, true
 	case "attachCurrentMerchantSharedVariant":
 		return false, false, true, false
 	case "changeCaptainStandingByAuthorizedOperator":
@@ -167,6 +169,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 // OperatorPermissionsForOperation projects Identity's exact required scopes for native admission.
 func OperatorPermissionsForOperation(operation string) []string {
 	switch operation {
+	case "approveOrderStageTarget":
+		return []string{"platform_policies", "operations"}
 	case "changeCaptainStandingByAuthorizedOperator":
 		return []string{"operations"}
 	case "changeCompanyEmployeeProfile":

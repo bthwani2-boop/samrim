@@ -7,6 +7,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 	switch operation {
 	case "advanceMerchantCatalogImport":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "approveOrderStageTarget":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "attachCurrentMerchantSharedVariant":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeCaptainStandingByAuthorizedOperator":

@@ -126,6 +126,8 @@ const failurePolicies = {
   listCurrentMerchantStoreOrders: orderRead,
   readOrderPreparation: orderRead,
   readOrderStageTarget: orderRead,
+  approveOrderStageTarget: { field: "error", statuses: { ...orderRead.statuses,
+    409: ["VERSION_CONFLICT", "OPERATION_ID_REUSED"], 503: ["OWNER_UNAVAILABLE", "OPERATION_RESULT_UNKNOWN"] } },
   getCurrentCustomerCart: cartRead,
   replaceCurrentCustomerCart: { ...customerWrite, failureByteLimit: 4096, statuses: { ...customerWrite.statuses, 404: ["STORE_OR_OFFER_NOT_AVAILABLE"], 409: ["CART_VERSION_OR_OPERATION_CONFLICT"] } },
   estimateCurrentCustomerCartMerchandise: { ...cartRead, statuses: { ...cartRead.statuses, 409: merchandiseConflict } },
@@ -306,7 +308,7 @@ function validPathSegment(parameter: string, value: string, operation: Operation
     case "{addressID}": return isCustomerAddressId(value);
     case "{orderID}": return isOrderId(value);
     case "{relation}": return isStoreRelation(value);
-    case "{mode}": case "{stage}": return operation === "readOrderStageTarget";
+    case "{mode}": case "{stage}": return operation === "readOrderStageTarget" || operation === "approveOrderStageTarget";
     case "{actorId}": return canonicalActorSegment(value);
     case "{eventId}": return isNotificationId(value);
     case "{id}": return operation === "markOperatorCaptainInterestContacted"
@@ -372,7 +374,8 @@ function admitBrowserRequest(origin: string, path: string, method: OwnerMethod, 
   const segments = url.pathname.split("/");
   const template = dshOperations[name].path.split("/");
   if (!template.every((part, index) => !part.startsWith("{") || validPathSegment(part, segments[index] ?? "", name))) throw unsafe();
-  if (name === "readOrderStageTarget" && !isOrderStageScope(segments[template.indexOf("{mode}")], segments[template.indexOf("{stage}")])) throw unsafe();
+  if ((name === "readOrderStageTarget" || name === "approveOrderStageTarget") &&
+      !isOrderStageScope(segments[template.indexOf("{mode}")], segments[template.indexOf("{stage}")])) throw unsafe();
   if (name === "markCurrentActorNotificationRead" && role === "captain" && segments[template.indexOf("{eventId}")]?.startsWith("order-ready-")) throw unsafe();
   return { name, policy, role, url };
 }

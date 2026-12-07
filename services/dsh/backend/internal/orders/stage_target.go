@@ -37,8 +37,8 @@ type StageTarget struct {
 }
 
 type StageTargetReceipt struct {
-	Target StageTarget
-	Replay bool
+	Target StageTarget `json:"target"`
+	Replay bool        `json:"replay"`
 }
 
 func validTargetScope(mode FulfillmentMode, stage Stage) bool {

@@ -99,6 +99,7 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 	if c.availability {
 		stageTargets := orders.NewStageTargetHandler(db, schema, identity)
 		routes.Handle("GET "+orders.StageTargetPath, stageTargets)
+		routes.Handle("PATCH "+orders.StageTargetPath, orders.NewStageTargetApprovalHandler(db, schema, identity))
 		routes.Handle(orders.StageTargetPath, stageTargets)
 		privatePrefixes = append(privatePrefixes, "/v1/stores/", "/v1/operators/cities/", "/v1/operators/order-stage-targets/")
 	}

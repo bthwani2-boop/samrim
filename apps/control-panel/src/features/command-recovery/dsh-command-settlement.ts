@@ -2,7 +2,7 @@ import { DshPublicError } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionDenied } from "@bthwani/identity";
 
-export type DshCommandScope = "store-policy" | "catalog-category" | "catalog-vertical" | "captain-standing";
+export type DshCommandScope = "store-policy" | "catalog-category" | "catalog-vertical" | "captain-standing" | "stage-target";
 type Refusal =
   | { status: "denied"; httpStatus: 401 | 403 }
   | { status: "rejected" | "conflict" | "unknown" };
@@ -35,6 +35,10 @@ function classifyRefusal(scope: DshCommandScope, error: unknown): Refusal {
     case "captain-standing":
       if (status === 400 && code === "INVALID_REQUEST") return { status: "rejected" };
       if (status === 409 && code === "CAPTAIN_STANDING_VERSION_CONFLICT") return { status: "conflict" };
+      break;
+    case "stage-target":
+      if (status === 400 && code === "INVALID_REQUEST") return { status: "rejected" };
+      if (status === 409 && code === "VERSION_CONFLICT") return { status: "conflict" };
       break;
   }
   return { status: "unknown" };

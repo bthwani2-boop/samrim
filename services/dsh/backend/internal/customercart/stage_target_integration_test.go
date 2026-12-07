@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"reflect"
+	"strings"
 	"testing"
 	"time"
 
@@ -530,4 +531,72 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		}
 	}
 	t.Log("DSH_STAGE_TARGET_PERSISTENCE_PASS immutable_versions=true exact_replay=true competing_versions=true stage_pins=true absent_target_preserved=true")
+	t.Run("ApprovalHTTP", func(t *testing.T) {
+		const path = "/v1/operators/order-stage-targets/CUSTOMER_PICKUP/CREATED"
+		var expected int64
+		if err := db.QueryRowContext(ctx, "SELECT max(version) FROM "+table+" WHERE fulfillment_mode='CUSTOMER_PICKUP' AND stage='CREATED'").Scan(&expected); err != nil {
+			t.Fatal(err)
+		}
+		before := create(9901, orders.CustomerPickup)
+		assertPin(t, before, 1, orders.CustomerPickup, orders.Created, expected)
+		call := func(operation string, version int64, minutes, denyAt, wantStatus int) []byte {
+			t.Helper()
+			checks := 0
+			identity, token := orderReadProof(t, func() (identityaccess.VerifiedActor, error) {
+				checks++
+				if checks == denyAt {
+					return identityaccess.VerifiedActor{}, identityaccess.ErrForbidden
+				}
+				return operator, nil
+			}, "approveOrderStageTarget", true)
+			const origin = "http://localhost:13000"
+			mux := http.NewServeMux()
+			mux.Handle("PATCH "+orders.StageTargetPath, orders.NewStageTargetApprovalHandler(db, schema, identity))
+			body := fmt.Sprintf(`{"operationId":%q,"expectedVersion":%d,"targetMinutes":%d,"warningMinutes":0,"reason":"Approval transport proof"}`, operation, version, minutes)
+			request := httptest.NewRequest(http.MethodPatch, path, strings.NewReader(body))
+			request.Header.Set("Authorization", "Bearer "+token)
+			request.Header.Set("Origin", origin)
+			request.Header.Set("Content-Type", "application/json")
+			response := httptest.NewRecorder()
+			browseraccess.Private(mux, map[string]bool{origin: true}).ServeHTTP(response, request)
+			if response.Code != wantStatus || response.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("approval status %d want %d: %s", response.Code, wantStatus, response.Body.String())
+			}
+			return response.Body.Bytes()
+		}
+		read := func(raw []byte) orders.StageTargetReceipt {
+			t.Helper()
+			var receipt orders.StageTargetReceipt
+			if err := json.Unmarshal(raw, &receipt); err != nil {
+				t.Fatal(err)
+			}
+			return receipt
+		}
+		const operation = "target-http-owner-proof"
+		call(operation, expected, 16, 1, 403)
+		call(operation, expected, 16, 2, 403)
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+table+" WHERE operation_id=$1", operation).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("withdrawn authority wrote %d rows: %v", count, err)
+		}
+		first := read(call(operation, expected, 16, 0, 200))
+		if first.Replay || first.Target.Version != expected+1 || first.Target.ApprovedBy != operator.Subject || first.Target.TargetMinutes != 16 {
+			t.Fatalf("first approval %+v", first)
+		}
+		call("target-http-stale-proof", expected, 17, 0, 409)
+		call(operation, expected, 17, 0, 409)
+		later := create(9902, orders.CustomerPickup)
+		assertPin(t, later, 1, orders.CustomerPickup, orders.Created, expected+1)
+		second := read(call("target-http-next-proof", expected+1, 18, 0, 200))
+		if second.Replay || second.Target.Version != expected+2 {
+			t.Fatalf("second approval %+v", second)
+		}
+		replay := read(call(operation, expected, 16, 0, 200))
+		if !replay.Replay || !reflect.DeepEqual(replay.Target, first.Target) {
+			t.Fatalf("replayed approval %+v", replay)
+		}
+		assertPin(t, before, 1, orders.CustomerPickup, orders.Created, expected)
+		assertPin(t, later, 1, orders.CustomerPickup, orders.Created, expected+1)
+		assertPin(t, create(9903, orders.CustomerPickup), 1, orders.CustomerPickup, orders.Created, expected+2)
+	})
 }

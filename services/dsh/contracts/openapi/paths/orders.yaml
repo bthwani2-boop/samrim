@@ -98,7 +98,7 @@ paths:
     get:
       operationId: readOrderStageTarget
       summary: Read the current or exact historical approved stage target
-      description: Requires current Operator platform_policies and operations grants. A mode must match the stage; readiness stages are mode-specific. Without version, returns version zero and no target values if no approval exists. An explicit missing positive version returns 404. Read-only, no inferred defaults. Approval is not a serving operation until separate write authority and acceptance are established. Browser grants must resolve the same current permissions for this exact read operation.
+      description: Requires current Operator platform_policies and operations grants. A mode must match the stage; readiness stages are mode-specific. Without version, returns version zero and no target values if no approval exists. An explicit missing positive version returns 404. Browser grants must resolve the same current permissions for this exact read operation.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -122,6 +122,50 @@ paths:
         '403': { $ref: '#/components/responses/Error' }
         '404': { $ref: '#/components/responses/Error' }
         '405': { $ref: '#/components/responses/Error' }
+        '503': { $ref: '#/components/responses/Error' }
+    patch:
+      operationId: approveOrderStageTarget
+      summary: Approve the next immutable target for this stage scope
+      description: >-
+        Requires current Operator platform_policies and operations permissions and the exact approval grant for browsers.
+        The first approval expects version zero; DSH assigns the next version and effective time. An identical replay
+        returns the original approval; a different payload for an existing operation or a stale version returns 409.
+        A 503 with OPERATION_RESULT_UNKNOWN requires replay of the identical command.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              additionalProperties: false
+              required: [operationId, expectedVersion, targetMinutes, warningMinutes, reason]
+              properties:
+                operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+                expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+                targetMinutes: { type: integer, minimum: 1, maximum: 1440 }
+                warningMinutes: { type: integer, minimum: 0, maximum: 1439 }
+                reason: { type: string, minLength: 1, maxLength: 300 }
+      responses:
+        '200':
+          description: Committed approval and whether the command was replayed
+          headers:
+            Cache-Control: { schema: { type: string, const: no-store } }
+          content:
+            application/json:
+              schema:
+                type: object
+                additionalProperties: false
+                required: [target, replay]
+                properties:
+                  target: { $ref: '#/components/schemas/StageTarget' }
+                  replay: { type: boolean }
+        '400': { $ref: '#/components/responses/Error' }
+        '401': { $ref: '#/components/responses/Error' }
+        '403': { $ref: '#/components/responses/Error' }
+        '409': { $ref: '#/components/responses/Error' }
         '503': { $ref: '#/components/responses/Error' }
 
 components:

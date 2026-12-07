@@ -267,6 +267,8 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
           <strong>{directory.status === "unavailable" ? "تعذر التحقق" : directory.cities.length === 0 ? "لا توجد مدن نشطة" : new Intl.NumberFormat("ar-YE").format(directory.cities.length)}</strong>
         </div>
       </header>
+      {access.grants.includes("operations") && access.grants.includes("platform_policies") &&
+        <Link href="/policies/stage-targets">اعتماد سياسة توقيت مراحل الطلب</Link>}
       <section id="city-availability-policy" aria-labelledby="city-policy-title" className={styles.anchor}>
         <Card size="small" className={styles.selection ?? ""}>
           <h2 id="city-policy-title">حدد نطاق العمل</h2>

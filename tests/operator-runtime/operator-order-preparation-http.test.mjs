@@ -150,3 +150,48 @@ test("Operator policy lookup binds the exact scope and optional historical versi
     await page.close();
   });
 });
+
+test("Policy approval retains the exact command after an uncertain receipt", { timeout: 180000 }, async () => {
+  await withOperatorBrowser(async ui => {
+    const actor = principal();
+    const scope = { fulfillmentMode: "CUSTOMER_PICKUP", stage: "CREATED" };
+    const path = "/v1/operators/order-stage-targets/CUSTOMER_PICKUP/CREATED";
+    const commands = [];
+    ui.onDsh(async (req, send) => {
+      assert.equal(req.path, path);
+      if (req.method === "GET") {
+        assert.equal(req.operation, "readOrderStageTarget");
+        await send({ ...scope, version: 0 });
+      } else {
+        assert.equal(req.method, "PATCH");
+        assert.equal(req.operation, "approveOrderStageTarget");
+        commands.push(req.body);
+        if (commands.length === 1) {
+          await send({ error: "OPERATION_RESULT_UNKNOWN" }, 503);
+        } else {
+          assert.deepEqual(commands[1], commands[0]);
+          const { targetMinutes, warningMinutes, reason } = commands[0];
+          await send({ target: { ...scope, version: 1, targetMinutes, warningMinutes, reason,
+            approvedBy: actor.actorId, effectiveAt: "2026-12-07T11:00:00Z" }, replay: true });
+        }
+      }
+      return true;
+    });
+    ui.setSession(actor, ["platform_policies", "operations"]);
+    const page = await ui.page();
+    await navigate(page, "/policies/stage-targets?scope=CUSTOMER_PICKUP%3ACREATED");
+    const form = page.getByRole("form", { name: "اعتماد سياسة وقت المرحلة" });
+    await form.getByLabel("الوقت المستهدف بالدقائق").fill("30");
+    await form.getByLabel("وقت التنبيه بالدقائق").fill("0");
+    await form.getByLabel("سبب الاعتماد").fill("هدف تجهيز معتمد");
+    await form.getByRole("button", { name: "اعتماد الإصدار" }).click();
+    await page.getByText("تعذّر تأكيد الاعتماد.", { exact: false }).waitFor();
+    assert.equal(commands[0].expectedVersion, 0);
+    assert.equal(commands[0].targetMinutes, 30);
+    await page.reload({ waitUntil: "domcontentloaded" });
+    await form.getByRole("button", { name: "إعادة محاولة الاعتماد" }).click();
+    await page.getByText("اعتمد DSH الإصدار 1.", { exact: false }).waitFor();
+    assert.equal(commands.length, 2);
+    await page.close();
+  });
+});

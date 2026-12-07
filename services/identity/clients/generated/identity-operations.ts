@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 6297b5ee7406e75308477514363fb527d0017bf5bbaacdd3fba4424818118d46
+// Normalized OpenAPI SHA-256: f34bb418a994a1b6eb17af9fea13a3b526b51f1ba79f2f93fb10f296a315b34e
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -44,6 +44,7 @@ export const identityOperations = {
 
 export const browserOwnerOperations = {
   advanceMerchantCatalogImport: {"destination":"dsh","roles":["merchant"],"permissions":[]},
+  approveOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
   attachCurrentMerchantSharedVariant: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   changeCaptainStandingByAuthorizedOperator: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   changeCompanyEmployeeProfile: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},

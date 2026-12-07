@@ -267,6 +267,7 @@ components:
               - replaceCityDeliveryPolicy
               - replaceCityFulfillmentPolicy
               - readOrderStageTarget
+              - approveOrderStageTarget
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator

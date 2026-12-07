@@ -6,7 +6,7 @@ import { isDateTime, ownerDateTimeParts } from "./owner-datetime.ts";
 import { isIsolatedDshOrigin } from "./owner-endpoint.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isOrderId, isOrderStageScope, isPublicId, type OrderStage, orderInitialStages as stages, orderReadyStages as readyStages, trimOwnerWhitespace, utf8Within } from "./wire-values.ts";
+import { isDshOperationId, isOrderId, isOrderStageScope, isPublicId, type OrderStage, orderReadyStages as readyStages, orderInitialStages as stages, trimOwnerWhitespace, utf8Within } from "./wire-values.ts";
 
 export type OrderPreparation = Readonly<{
   storeId: string;
@@ -211,6 +211,43 @@ export function createBrowserOperatorOrderStageTarget(identityOrigin: string, ds
   return (signal: AbortSignal, mode: CheckoutFulfillmentMode, stage: OrderStage, version?: number) =>
     execute(signal, "readOrderStageTarget", stageTargetPath(mode, stage, version), undefined,
       raw => parseStageTarget(raw, mode, stage, version), 4096);
+}
+
+export function prepareOrderStageTargetApproval(raw: unknown) {
+  const data = captureJsonRecord(raw);
+  if (!data || !exactJsonKeys(data, ["operationId", "expectedVersion", "targetMinutes", "warningMinutes", "reason"])) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  const { operationId, expectedVersion, targetMinutes, warningMinutes, reason } = data;
+  if (!isDshOperationId(operationId) || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
+      expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
+      typeof targetMinutes !== "number" || !Number.isInteger(targetMinutes) || targetMinutes < 1 || targetMinutes > 1440 ||
+      typeof warningMinutes !== "number" || !Number.isInteger(warningMinutes) || warningMinutes < 0 || warningMinutes >= targetMinutes ||
+      typeof reason !== "string" || !reason || !utf8Within(reason, 1200) || [...reason].length > 300 ||
+      trimOwnerWhitespace(reason) !== reason || /\p{Cc}/u.test(reason)) {
+    throw new DshPublicError(400, "INVALID_REQUEST");
+  }
+  return Object.freeze({ operationId, expectedVersion, targetMinutes, warningMinutes, reason });
+}
+
+export function createBrowserOperatorOrderStageTargetApproval(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["operator"]);
+  return (signal: AbortSignal, mode: CheckoutFulfillmentMode, stage: OrderStage, input: unknown) => {
+    const command = prepareOrderStageTargetApproval(input);
+    return execute(signal, "approveOrderStageTarget", stageTargetPath(mode, stage), command, raw => {
+      const receipt = captureJsonRecord(raw);
+      if (!receipt || !exactJsonKeys(receipt, ["target", "replay"]) || typeof receipt.replay !== "boolean") {
+        throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      }
+      const target = parseStageTarget(receipt.target, mode, stage, command.expectedVersion + 1);
+      if (!("targetMinutes" in target) || target.approvedBy !== admitted.actorId ||
+          target.targetMinutes !== command.targetMinutes || target.warningMinutes !== command.warningMinutes ||
+          target.reason !== command.reason) {
+        throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+      }
+      return Object.freeze({ target, replay: receipt.replay });
+    }, 4096);
+  };
 }
 
 function browserPreparation(execute: ReturnType<typeof createBrowserDshAccess>["execute"]) {

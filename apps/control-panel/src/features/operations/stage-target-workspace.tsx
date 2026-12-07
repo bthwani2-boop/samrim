@@ -9,6 +9,7 @@ import { type BrowserOperatorWorkspaceAccess, identityDevelopmentBrowserOrigin }
 import Form from "next/form";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
+import StageTargetApprovalForm from "../policies/stage-target-approval-form";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { StageTargetSummary, stageLabels } from "./stage-target-summary";
 
@@ -36,9 +37,9 @@ function parseQuery(input: unknown) {
   } as const;
 }
 
-type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>;
+type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>>; manage?: true }>;
 
-async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load({ searchParams, manage }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!access.grants.includes("operations") || !access.grants.includes("platform_policies")) {
     return <WorkspaceUnavailable title="سياسات توقيت مراحل الطلب" description="تتطلب قراءة السياسة صلاحيتَي العمليات وسياسات المنصة." reason="access-unverified" />;
   }
@@ -67,7 +68,7 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
   return (
     <main className={styles.workspace} aria-labelledby="stage-policies-heading">
       <h1 id="stage-policies-heading">سياسات توقيت مراحل الطلب</h1>
-      <Form action="/operations/stage-targets" key={JSON.stringify([scope, version])} prefetch={false}
+      <Form action={manage ? "/policies/stage-targets" : "/operations/stage-targets"} key={JSON.stringify([scope, version])} prefetch={false}
         aria-label="البحث في سياسات توقيت مراحل الطلب"
         style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: "0.75rem", marginBlock: "1rem" }}>
         <label style={{ display: "grid", gap: "0.25rem" }}>
@@ -95,6 +96,8 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         <h2 id="stage-policy-result">{version === undefined ? "السياسة الحالية" : "الإصدار المطلوب"}</h2>
         <p>{modeLabels[target.fulfillmentMode]} · {stageLabels[target.stage]}</p>
         <StageTargetSummary target={target} />
+        {manage && version === undefined && <StageTargetApprovalForm target={target} session={access.session}
+          key={JSON.stringify([access.session.actorId, access.session.familyId, scope, target.version])} />}
       </section>}
     </main>
   );

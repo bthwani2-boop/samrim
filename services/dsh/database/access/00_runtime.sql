@@ -83,6 +83,11 @@ TO bthwani_dsh_runtime;
 -- Confirmed Order records and transitions are read-only until the real owner command is admitted.
 GRANT SELECT ON __SCHEMA__.orders, __SCHEMA__.order_transitions, __SCHEMA__.order_stage_target_versions TO bthwani_dsh_runtime;
 
+-- Target approval is append-only; the database owns identity and effective time.
+GRANT INSERT (fulfillment_mode, stage, version, operation_id, target_minutes, warning_minutes, acting_actor_id, reason)
+ON __SCHEMA__.order_stage_target_versions TO bthwani_dsh_runtime;
+GRANT EXECUTE ON FUNCTION __SCHEMA__.lock_order_stage_target(text,text) TO bthwani_dsh_runtime;
+
 -- Owner commands, append-only evidence and explicitly admitted synthetic seeding.
 GRANT INSERT ON
     __SCHEMA__.service_cities, __SCHEMA__.service_city_delivery_policies,

@@ -45,6 +45,7 @@ const (
 	customerDirectoryRead
 	merchantDirectoryRead
 	stageTargetRead
+	stageTargetWrite
 )
 
 func prepareOrderRead(w http.ResponseWriter, r *http.Request) bool {
@@ -108,6 +109,8 @@ func orderCredential(r *http.Request, kind orderReadKind) (orderReadCredential, 
 		return orderReadCredential{token, "readOrderPreparation"}, true
 	case stageTargetRead:
 		return orderReadCredential{token, "readOrderStageTarget"}, true
+	case stageTargetWrite:
+		return orderReadCredential{token, "approveOrderStageTarget"}, true
 	default:
 		return orderReadCredential{}, false
 	}
@@ -123,7 +126,7 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 		if err == nil {
 			allowed := (kind == customerDirectoryRead && actor.Role == identityaccess.CustomerRole) ||
 				(kind == preparationRead && (actor.Role == identityaccess.CustomerRole || actor.Role == identityaccess.OperatorRole)) ||
-				(kind == stageTargetRead && actor.Role == identityaccess.OperatorRole)
+				((kind == stageTargetRead || kind == stageTargetWrite) && actor.Role == identityaccess.OperatorRole)
 			if !allowed {
 				err = identityaccess.ErrForbidden
 			}
@@ -137,17 +140,21 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 	if !admitOrderIdentityResult(ctx, w, err) {
 		return identityaccess.VerifiedActor{}, false
 	}
-	if kind == stageTargetRead {
+	if kind == stageTargetRead || kind == stageTargetWrite {
 		if actor.Role != identityaccess.OperatorRole {
 			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 			return identityaccess.VerifiedActor{}, false
 		}
-		permissions := identityaccess.OperatorPermissionsForOperation("readOrderStageTarget")
+		operation := "readOrderStageTarget"
+		if kind == stageTargetWrite {
+			operation = "approveOrderStageTarget"
+		}
+		permissions := identityaccess.OperatorPermissionsForOperation(operation)
 		if len(permissions) == 0 {
 			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
 			return identityaccess.VerifiedActor{}, false
 		}
-		if credential.operation == "readOrderStageTarget" {
+		if credential.operation == operation {
 			return actor, true
 		}
 		if credential.operation != "" {
