@@ -90,6 +90,7 @@ const singletonFields = new Set([
 ]);
 const criticalTrailer = new Set([...singletonFields, "cache-control"]);
 const responseLimit = 64 * 1024 * 1024;
+const fieldSectionLimit = 16 * 1024;
 
 // Native HTTP owns parsing and chunk decoding; admit its complete response
 // before constructing Fetch's normalized representation. RFC 9110 §§8.6,
@@ -107,7 +108,13 @@ export async function requestWebHttp(reference, {
   // Reject that terminal path and own the detached socket's disposal.
   assert.ok(method.toUpperCase() !== "CONNECT", "Web HTTP CONNECT is not admitted");
   const message = await new Promise((resolve, reject) => {
-    const request = httpRequest(url, { method, headers, signal, agent: false });
+    // Bound the native parser by bytes, not its lossy default field-count
+    // cap: a truncated field section can conceal a conflicting singleton
+    // or critical trailer before any application admission sees it.
+    const request = httpRequest(url, {
+      method, headers, signal, agent: false, maxHeaderSize: fieldSectionLimit,
+    });
+    request.maxHeadersCount = 0;
     request.once("response", resolve);
     request.once("error", reject);
     request.once("upgrade", (_response, socket) => {

@@ -1,11 +1,11 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
 import { spawnSync } from "node:child_process";
 import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
+import { test } from "node:test";
+import { assertAssetResponse } from "../mobile/verify-expo-web-http.mjs";
 import { assertHtmlDocument } from "./operator-ssr-document.mjs";
 import { mimeEssence, requestWebHttp } from "./web-http.mjs";
-import { assertAssetResponse } from "../mobile/verify-expo-web-http.mjs";
 
 const script = "/_expo/static/js/web/index-abc.js";
 
@@ -332,4 +332,45 @@ test("shared Web HTTP transport settles every response transition and closes rej
   const deadline = Date.now() + 1000;
   while (sockets.size && Date.now() < deadline) await new Promise(resolve => setTimeout(resolve, 10));
   assert.equal(sockets.size, 0, "all response and rejected transport sockets must close");
+});
+
+test("Web HTTP admits complete field sections or rejects them without silent count truncation", async t => {
+  const padding = "X: a\r\n".repeat(2001);
+  const singleton = "X-Frame-Options: DENY\r\n";
+  const duplicate = "X-Frame-Options: SAMEORIGIN\r\n";
+  const header = "HTTP/1.1 200 OK\r\nConnection: close\r\nContent-Length: 2\r\n";
+  const chunked = "HTTP/1.1 200 OK\r\nConnection: close\r\nTransfer-Encoding: chunked\r\n\r\n2\r\nok\r\n0\r\n";
+  const responses = new Map([
+    ["/complete", header + padding + singleton + "X-Late: retained\r\n\r\nok"],
+    ["/split-duplicate", header + singleton + padding + duplicate + "\r\nok"],
+    ["/late-duplicate", header + padding + singleton + duplicate + "\r\nok"],
+    ["/late-media", header + padding + "Content-Type: text/html, text/plain\r\n\r\nok"],
+    ["/late-coding", header + padding + "Content-Encoding: gzip\r\n\r\nok"],
+    ["/late-trailer", chunked + padding + "X-Frame-Options: DENY\r\n\r\n"],
+    ["/oversize", header + "X-Large: " + "a".repeat(16 * 1024) + "\r\n\r\nok"],
+  ]);
+  const server = createTcpServer(socket => {
+    socket.once("data", bytes => {
+      const route = bytes.toString("ascii").split(" ")[1];
+      socket.end(responses.get(route));
+    });
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  t.after(() => new Promise(resolve => server.close(resolve)));
+  const base = "http://127.0.0.1:" + server.address().port;
+  const complete = await requestWebHttp(base + "/complete");
+  assert.equal(complete.headers.get("x-frame-options"), "DENY");
+  assert.equal(complete.headers.get("x-late"), "retained");
+  assert.equal(await complete.text(), "ok");
+  for (const [route, expected] of [
+    ["/split-duplicate", /Multiple occurrences/],
+    ["/late-duplicate", /Multiple occurrences/],
+    ["/late-media", /Content-Type/],
+    ["/late-coding", /Unsupported Web HTTP content coding/],
+    ["/late-trailer", /Critical Web HTTP response field/],
+    ["/oversize", /Header overflow/i],
+  ]) await assert.rejects(() => requestWebHttp(base + route), expected, route);
 });
