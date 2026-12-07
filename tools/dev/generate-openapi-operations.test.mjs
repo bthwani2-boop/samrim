@@ -922,7 +922,7 @@ test("one grant contract rejects ambiguous groups and destination drift", t => {
     [groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
     [groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
     [groups => groups[0]["x-bthwani-roles"].push("operator"), /Invalid grant group/],
-    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permission"] = "", /Invalid grant group/],
+    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permissions"] = [], /Invalid grant group/],
   ]) {
     const doc = YAML.parse(original);
     mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);

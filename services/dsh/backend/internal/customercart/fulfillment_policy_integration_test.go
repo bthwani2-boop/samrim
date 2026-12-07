@@ -30,7 +30,7 @@ func (fulfillmentPolicySession) ResolveCurrentSession(_ context.Context, token s
 	}
 }
 func (fulfillmentPolicySession) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
-	if token == testfixture.Bearer("operator") && actor == "operator-a" && permission == "platform_policies" {
+	if token == testfixture.Bearer("operator") && actor == "operator-a" && (permission == "platform_policies" || permission == "operations") {
 		return nil
 	}
 	return identityaccess.ErrForbidden

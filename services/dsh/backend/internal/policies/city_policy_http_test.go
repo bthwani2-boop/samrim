@@ -29,7 +29,7 @@ func (x policyTestIdentity) ResolveCurrentSession(context.Context, string) (iden
 	return x.actor, nil
 }
 func (x policyTestIdentity) RequireOperatorPermission(_ context.Context, _ string, actor, permission string) error {
-	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || permission != "platform_policies" {
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || (permission != "platform_policies" && permission != "operations" && permission != "merchant") {
 		return identityaccess.ErrForbidden
 	}
 	return nil

@@ -117,7 +117,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - customer
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getCurrentCustomerWalletBalance
@@ -126,7 +126,7 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - customer
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getCurrentCaptainPersonalFundingBalance
@@ -134,7 +134,7 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - listCurrentMerchantStores
@@ -162,7 +162,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - merchant
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getOwnedMerchantCommercialAgreementReview
@@ -170,7 +170,7 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - merchant
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getOperatorCommercialAgreementReview
@@ -179,21 +179,21 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: finance
+            x-bthwani-operator-permissions: [finance]
           - type: string
             enum:
               - getOperatorStoreFinancialStanding
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: finance
+            x-bthwani-operator-permissions: [finance]
           - type: string
             enum:
               - listOperatorStorePublicationReview
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: merchant
+            x-bthwani-operator-permissions: [merchant]
           - type: string
             enum:
               - listCompanyEmployees
@@ -205,7 +205,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: hr
+            x-bthwani-operator-permissions: [hr]
           - type: string
             enum:
               - listOperatorCatalogVerticals
@@ -217,7 +217,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: catalog
+            x-bthwani-operator-permissions: [catalog]
           - type: string
             enum:
               - listOperatorCaptainStandings
@@ -228,7 +228,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - readOrderPreparation
@@ -236,7 +236,7 @@ components:
             x-bthwani-roles:
               - customer
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - getStoreOperationalAvailability
@@ -245,31 +245,43 @@ components:
             x-bthwani-roles:
               - merchant
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - getCityStoreOperationalPolicy
-              - replaceCityStoreOperationalPolicy
               - listCityStoreOperationalPolicyHistory
               - getCityDeliveryPolicy
-              - replaceCityDeliveryPolicy
               - previewCityDeliveryPolicy
               - getCityFulfillmentPolicy
-              - replaceCityFulfillmentPolicy
               - getOperatorStoreRegistrationPolicy
-              - changeOperatorStoreRegistrationPolicy
               - listOperatorStoreRegistrationPolicyHistory
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: platform_policies
+            x-bthwani-operator-permissions: [platform_policies]
+          - type: string
+            enum:
+              - replaceCityStoreOperationalPolicy
+              - replaceCityDeliveryPolicy
+              - replaceCityFulfillmentPolicy
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permissions: [platform_policies, operations]
+          - type: string
+            enum:
+              - changeOperatorStoreRegistrationPolicy
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permissions: [platform_policies, merchant]
           - type: string
             enum:
               - getCurrentCaptainStanding
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - listCurrentActorNotifications
@@ -278,7 +290,7 @@ components:
             x-bthwani-roles:
               - customer
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
   securitySchemes:
     BrowserOwnerGrant:
       type: http

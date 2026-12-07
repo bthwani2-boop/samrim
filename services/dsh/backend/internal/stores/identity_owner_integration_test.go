@@ -340,9 +340,17 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 			t.Fatalf("%s exposed unauthorized city policy: %d instead of %d", denied.name, code, denied.want)
 		}
 	}
-	// Only the real current Identity platform_policies grant may authorize
-	// the canonical DSH versioned policy writer, not Merchant or Customer.
+	// Both current platform policy and domain authority are required for writes.
 	policyOperationID := "a02-city-policy-" + suffix
+	if code, _ := writeCityPolicy(tokenOperator, city, policyOperationID, 1, 2700, 60); code != http.StatusForbidden {
+		t.Fatalf("single policy grant authorized write: %d", code)
+	}
+	if status, _ := request(http.MethodGet, tokenOperator, nil); status != http.StatusForbidden {
+		t.Fatalf("platform_policies grant revived revoked operations scope: %d", status)
+	}
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='ACTIVE' WHERE actor_id=$1 AND permission='operations'", operator); err != nil {
+		t.Fatal(err)
+	}
 	for _, denied := range []struct {
 		name, token string
 		want        int
@@ -373,9 +381,6 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		!bytes.Contains(result, []byte(`"maxPauseSeconds":2700`)) {
 		t.Fatalf("real DSH policy readback after write failed: %d %s", code, result)
 	}
-	if status, _ := request(http.MethodGet, tokenOperator, nil); status != http.StatusForbidden {
-		t.Fatalf("platform_policies grant revived revoked operations scope: %d", status)
-	}
 	// The current city limit must constrain the actual Merchant command, not
 	// just the Operator policy read. Reject values once allowed by v1.
 	for _, overLimit := range []map[string]any{
@@ -389,6 +394,9 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		if code, data := request(http.MethodPatch, tokenA, wire); code != http.StatusBadRequest || !bytes.Contains(data, []byte("INVALID_OPERATIONAL_CHANGE")) {
 			t.Fatalf("new city limit not enforced by Merchant owner: %d %s", code, data)
 		}
+	}
+	if _, err = identityDB.ExecContext(ctx, "INSERT INTO "+identitySchema+".operator_permissions(actor_id,permission) VALUES($1,'merchant')", operator); err != nil {
+		t.Fatal(err)
 	}
 	assertOtherPoliciesRevoked := verifyJoinedCityPolicies(t, ctx, db, dshSchema, city, operator, tokenOperator, tokenB, tokenCustomer, identity, grants, cityPolicyServer)
 	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='platform_policies'", operator); err != nil {
@@ -404,6 +412,9 @@ func TestIsolatedRealIdentityAndDshAvailability(t *testing.T) {
 		t.Fatalf("revoked platform_policies grant still changed DSH city policy: %d", code)
 	}
 	assertOtherPoliciesRevoked()
+	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission IN ('operations','merchant')", operator); err != nil {
+		t.Fatal(err)
+	}
 	if _, err = identityDB.ExecContext(ctx, "UPDATE "+identitySchema+".auth_sessions SET revoked_at=now() WHERE token_digest=$1", digestA); err != nil {
 		t.Fatal(err)
 	}

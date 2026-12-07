@@ -28,7 +28,7 @@ paths:
     patch:
       operationId: replaceCityStoreOperationalPolicy
       summary: Replace an active city's DSH operational limits with an audited version
-      description: Requires a fresh Identity Operator session and exact platform_policies permission. expectedVersion=0 permits deliberate first provisioning, never a fallback default. One immutable DSH command per city/operationId; an ambiguous outcome must be reconciled using the SAME key, not retried with a new one. It never changes existing Store agreement, published state, Orders or WLT.
+      description: Requires a fresh Identity Operator session with both platform_policies and operations permissions. expectedVersion=0 permits deliberate first provisioning, never a fallback default. One immutable DSH command per city/operationId; an ambiguous outcome must be reconciled using the SAME key, not retried with a new one. It never changes existing Store agreement, published state, Orders or WLT.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -117,7 +117,7 @@ paths:
     patch:
       operationId: replaceCityDeliveryPolicy
       summary: Replace the active city radius and advisory distance tariff atomically
-      description: Requires current Operator platform_policies permission and an expected version (zero explicitly provisions an active city without a policy). Records the actor, reason and immutable command snapshot. Retry the identical operationId and payload on an unknown result. Does not grant fulfillment admission or payable WLT authorization.
+      description: Requires current Operator platform_policies and operations permissions and an expected version (zero explicitly provisions an active city without a policy). Records the actor, reason and immutable command snapshot. Retry the identical operationId and payload on an unknown result. Does not grant fulfillment admission or payable WLT authorization.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -225,7 +225,7 @@ paths:
     patch:
       operationId: replaceCityFulfillmentPolicy
       summary: Append a versioned explicit fulfillment mode ceiling
-      description: Requires current Operator platform_policies permission. Empty allowedModes denies all; no default is inferred from Store relation. The identical operation ID, version, modes, reason and actor replay the same committed result. A changed payload conflicts. After an unknown result retry only the same operation. This never enables fulfillment or payment by itself and does not alter historical Orders.
+      description: Requires current Operator platform_policies and operations permissions. Empty allowedModes denies all; no default is inferred from Store relation. The identical operation ID, version, modes, reason and actor replay the same committed result. A changed payload conflicts. After an unknown result retry only the same operation. This never enables fulfillment or payment by itself and does not alter historical Orders.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

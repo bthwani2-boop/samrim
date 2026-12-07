@@ -14,7 +14,7 @@ import (
 
 // MountCityPolicyRoutes exposes DSH city policy read and, only when a DSH
 // writer is supplied, a versioned full-replacement command. All private
-// policy surfaces require the current Identity Operator/platform_policies grant.
+// policy surfaces require the current Identity operation-specific scopes.
 func MountCityPolicyRoutes(mux *http.ServeMux, identity identityaccess.Sessions, policies CityPolicyReader, writers ...CityPolicyWriter) (http.Handler, error) {
 	if mux == nil || identity == nil {
 		return nil, identityaccess.ErrUnauthorized
@@ -219,17 +219,23 @@ func (a policyAuthority) resolve(r *http.Request) (string, error) {
 	case actor.Role != identityaccess.OperatorRole:
 		return "", identityaccess.ErrForbidden
 	}
-	// Browser grants already require the current exact platform_policies
-	// permission at Identity. Native credentials still need that decision.
+	// Both transports consume the same operation-specific Identity contract.
+	// Browser grants are resolved against all current scopes at Identity.
+	permissions := identityaccess.OperatorPermissionsForOperation(a.operation)
+	if len(permissions) == 0 {
+		return "", identityaccess.ErrForbidden
+	}
 	if !browser {
-		if err = a.identity.RequireOperatorPermission(r.Context(), token, actor.Subject, "platform_policies"); err != nil {
-			switch {
-			case errors.Is(err, identityaccess.ErrIdentityUnavailable):
-				return "", identityaccess.ErrIdentityUnavailable
-			case errors.Is(err, identityaccess.ErrUnauthorized):
-				return "", identityaccess.ErrUnauthorized
-			default:
-				return "", identityaccess.ErrForbidden
+		for _, permission := range permissions {
+			if err = a.identity.RequireOperatorPermission(r.Context(), token, actor.Subject, permission); err != nil {
+				switch {
+				case errors.Is(err, identityaccess.ErrIdentityUnavailable):
+					return "", identityaccess.ErrIdentityUnavailable
+				case errors.Is(err, identityaccess.ErrUnauthorized):
+					return "", identityaccess.ErrUnauthorized
+				default:
+					return "", identityaccess.ErrForbidden
+				}
 			}
 		}
 	}

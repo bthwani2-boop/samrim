@@ -161,3 +161,77 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, false
 	}
 }
+
+// OperatorPermissionsForOperation projects Identity's exact required scopes for native admission.
+func OperatorPermissionsForOperation(operation string) []string {
+	switch operation {
+	case "changeCaptainStandingByAuthorizedOperator":
+		return []string{"operations"}
+	case "changeCompanyEmployeeProfile":
+		return []string{"hr"}
+	case "changeOperatorCatalogCategory":
+		return []string{"catalog"}
+	case "changeOperatorCatalogVertical":
+		return []string{"catalog"}
+	case "changeOperatorStoreRegistrationPolicy":
+		return []string{"platform_policies", "merchant"}
+	case "createOperatorSharedCatalogDraft":
+		return []string{"catalog"}
+	case "getCityDeliveryPolicy":
+		return []string{"platform_policies"}
+	case "getCityFulfillmentPolicy":
+		return []string{"platform_policies"}
+	case "getCityStoreOperationalPolicy":
+		return []string{"platform_policies"}
+	case "getCompanyEmployee":
+		return []string{"hr"}
+	case "getCompanyEmployeeRegistrationAudit":
+		return []string{"hr"}
+	case "getOperatorCaptainStanding":
+		return []string{"operations"}
+	case "getOperatorStoreFinancialStanding":
+		return []string{"finance"}
+	case "getOperatorStoreRegistrationPolicy":
+		return []string{"platform_policies"}
+	case "getStoreOperationalAvailability":
+		return []string{"operations"}
+	case "listCityStoreOperationalPolicyHistory":
+		return []string{"platform_policies"}
+	case "listCompanyEmployeeProfileChanges":
+		return []string{"hr"}
+	case "listCompanyEmployees":
+		return []string{"hr"}
+	case "listOperatorCaptainInterest":
+		return []string{"operations"}
+	case "listOperatorCaptainStandings":
+		return []string{"operations"}
+	case "listOperatorCatalogCategories":
+		return []string{"catalog"}
+	case "listOperatorCatalogVerticals":
+		return []string{"catalog"}
+	case "listOperatorSharedCatalogProducts":
+		return []string{"catalog"}
+	case "listOperatorStorePublicationReview":
+		return []string{"merchant"}
+	case "listOperatorStoreRegistrationPolicyHistory":
+		return []string{"platform_policies"}
+	case "markOperatorCaptainInterestContacted":
+		return []string{"operations"}
+	case "previewCityDeliveryPolicy":
+		return []string{"platform_policies"}
+	case "readOrderPreparation":
+		return []string{"operations"}
+	case "registerCompanyEmployee":
+		return []string{"hr"}
+	case "replaceCityDeliveryPolicy":
+		return []string{"platform_policies", "operations"}
+	case "replaceCityFulfillmentPolicy":
+		return []string{"platform_policies", "operations"}
+	case "replaceCityStoreOperationalPolicy":
+		return []string{"platform_policies", "operations"}
+	case "updateStoreOperationalAvailability":
+		return []string{"operations"}
+	default:
+		return nil
+	}
+}

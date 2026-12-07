@@ -39,7 +39,7 @@ paths:
     patch:
       operationId: changeOperatorStoreRegistrationPolicy
       summary: Versioned and audited DSH owner update to one Store registration admission policy
-      description: Only a currently authorized Operator with platform_policies may enable or disable new Store registration. DSH checks current version, active city and immutable terms text atomically. This never publishes existing Stores, changes Identity roles or grants financial rights. Same actor and operation ID with an identical payload replays the original result.
+      description: Only a currently authorized Operator with both platform_policies and merchant permissions may enable or disable new Store registration. DSH checks current version, active city and immutable terms text atomically. This never publishes existing Stores, changes Identity roles or grants financial rights. Same actor and operation ID with an identical payload replays the original result.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

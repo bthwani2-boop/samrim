@@ -41,7 +41,7 @@ func TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation(t *te
 	if err != nil {
 		t.Fatal(err)
 	}
-	operatorIdentity := fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies"}
+	operatorIdentity := fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies", additionalPermission: "merchant"}
 	policySource, err := policies.NewPostgresPolicySource(db, schema)
 	if err != nil {
 		t.Fatal(err)

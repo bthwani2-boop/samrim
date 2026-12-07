@@ -164,19 +164,19 @@ func TestFulfillmentPolicyTransportContract(t *testing.T) {
 		{name: "read empty query forbidden", method: "GET", token: "verified", suffix: "?", status: 400},
 		{name: "read query forbidden", method: "GET", token: "verified", suffix: "?actorId=other", status: 400},
 		{name: "head forbidden", method: "HEAD", token: "verified", status: 405},
-		{name: "write explicit deny all", method: "PATCH", token: "verified", body: command, contentType: "application/json", status: 200, writes: 1, Resolves: 3, Permissions: 3},
-		{name: "write replay", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{replay: true}, status: 200, writes: 1, Resolves: 3, Permissions: 3},
-		{name: "write actor changed", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondActor: "operator-b"}, status: 403, Resolves: 2, Permissions: 2},
-		{name: "write permission revoked", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondPermissionErr: identityaccess.ErrForbidden}, status: 403, Resolves: 2, Permissions: 2},
-		{name: "write session revoked", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondResolveErr: identityaccess.ErrUnauthorized}, status: 401, Resolves: 2, Permissions: 1},
-		{name: "write duplicate key", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"ExpectedVersion":3,"allowedModes":[],"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 1},
-		{name: "write missing modes", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 1},
-		{name: "write null modes", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"allowedModes":null,"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 1},
-		{name: "write wrong media", method: "PATCH", token: "verified", body: command, contentType: "text/plain", status: 400, Resolves: 1, Permissions: 1},
-		{name: "write encoded body", method: "PATCH", token: "verified", body: command, contentType: "application/json", encoding: "gzip", status: 400, Resolves: 1, Permissions: 1},
-		{name: "write stale version", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrPolicyVersionConflict}, status: 409, writes: 1, Resolves: 3, Permissions: 3},
-		{name: "write conflicting receipt", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrOperationConflict}, status: 409, writes: 1, Resolves: 3, Permissions: 3},
-		{name: "write unknown result", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrUnknownResult}, status: 503, writes: 1, Resolves: 3, Permissions: 3},
+		{name: "write explicit deny all", method: "PATCH", token: "verified", body: command, contentType: "application/json", status: 200, writes: 1, Resolves: 3, Permissions: 6},
+		{name: "write replay", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{replay: true}, status: 200, writes: 1, Resolves: 3, Permissions: 6},
+		{name: "write actor changed", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondActor: "operator-b"}, status: 403, Resolves: 2, Permissions: 4},
+		{name: "write permission revoked", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondPermissionErr: identityaccess.ErrForbidden}, status: 403, Resolves: 2, Permissions: 3},
+		{name: "write session revoked", method: "PATCH", token: "verified", body: command, contentType: "application/json", identity: testfixture.FulfillmentTransportIdentity{SecondResolveErr: identityaccess.ErrUnauthorized}, status: 401, Resolves: 2, Permissions: 2},
+		{name: "write duplicate key", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"ExpectedVersion":3,"allowedModes":[],"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 2},
+		{name: "write missing modes", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 2},
+		{name: "write null modes", method: "PATCH", token: "verified", contentType: "application/json", body: `{"operationId":"mode-policy-001","expectedVersion":2,"allowedModes":null,"reason":"Reviewed limits"}`, status: 400, Resolves: 1, Permissions: 2},
+		{name: "write wrong media", method: "PATCH", token: "verified", body: command, contentType: "text/plain", status: 400, Resolves: 1, Permissions: 2},
+		{name: "write encoded body", method: "PATCH", token: "verified", body: command, contentType: "application/json", encoding: "gzip", status: 400, Resolves: 1, Permissions: 2},
+		{name: "write stale version", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrPolicyVersionConflict}, status: 409, writes: 1, Resolves: 3, Permissions: 6},
+		{name: "write conflicting receipt", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrOperationConflict}, status: 409, writes: 1, Resolves: 3, Permissions: 6},
+		{name: "write unknown result", method: "PATCH", token: "verified", body: command, contentType: "application/json", owner: fulfillmentTransportOwner{writeErr: storeaccess.ErrUnknownResult}, status: 503, writes: 1, Resolves: 3, Permissions: 6},
 	} {
 		t.Run(tc.name, func(t *testing.T) {
 			identity, owner := tc.identity, tc.owner
@@ -447,5 +447,46 @@ func TestCityPolicyReadDecisionPublication(t *testing.T) {
 				t.Fatalf("private owner decision released: %d %s", rec.Code, rec.Body.String())
 			}
 		})
+	}
+}
+
+type scopedPolicyIdentity struct {
+	policyTestIdentity
+	permissions map[string]bool
+}
+
+func (i scopedPolicyIdentity) RequireOperatorPermission(_ context.Context, _ string, actor, permission string) error {
+	if actor != i.actor.Subject || !i.permissions[permission] {
+		return identityaccess.ErrForbidden
+	}
+	return nil
+}
+
+func TestCityPolicyMutationRequiresIndependentDomainAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		operation, scope string
+	}{
+		{"replaceCityStoreOperationalPolicy", "operations"},
+		{"replaceCityDeliveryPolicy", "operations"},
+		{"replaceCityFulfillmentPolicy", "operations"},
+		{"changeOperatorStoreRegistrationPolicy", "merchant"},
+	} {
+		for _, grant := range []string{"platform_policies", tc.scope, "finance"} {
+			t.Run(tc.operation+"/"+grant, func(t *testing.T) {
+				identity := scopedPolicyIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, permissions: map[string]bool{grant: true}}
+				authority := policyAuthority{identity: identity, operation: tc.operation, queryAllowed: true}
+				r := httptest.NewRequest(http.MethodPatch, "/v1/operators/cities/city-a", nil)
+				r.SetPathValue("cityID", "city-a")
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
+				if actor, err := authority.resolve(r); actor != "" || !errors.Is(err, identityaccess.ErrForbidden) {
+					t.Fatalf("single grant admitted mutation: actor=%q err=%v", actor, err)
+				}
+				identity.permissions = map[string]bool{"platform_policies": true, tc.scope: true}
+				authority.identity = identity
+				if actor, err := authority.resolve(r); actor != "operator-a" || err != nil {
+					t.Fatalf("composed authority denied: actor=%q err=%v", actor, err)
+				}
+			})
+		}
 	}
 }

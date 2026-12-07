@@ -329,15 +329,18 @@ function readGrantPolicy(main, documents) {
   const rows = [], seen = new Set();
   const allowedRoles = ["customer", "merchant", "captain", "operator"];
   for (const group of parameter.schema.oneOf) {
-    const destination = group["x-bthwani-destination"], roles = group["x-bthwani-roles"], permission = group["x-bthwani-operator-permission"];
+    const destination = group["x-bthwani-destination"], roles = group["x-bthwani-roles"], permissions = group["x-bthwani-operator-permissions"];
     assert.ok(group.type === "string" && ["dsh", "wlt"].includes(destination) &&
       Array.isArray(roles) && roles.length && new Set(roles).size === roles.length && roles.every(role => allowedRoles.includes(role)) &&
-      (roles.includes("operator") ? ["operations","merchant","catalog","finance","hr","platform_policies"].includes(permission) : permission === "") &&
+      !Object.hasOwn(group, "x-bthwani-operator-permission") &&
+      Array.isArray(permissions) && new Set(permissions).size === permissions.length &&
+      permissions.every(permission => ["operations","merchant","catalog","finance","hr","platform_policies"].includes(permission)) &&
+      (roles.includes("operator") ? permissions.length > 0 : permissions.length === 0) &&
       Array.isArray(group.enum) && group.enum.length, "Invalid grant group");
     for (const id of group.enum) {
       assert.ok(typeof id === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(id) && !seen.has(id), "Duplicate or invalid grant operation: " + id);
       seen.add(id);
-      rows.push({id, destination, roles, permission});
+      rows.push({id, destination, roles, permissions});
     }
   }
   for (const [destination, floor] of [["dsh", dshBrowserOwnerOperations], ["wlt", wltBrowserOwnerOperations]]) {
@@ -370,7 +373,7 @@ function render(owner, { rows, digest, grants }) {
     "",
     "export const " + (owner === "identity" ? "browserOwnerOperations" : owner + "BrowserGrantRoles") + " = {",
     ...grants.map(row => "  " + row.id + ": " + (owner === "identity"
-      ? JSON.stringify({ destination: row.destination, roles: row.roles, permission: row.permission })
+      ? JSON.stringify({ destination: row.destination, roles: row.roles, permissions: row.permissions })
       : JSON.stringify(row.roles)) + ","),
     "} as const;",
     "",
@@ -475,10 +478,19 @@ function renderGrantGo(owner, grants) {
     lines.push("\tcase " + JSON.stringify(row.id) + ":");
     lines.push(identity
       ? "\t\treturn ownerGrantOperation{destination: " + JSON.stringify(row.destination) + ", id: operation, roles: []string{" +
-        row.roles.map(role => JSON.stringify(role)).join(", ") + "}, permission: " + JSON.stringify(row.permission) + "}, true"
+        row.roles.map(role => JSON.stringify(role)).join(", ") + "}, permissions: []string{" + row.permissions.map(permission => JSON.stringify(permission)).join(", ") + "}}, true"
       : "\t\treturn " + ["customer","captain","merchant","operator"].map(role => String(row.roles.includes(role))).join(", "));
   }
   lines.push("\tdefault:", identity ? "\t\treturn ownerGrantOperation{}, false" : "\t\treturn false, false, false, false", "\t}", "}", "");
+  if (!identity) {
+    lines.push("// OperatorPermissionsForOperation projects Identity's exact required scopes for native admission.",
+      "func OperatorPermissionsForOperation(operation string) []string {", "\tswitch operation {");
+    for (const row of grants.filter(row => row.roles.includes("operator"))) {
+      lines.push("\tcase " + JSON.stringify(row.id) + ":",
+        "\t\treturn []string{" + row.permissions.map(permission => JSON.stringify(permission)).join(", ") + "}");
+    }
+    lines.push("\tdefault:", "\t\treturn nil", "\t}", "}", "");
+  }
   return lines.join("\n");
 }
 

@@ -30,10 +30,10 @@ func (i *FulfillmentTransportIdentity) ResolveCurrentSession(_ context.Context, 
 
 func (i *FulfillmentTransportIdentity) RequireOperatorPermission(_ context.Context, token, actor, permission string) error {
 	i.Permissions++
-	if token != Bearer("verified") || permission != "platform_policies" || (actor != "operator-a" && actor != i.SecondActor) {
+	if token != Bearer("verified") || (permission != "platform_policies" && permission != "operations" && permission != "merchant") || (actor != "operator-a" && actor != i.SecondActor) {
 		return identityaccess.ErrForbidden
 	}
-	if i.Permissions == 2 {
+	if i.Resolves == 2 && permission == "platform_policies" {
 		return i.SecondPermissionErr
 	}
 	return nil
