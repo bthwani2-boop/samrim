@@ -270,7 +270,7 @@ func (h *customerPhoneHandler) captainBrowserLogin(ctx context.Context, scope br
 		if resultErr == nil {
 			return
 		}
-		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		if err := h.owner.Revoke(cleanup, sourceDigest); err != nil && !errors.Is(err, ErrUnauthorized) {
 			// Report failure to retire the temporary source as owner unavailability.

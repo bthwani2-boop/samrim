@@ -335,7 +335,7 @@ func (h *browserSessionHTTP) deliver(w http.ResponseWriter, ctx context.Context,
 	}
 	// No cookie has been delivered. Compensate only this exact family.
 	if credentials.refresh != nil {
-		cleanup, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = h.owner.retireBrowserSession(cleanup, scope, credentials, nil)
 	}

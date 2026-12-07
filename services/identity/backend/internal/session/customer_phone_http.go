@@ -203,7 +203,7 @@ func (h *customerPhoneHandler) challenge(ctx context.Context, w http.ResponseWri
 	// Never release a challenge ticket without authenticated delivery and a
 	// live request. Compensation retains the send count and has its own bound.
 	if err := h.smtp.deliver(ctx, input.Phone, code); err != nil || ctx.Err() != nil {
-		cleanupCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+		cleanupCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
 		defer cancel()
 		_ = h.owner.cancelUndeliveredPhoneChallenge(cleanupCtx, ticket)
 		phoneError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")

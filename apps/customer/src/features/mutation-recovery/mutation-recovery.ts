@@ -55,7 +55,7 @@ export async function runMutationRecovery<T extends { kind: string; expiresAt?: 
     let evidenceExpiry = Infinity;
     const admit = (result: { kind: string; expiresAt?: number }) => {
       check();
-      if ("expiresAt" in result) evidenceExpiry = constrainExpiry(result.expiresAt ?? NaN);
+      if ("expiresAt" in result) evidenceExpiry = constrainExpiry(result.expiresAt ?? Number.NaN);
     };
     const dispatch = () => { check(); dispatched = true; };
     const result = await recover({ signal, check, admit, dispatch });

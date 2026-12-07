@@ -29,6 +29,22 @@ test("canonical Go cursor precision and ASCII key order survive all fractional w
   }
 });
 
+test("funding cursor encoder accepts only the bounded canonical owner key", async () => {
+  const { encodeFundingHistoryCursor, fundingKey } = await import("./funding-cursor.ts");
+  for (const fractional of ["000000", "100000", "123450", "123456"]) {
+    const value = "2026-11-20T00:00:00." + fractional;
+    const key = fundingKey(value + "Z", id);
+    assert.equal(key.timestamp, value);
+    const expected = fractional.replace(/0+$/, "");
+    assert.equal(encodeFundingHistoryCursor(key),
+      Buffer.from(value.slice(0, 19) + (expected ? "." + expected : "") + "Z|" + id).toString("base64url"));
+  }
+  for (const timestamp of ["", "2026-02-30T00:00:00.000000", "2026-11-20T00:00:00." + "0".repeat(200000), "2026-11-20T00:00:00.1", "2026-11-20T00:00:00.123456Z"]) {
+    assert.throws(() => encodeFundingHistoryCursor({ timestamp, fundingId: id }), { status: 502 });
+  }
+  assert.throws(() => encodeFundingHistoryCursor({ timestamp: "2026-11-20T00:00:00.000000", fundingId: "bad" }), { status: 502 });
+});
+
 test("individual funding is positive int64 decimal text while aggregate balances may exceed int64", () => {
   for (const amountYer of ["1", "9007199254740993", "9223372036854775807"]) {
     const record = { ...older, amountYer };

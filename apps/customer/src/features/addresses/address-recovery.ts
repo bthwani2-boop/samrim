@@ -20,16 +20,16 @@ export type AddressRecovery =
 const nonceRule = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/;
 function parseAttempt(raw: string | null): Attempt | null {
   if (raw === null) return null;
-  if (raw.length > 256) throw Error("ADDRESS_RECOVERY_INVALID");
+  if (raw.length > 256) throw new Error("ADDRESS_RECOVERY_INVALID");
   const value = parseJSONDocument(raw, "integer");
-  if (!value || typeof value !== "object" || Array.isArray(value)) throw Error("ADDRESS_RECOVERY_INVALID");
+  if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("ADDRESS_RECOVERY_INVALID");
   const a = value as Record<string, unknown>;
   const { id, expectedVersion, nonce, fingerprint } = a;
   if (Object.keys(a).length !== 4 || !["id", "expectedVersion", "nonce", "fingerprint"].every(k => Object.hasOwn(a, k)) ||
     !isCustomerAddressId(id) || typeof expectedVersion !== "number" || !Number.isSafeInteger(expectedVersion) ||
     expectedVersion < 0 || expectedVersion >= Number.MAX_SAFE_INTEGER ||
     typeof nonce !== "string" || !nonceRule.test(nonce) ||
-    typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint)) throw Error("ADDRESS_RECOVERY_INVALID");
+    typeof fingerprint !== "string" || !/^[a-f0-9]{64}$/.test(fingerprint)) throw new Error("ADDRESS_RECOVERY_INVALID");
   return { id, expectedVersion, nonce, fingerprint };
 }
 

@@ -10,17 +10,25 @@ function exact(value: Record<string, unknown> | null, keys: readonly string[]): 
   return value !== null && exactJsonKeys(value, keys);
 }
 
-// Identity admits at least 32 challenge bytes. Use native base64 operations
-// to reject noncanonical aliases before the browser's WebAuthn conversion.
-function validChallenge(value: unknown): value is string {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{43,1024}$/.test(value)) return false;
+// The same bounded canonical base64url representation serves both binary
+// WebAuthn fields. Native decoding and exact re-encoding reject unused-bit
+// aliases. Compute unpadded length from byte count; never rescan a suffix.
+function canonicalBinary(value: unknown, minimum: number, maximum: number): value is string {
+  if (typeof value !== "string" || value.length < Math.ceil(minimum * 4 / 3) ||
+      value.length > Math.ceil(maximum * 4 / 3) || /[^A-Za-z0-9_-]/.test(value)) return false;
   try {
-    const binary = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-    return binary.length >= 32 &&
-      btoa(binary).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === value;
+    const bytes = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
+    if (bytes.length < minimum || bytes.length > maximum) return false;
+    const canonical = btoa(bytes).slice(0, Math.ceil(bytes.length * 4 / 3))
+      .replaceAll("+", "-").replaceAll("/", "_");
+    return canonical === value;
   } catch {
     return false;
   }
+}
+
+function validChallenge(value: unknown): value is string {
+  return canonicalBinary(value, 32, 768);
 }
 
 function ceremonyKey(value: unknown): Record<string, unknown> | null {
@@ -51,11 +59,7 @@ export function parseInitialOperatorOptions(value: unknown, mode: "initial" | "r
 }
 
 function recoveryHandle(value: unknown): boolean {
-  if (typeof value !== "string" || !/^[A-Za-z0-9_-]{22,86}$/.test(value)) return false;
-  try {
-    const raw = atob(value.replaceAll("-", "+").replaceAll("_", "/"));
-    return raw.length >= 16 && raw.length <= 64 && btoa(raw).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "") === value;
-  } catch { return false; }
+  return canonicalBinary(value, 16, 64);
 }
 
 function validCredential(value: unknown): value is Record<string, unknown> {

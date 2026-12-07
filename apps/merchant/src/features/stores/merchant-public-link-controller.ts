@@ -74,7 +74,7 @@ export function createMerchantPublicLinkController(input: Scope, published: bool
       const verified = await read(scope, request.signal, session);
       if (!current(request)) return;
       if (verified.value !== link || !Number.isSafeInteger(verified.expiresAt) || verified.expiresAt <= identitySessionClock(session)()) {
-        throw Error("Unproved public link");
+        throw new Error("Unproved public link");
       }
       delivery = request;
       notice = await deliver(action, verified.value, target);

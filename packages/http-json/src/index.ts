@@ -60,7 +60,7 @@ export function createHttpDeadline(timeoutMs: number, expiresAt?: number): HttpD
   const initial = sample();
 
   function window(start: number | null, budget: number, upper: number, parentValid: boolean): HttpDeadline {
-    const cutoff = start === null ? NaN : Math.min(start + budget, upper);
+    const cutoff = start === null ? Number.NaN : Math.min(start + budget, upper);
     const valid = parentValid && start !== null && Number.isSafeInteger(budget) &&
       budget > 0 && budget <= 2147483647 && Number.isFinite(cutoff);
     let retired = !valid;

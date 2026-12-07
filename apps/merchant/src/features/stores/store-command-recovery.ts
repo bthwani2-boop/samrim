@@ -15,7 +15,7 @@ type ProfileDraft = Omit<MerchantStoreProfileChange, "operationId">;
 type AvailabilityDraft = Omit<StoreOperationalChange, "operationId"> & { pausedUntil: string | null };
 
 function failure(kind: Kind, reason: "INVALID" | "CHANGED" | "MISMATCH"): never {
-  throw Error(kind.toUpperCase() + "_RECOVERY_" + reason);
+  throw new Error(kind.toUpperCase() + "_RECOVERY_" + reason);
 }
 
 // The existing durable key and exact wire format are compatibility boundaries.
@@ -38,9 +38,9 @@ function captureRecord<K extends Kind>(kind: K, value: unknown): Records[K] | nu
 function parse<K extends Kind>(kind: K, raw: string | null): Records[K] | null {
   if (raw === null) return null;
   try {
-    if (typeof raw !== "string" || raw.length > (kind === "profile" ? 256 : 512)) throw Error();
+    if (typeof raw !== "string" || raw.length > (kind === "profile" ? 256 : 512)) throw new Error();
     const value: unknown = JSON.parse(raw);
-    if (value === null || JSON.stringify(value) !== raw) throw Error();
+    if (value === null || JSON.stringify(value) !== raw) throw new Error();
     return captureRecord(kind, value);
   } catch { return failure(kind, "INVALID"); }
 }
@@ -116,7 +116,7 @@ async function settle<K extends Kind>(kind: K, claimed: Opened<K>, journal: Merc
 
 export function openProfileRecovery(port: MerchantCommandRecoveryPort, scope: { actorId: string; storeId: string }): Promise<ProfileRecovery> {
   const fields = captureJsonRecord(scope, ["actorId", "storeId"]);
-  if (!fields || !isIdentityActorId(fields.actorId) || !isPublicId(fields.storeId)) return Promise.reject(Error("PROFILE_RECOVERY_INVALID"));
+  if (!fields || !isIdentityActorId(fields.actorId) || !isPublicId(fields.storeId)) return Promise.reject(new Error("PROFILE_RECOVERY_INVALID"));
   return open(port, "profile", fields.actorId, fields.storeId);
 }
 

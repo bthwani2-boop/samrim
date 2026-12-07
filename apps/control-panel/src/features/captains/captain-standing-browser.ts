@@ -5,10 +5,10 @@ import type { dshCommandLifetime } from "../command-recovery/dsh-command-settlem
 import { createPendingCommandRecovery } from "../command-recovery/pending-command.ts";
 
 export function captainStandingRecovery(operatorId: string, actorId: string) {
-  if (!isIdentityActorId(operatorId) || !isCaptainStandingActorId(actorId)) throw Error("INVALID_CAPTAIN_RECOVERY_SCOPE");
+  if (!isIdentityActorId(operatorId) || !isCaptainStandingActorId(actorId)) throw new Error("INVALID_CAPTAIN_RECOVERY_SCOPE");
   return createPendingCommandRecovery("bthwani:captain-standing:pending:" + JSON.stringify([operatorId, actorId]), value => {
     const command = operatorCaptainStandingChangeFrom(value);
-    if (!command) throw Error("INVALID_CAPTAIN_RECOVERY");
+    if (!command) throw new Error("INVALID_CAPTAIN_RECOVERY");
     return Object.freeze(command);
   });
 }

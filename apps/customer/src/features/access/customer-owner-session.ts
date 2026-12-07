@@ -43,7 +43,7 @@ async function run<T>(caller: AbortSignal, mutation: boolean,
       if (expired) throw denied();
       if (!interrupted && cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
       throw unavailable();
-    }, value => expiryOf(value) ?? NaN);
+    }, value => expiryOf(value) ?? Number.NaN);
 }
 
 /** One native Customer admission projection; browser families cannot enter native commerce. */

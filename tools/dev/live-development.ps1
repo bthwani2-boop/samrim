@@ -179,16 +179,16 @@ function Get-OwnerHealthReady([int]$Port) {
 # Native Windows Task Scheduler owns Chrome startup at logon and on demand.
 function Get-DevelopmentChromeConfiguration($Operator) {
     $chrome = Join-Path $env:ProgramFiles 'Google\Chrome\Application\chrome.exe'
-    $profile = Join-Path $env:LOCALAPPDATA 'BThwani\Chrome-Development'
+    $developmentProfile = Join-Path $env:LOCALAPPDATA 'BThwani\Chrome-Development'
     $url = "http://localhost:$($Operator.Port)/"
     [pscustomobject]@{
         TaskName = 'BThwani-Chrome-Development'
         Executable = $chrome
-        Profile = $profile
+        Profile = $developmentProfile
         Port = 9222
         Endpoint = 'http://127.0.0.1:9222'
         Url = $url
-        Arguments = ('--remote-debugging-port=9222 --user-data-dir="{0}" --no-first-run --no-default-browser-check {1}' -f $profile,$url)
+        Arguments = ('--remote-debugging-port=9222 --user-data-dir="{0}" --no-first-run --no-default-browser-check {1}' -f $developmentProfile,$url)
     }
 }
 

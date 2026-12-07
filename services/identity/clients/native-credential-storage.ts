@@ -22,6 +22,7 @@ export function sameNativeCredentialSnapshot(left: NativeCredentialSnapshot, rig
 }
 
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
+const retirementOwner = Object.freeze({ readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession });
 
 // One durable device-storage boundary for every native participant role.
 // Callers serialize their own role lifecycle. SecureStore has no atomic
@@ -141,7 +142,7 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
   async function retire(origin: string, saved: NativeCredentialSnapshot, actor: string | null,
     scope: Readonly<{ kind: "bound"; actorId: string } | { kind: "installed"; receivedRefresh?: string | null }>,
     signal: AbortSignal,
-    owner = { readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession },
+    owner = retirementOwner,
   ): Promise<void> {
     const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
     const changed = () => new IdentityClientError(409, role === "captain" ? "CAPTAIN_CONTEXT_CHANGED" :
@@ -199,7 +200,7 @@ export function createNativeCredentialStorage(store: NativeIdentityStore, role: 
   // Entry recovery belongs to the same durable storage owner as retirement.
   // Unknown actor credentials cannot authorize implicit remote revocation.
   async function recover(origin: string, saved: NativeCredentialSnapshot, actor: string | null,
-    signal: AbortSignal, owner = { readVerifiedIdentitySession, revokePersistentIdentitySession, revokeVerifiedIdentitySession },
+    signal: AbortSignal, owner = retirementOwner,
   ): Promise<boolean> {
     signal.throwIfAborted();
     if (!sameNativeCredentialSnapshot(saved, await read())) throw unknown();

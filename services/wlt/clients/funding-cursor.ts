@@ -12,14 +12,21 @@ export function fundingKey(postedAt: unknown, fundingId: unknown): FundingKey | 
 // owner's Go RFC3339Nano cursor form without trailing fractional zeros.
 // The cursor payload is bounded ASCII, including the validated funding ID.
 export function encodeFundingHistoryCursor(key: FundingKey): string {
-  const fraction = key.timestamp.slice(20).replace(/0+$/, "");
-  const stamp = key.timestamp.slice(0, 19) + (fraction ? "." + fraction : "") + "Z";
-  const text = stamp + "|" + key.fundingId;
+  if (typeof key.timestamp !== "string" || key.timestamp.length !== 26) throw new WltReadError(502);
+  const admitted = fundingKey(key.timestamp + "Z", key.fundingId);
+  if (!admitted || admitted.timestamp !== key.timestamp) throw new WltReadError(502);
+  let end = admitted.timestamp.length;
+  while (end > 20 && admitted.timestamp.charAt(end - 1) === "0") end--;
+  const fraction = admitted.timestamp.slice(20, end);
+  const stamp = admitted.timestamp.slice(0, 19) + (fraction ? "." + fraction : "") + "Z";
+  const text = stamp + "|" + admitted.fundingId;
   let result = "";
   let bits = 0;
   let buffer = 0;
   for (const char of text) {
-    buffer = (buffer << 8) | char.charCodeAt(0);
+    const code = char.codePointAt(0);
+    if (code === undefined || code > 127) throw new WltReadError(502);
+    buffer = (buffer << 8) | code;
     bits += 8;
     while (bits >= 6) {
       bits -= 6;
@@ -45,7 +52,7 @@ export function decodeFundingHistoryCursor(cursor: unknown, status: 400 | 502): 
     bits += 6;
     if (bits >= 8) {
       bits -= 8;
-      text += String.fromCharCode((buffer >>> bits) & 255);
+      text += String.fromCodePoint((buffer >>> bits) & 255);
     }
   }
   const [stamp, id, extra] = text.split("|");

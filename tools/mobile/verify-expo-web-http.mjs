@@ -154,8 +154,9 @@ export function spaApplication(client, name) {
   assert.ok(!existsSync(path.join(client, "server")) && !existsSync(path.join(client, "client")) &&
     readdirSync(path.join(client, "_expo")).every(name => name === "static") &&
     statSync(path.join(client, "_expo", "static")).isDirectory(), "SPA export must have no server artifacts");
-  assert.deepEqual(readdirSync(client, { recursive: true }).map(name => name.replaceAll("\\", "/"))
-    .filter(name => /\.html$/i.test(name)).sort(), ["index.html"], "SPA must emit exactly one HTML document");
+  const htmlDocuments = readdirSync(client, { recursive: true })
+    .map(name => name.replaceAll("\\", "/")).filter(name => /\.html$/i.test(name));
+  assert.ok(htmlDocuments.length === 1 && htmlDocuments[0] === "index.html", "SPA must emit exactly one HTML document");
   const index = readFileSync(path.join(client, "index.html"), "utf8");
   assertSpaDocument(index, name);
   const send = expoCliRequire(path.join(root, "apps", name))("send");

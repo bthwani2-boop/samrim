@@ -2634,6 +2634,32 @@ test("ceremony admission refuses ambiguous envelopes and noncanonical owner rand
  assert.equal(validInitialOperatorPayload({proof:passkeyTestToken,ceremonyId:alias,credential},true),false);
 });
 
+test("canonical WebAuthn binary admission shares all padding widths and exact decoded bounds", async () => {
+  const { parsePasskeyOptions, parseInitialOperatorOptions } = await import("./index.ts");
+  const challenge = length => Buffer.alloc(length, 255).toString("base64url");
+  const auth = value => ({ ceremonyId: passkeyTestToken, options: { publicKey: {
+    challenge: value, rpId: "localhost", userVerification: "required",
+  } } });
+  const registration = id => ({ ceremonyId: passkeyTestToken, options: { publicKey: {
+    challenge: passkeyTestToken, rp: { id: "localhost" },
+    authenticatorSelection: { userVerification: "required", residentKey: "required" }, user: { id },
+  } } });
+  for (const size of [32, 33, 34, 766, 767, 768]) {
+    const value = auth(challenge(size));
+    assert.deepEqual(parsePasskeyOptions(value), value);
+  }
+  for (const value of [challenge(31), challenge(769), challenge(32) + "=", challenge(32) + "\n", "A".repeat(200000)]) {
+    assert.equal(parsePasskeyOptions(auth(value)), null);
+  }
+  for (const size of [16, 17, 18, 62, 63, 64]) {
+    const value = registration(challenge(size));
+    assert.deepEqual(parseInitialOperatorOptions(value, "recovery"), value);
+  }
+  for (const value of [challenge(15), challenge(65), challenge(16) + "=", challenge(16) + "\n"]) {
+    assert.equal(parseInitialOperatorOptions(registration(value), "recovery"), null);
+  }
+});
+
 test("browser passkey option admission rejects extra ceremony envelope members", async () => {
  const {parsePasskeyOptions,parseInitialOperatorOptions}=await import('./index.ts');
  const auth={ceremonyId:passkeyTestToken,options:{publicKey:{challenge:passkeyTestToken,rpId:"localhost",userVerification:"required"},extra:true}};
