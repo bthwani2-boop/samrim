@@ -196,7 +196,10 @@ test("Operator permission review binds the result to a single target and accepts
     assert.equal(options.cache, "no-store");
     return response(expected);
   }, async () => {
-    assert.deepEqual(await reviewOriginalOperatorPermissions(origin, bearer, target), [permission]);
+    const revisions = await reviewOriginalOperatorPermissions(origin, bearer, target);
+    assert.deepEqual(revisions, [permission]);
+    assert.ok(Object.isFrozen(revisions));
+    assert.equal(Reflect.set(revisions, "0", { ...permission, state: "ACTIVE" }), false);
     await rejectsAs(() => reviewOriginalOperatorPermissions(origin, bearer, "invalid/id"), 400, "INVALID_REQUEST");
   });
   for (const value of [
@@ -2813,7 +2816,10 @@ test("Operator permission read and write share canonical owner receipts and exac
     writes.push(JSON.parse(init.body));
     return response({ targetActorId: target, ...receipt });
   }, async () => {
-    assert.deepEqual(await review(), [receipt]);
+    const revisions = await review();
+    assert.deepEqual(revisions, [receipt]);
+    assert.ok(Object.isFrozen(revisions));
+    assert.equal(Reflect.set(revisions, "0", { ...receipt, state: "REVOKED" }), false);
     assert.deepEqual(await write(), receipt);
     assert.deepEqual(await write(), receipt);
     changed = true;

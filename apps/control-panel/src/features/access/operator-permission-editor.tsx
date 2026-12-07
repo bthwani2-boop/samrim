@@ -10,7 +10,7 @@ import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";
 
 async function load({ actorId }: Readonly<{ actorId: string }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  type Review = { status: "available"; originalActorId: string; permissions: OperatorPermissionRevision[] } | { status: "invalid" | "denied" | "notFound" | "unavailable" };
+  type Review = { status: "available"; originalActorId: string; permissions: readonly OperatorPermissionRevision[] } | { status: "invalid" | "denied" | "notFound" | "unavailable" };
   let review: Review = { status: "invalid" };
   if (!browserAccess.originalOperator) review = { status: "denied" };
   else if (isOperatorActorId(actorId)) {

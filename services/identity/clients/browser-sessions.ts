@@ -162,7 +162,7 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
         return Object.freeze({ session: state.session, grants: Object.freeze(grants as IdentityOperatorPermission[]), originalOperator: value.originalOperator });
       });
     },
-    async reviewOperatorPermissions(signal: AbortSignal, expected: BrowserFamily, targetActorId: string): Promise<OperatorPermissionRevision[]> {
+    async reviewOperatorPermissions(signal: AbortSignal, expected: BrowserFamily, targetActorId: string): Promise<readonly OperatorPermissionRevision[]> {
       if (role !== "operator" || !isOperatorActorId(targetActorId)) throw invalidRequest();
       const family = captureIdentityFamilyContext(expected, role);
       return serial(signal, async () => {

@@ -57,6 +57,16 @@ test("permission review captures the original row and array data, not inherited 
   row.version=2;envelope.permissions.push({...row,permission:"operations"});
   assert.deepEqual(accepted,[{permission:"finance",state:"ACTIVE",version:1}]);
   assert.ok(Object.isFrozen(accepted[0]));
+  assert.ok(Object.isFrozen(accepted));
+  assert.equal(Reflect.set(accepted, "0", { permission: "finance", state: "REVOKED", version: 1 }), false);
+  assert.equal(Reflect.deleteProperty(accepted, "0"), false);
+  assert.equal(Reflect.set(accepted, "length", 0), false);
+  assert.equal(Reflect.set(accepted, "1", { permission: "operations", state: "ACTIVE", version: 1 }), false);
+  assert.deepEqual(accepted, [{permission:"finance",state:"ACTIVE",version:1}]);
+  const empty = parseOperatorPermissionReview({ ...envelope, permissions: [] }, "fixture-actor");
+  assert.ok(Object.isFrozen(empty));
+  assert.equal(Reflect.set(empty, "0", { permission: "finance", state: "ACTIVE", version: 1 }), false);
+  assert.deepEqual(empty, []);
 });
 
 test("permission mutation keeps detached receipt and rejects computed response or input before dispatch",async()=>{
