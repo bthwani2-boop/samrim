@@ -1428,8 +1428,12 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 		if check.kind != "c" {
 			continue
 		}
-		for _, mode := range []string{"NOT ENFORCED", "NOT VALID"} {
-			t.Run(name+" "+mode, func(t *testing.T) {
+		for _, mode := range []string{"", "NOT ENFORCED", "NOT VALID"} {
+			label := mode
+			if label == "" {
+				label = "wrong enforced expression"
+			}
+			t.Run(name+" "+label, func(t *testing.T) {
 				// Keep the actual enforced constraint intact while testing a
 				// catalog entry with the expected name but inadequate status.
 				executeFixture(t, ctx, owner, "ALTER TABLE wlt."+check.relation+" RENAME CONSTRAINT "+name+" TO fixture_original_check")
@@ -1440,6 +1444,54 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 					t.Fatal("reader admitted without enforced and validated journal check")
 				}
 			})
+		}
+	}
+	// A single same-count replacement also proves that the admission is not
+	// merely checking the inventory size or the presence of extra constraints.
+	t.Run("same count financial fee replacement", func(t *testing.T) {
+		const table = "ALTER TABLE wlt.wallet_funding_journal"
+		const name = "wallet_funding_fee_domain"
+		var original string
+		if err := owner.QueryRowContext(ctx, "SELECT pg_get_constraintdef(oid,false) FROM pg_constraint WHERE conrelid='wlt.wallet_funding_journal'::regclass AND conname=$1", name).Scan(&original); err != nil {
+			t.Fatal(err)
+		}
+		executeFixture(t, ctx, owner, table+" DROP CONSTRAINT "+name+"; "+table+" ADD CONSTRAINT "+name+" CHECK (true)")
+		defer executeFixture(t, ctx, owner, table+" DROP CONSTRAINT "+name+"; "+table+" ADD CONSTRAINT "+name+" "+original)
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+			t.Fatal("reader admitted an enforced and validated replacement of the same identity and count")
+		}
+	})
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+		t.Fatal("restored financial fee expression refused", err)
+	}
+	for _, predicate := range []string{"valid_actor_id", "valid_agreement_reason"} {
+		t.Run(predicate+" altered body", func(t *testing.T) {
+			var definition string
+			if err := owner.QueryRowContext(ctx, "SELECT pg_catalog.pg_get_functiondef(pg_catalog.to_regprocedure($1))", "wlt."+predicate+"(text)").Scan(&definition); err != nil {
+				t.Fatal(err)
+			}
+			// Keep the identity, language, return type, volatility, strictness
+			// and search path of the original owner function, changing only the
+			// predicate semantics. Its dependent CHECKs remain unchanged.
+			bodyStart := strings.Index(definition, "AS $")
+			if bodyStart < 0 {
+				t.Fatal("missing native predicate body")
+			}
+			delimiterStart := bodyStart + len("AS ")
+			delimiterEnd := strings.Index(definition[delimiterStart+1:], "$")
+			if delimiterEnd < 0 {
+				t.Fatal("missing native predicate delimiter")
+			}
+			delimiter := definition[delimiterStart : delimiterStart+delimiterEnd+2]
+			altered := definition[:delimiterStart] + delimiter + " SELECT true; " + delimiter
+			executeFixture(t, ctx, owner, altered)
+			defer executeFixture(t, ctx, owner, definition)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted changed financial domain predicate")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored financial domain predicate refused", err)
 		}
 	}
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {

@@ -24,6 +24,15 @@ func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer
 	return nil
 }
 
+// Native PostgreSQL 18 deparse fingerprint of the 56 CHECK constraints and
+// both owner domain predicates installed from database/schema. This is
+// derived evidence, not authored financial policy: any intentional baseline
+// change must rederive it from the fresh isolated owner fixture. The
+// TestWalletOwnerPostgresAndIdentity proof admits the fresh baseline and
+// independently replaces its constraints and domain functions adversarially.
+// Noncanonical deparse/session settings fail closed rather than weakening a check.
+const ownerCheckCatalogFingerprint = "bb05ec9a09cfcb8e2922cbc1aacf12bde0072d004cb750febce12ddcede56ad5"
+
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
 // The serving role does not depend on installation of sandbox routines.
@@ -145,44 +154,6 @@ WITH
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL)
   ),
-  -- All durable table constraints are required, not just those with
-  -- explicitly authored names. Key admission also checks the actual columns,
-  -- referenced identity and supporting immediate, valid unique index.
-  required_checks(relation, names) AS (
-    VALUES
-      ('captain_financial_relationship_events', ARRAY[
-        'captain_financial_relationship_events_action_check','captain_financial_relationship_events_actor_id_check',
-        'captain_financial_relationship_events_check','captain_financial_relationship_events_check1',
-        'captain_financial_relationship_event_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
-        'captain_financial_relationship_events_performed_by_check','captain_financial_relationship_events_revision_check',
-        'captain_financial_relationship_events_terms_digest_check']),
-      ('funding_intents', ARRAY[
-        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intent_relationship_scope','funding_intents_amount_yer_check',
-        'funding_intents_currency_check','funding_intents_evidence_kind_check','funding_intents_intent_id_check',
-        'funding_intents_provider_id_check','funding_intents_provider_reference_check','funding_intents_purpose_check']),
-      ('wallet_funding_journal', ARRAY[
-        'wallet_funding_actor_domain','wallet_funding_role_domain','wallet_funding_fee_domain','wallet_funding_journal_amount_yer_check',
-        'wallet_funding_journal_currency_check','wallet_funding_journal_funding_id_check',
-        'wallet_funding_journal_provider_id_check','wallet_funding_journal_provider_reference_check',
-        'wallet_funding_posted_at_domain','wallet_funding_reversal_provider']),
-      ('store_commercial_agreement_proposals', ARRAY[
-        'commercial_proposal_actor_domain','commercial_proposal_effective_at_domain','commercial_proposal_reason_domain',
-        'store_commercial_agreement_proposals_check','store_commercial_agreement_proposals_collector_check',
-        'store_commercial_agreement_proposals_currency_check','store_commercial_agreement_proposals_fee_model_check',
-        'store_commercial_agreement_proposals_fulfillment_modes_check','store_commercial_agreement_proposals_operation_id_check',
-        'store_commercial_agreement_proposals_store_id_check','store_commercial_agreement_proposals_store_relation_check',
-        'store_commercial_agreement_proposals_version_check']),
-      ('store_commercial_agreement_decisions', ARRAY[
-        'commercial_decision_actor_domain','commercial_decision_reason_domain',
-        'store_commercial_agreement_decisions_decision_check','store_commercial_agreement_decisions_operation_id_check']),
-      ('order_payment_allocations', ARRAY[
-        'order_payment_actor_domain','order_payment_allocations_check','order_payment_allocations_check1',
-        'order_payment_allocations_checkout_id_check','order_payment_allocations_currency_check',
-        'order_payment_allocations_method_check','order_payment_allocations_quote_digest_check',
-        'order_payment_allocations_store_id_check','order_payment_allocations_total_yer_check']),
-      ('order_payment_releases', ARRAY[
-        'order_payment_releases_operation_id_check','order_payment_releases_reason_check'])
-  ),
   required_not_null(relation, column_names) AS (
     VALUES
       ('captain_financial_relationship_events', ARRAY['actor_id','revision','operation_id','action','terms_digest','performed_by','recorded_at']),
@@ -300,14 +271,24 @@ SELECT
           ELSE t.tgqual IS NOT NULL AND strpos(pg_get_triggerdef(t.oid,false),r.when_clause)>0 END
     )
   )
-  AND NOT EXISTS (
-    SELECT 1 FROM required_checks r CROSS JOIN LATERAL unnest(r.names) required(name)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
-      WHERE o.relname=r.relation AND o.kind='r'
-        AND c.conname=required.name AND c.contype='c' AND c.conenforced AND c.convalidated
-    )
-  )
+  -- Exact CHECK semantics, not a second list of constraint names. A
+  -- same-name, enforced and validated CHECK (true), or a replaced domain
+  -- predicate function, is not the installed financial baseline.
+  AND pg_catalog.current_setting('server_version_num')::integer / 10000 = 18
+  AND (
+    SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+      pg_catalog.jsonb_build_array(
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(r.relname,c.conname,pg_catalog.pg_get_constraintdef(c.oid,false))
+            ORDER BY r.relname COLLATE "C",c.conname COLLATE "C")
+         FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
+         JOIN owner_schema n ON n.oid=r.relnamespace WHERE c.contype='c'),
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(p.proname,
+            pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),E'\r\n',E'\n'))
+            ORDER BY p.proname COLLATE "C")
+         FROM pg_catalog.pg_proc p JOIN owner_schema n ON n.oid=p.pronamespace
+         WHERE p.proname IN ('valid_actor_id','valid_agreement_reason'))
+      )::text,'UTF8')),'hex')
+  ) = '` + ownerCheckCatalogFingerprint + `'
   AND NOT EXISTS (
     SELECT 1 FROM required_not_null r CROSS JOIN LATERAL unnest(r.column_names) required(name)
     WHERE NOT EXISTS (
