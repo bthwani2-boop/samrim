@@ -13,6 +13,19 @@ const employee = { id, ...draft, endDate: null, version: 1 };
 const detail = { employee, audit: { employeeId: id, registeredByActorId: actor, recordedAt: "2026-11-24T18:00:00Z" } };
 const turn = () => new Promise(resolve => setImmediate(resolve));
 
+function readReceipt(read) {
+  return async (...args) => {
+    const value = await read(...args);
+    return value && "expiresAt" in value ? value : { value, expiresAt: Date.parse(args.at(-1).sessionExpiresAt) };
+  };
+}
+function controller(options) {
+  return createEmployeeDirectoryController({ ...options,
+    readEmployees: readReceipt(options.readEmployees),
+    readEmployeeDetail: readReceipt(options.readEmployeeDetail),
+    readEmployeeHistory: readReceipt(options.readEmployeeHistory),
+  });
+}
 async function fixture(t, changes = {}) {
   const stored = new Map();
   const calls = [];
@@ -34,7 +47,7 @@ async function fixture(t, changes = {}) {
     correctEmployeeProfile: async () => { throw new Error("unexpected correction"); },
     saveEmployee: async (_actor, _store, input) => { calls.push(input); return id; },
   };
-  const c = createEmployeeDirectoryController({ ...options, ...changes });
+  const c = controller({ ...options, ...changes });
   const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
     standing: { session, value: { actorId: actor, stores: [{ id: "store-a" }] } } };
@@ -554,7 +567,7 @@ test("parent workspace admission alone controls directory reads, cancellation an
   f.unmount();
   const calls = [];
   const reads = [];
-  const c = createEmployeeDirectoryController({ ...f.options,
+  const c = controller({ ...f.options,
     readEmployees: (_actor, _store, signal) => new Promise(resolve => { calls.push(signal); reads.push(resolve); }),
   });
   const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120_000).toISOString() };
@@ -611,7 +624,7 @@ test("same-session replacement visit cannot retain or publish prior employee dat
   const f=await fixture(t);
   f.unmount();
   const calls=[];
-  const c=createEmployeeDirectoryController({...f.options,readEmployees:(_actor,_store,signal)=>new Promise(resolve=>calls.push({signal,resolve}))});
+  const c=controller({...f.options,readEmployees:(_actor,_store,signal)=>new Promise(resolve=>calls.push({signal,resolve}))});
   const session={actorId:actor,role:"merchant",sessionExpiresAt:new Date(Date.now()+120000).toISOString()};
   const first={foreground:true,enabled:true,busy:false,visit:{},session,standing:{session,value:{actorId:actor,stores:[{id:"store-a"}]}}};
   let parent=first;
@@ -647,7 +660,7 @@ test("reentrant re-admission during old employee read cancellation preserves onl
   const f = await fixture(t);
   f.unmount();
   const calls = [];
-  const c = createEmployeeDirectoryController({ ...f.options,
+  const c = controller({ ...f.options,
     readEmployees: (_actor, _store, signal) => new Promise(resolve => calls.push({ signal, resolve })),
   });
   const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now()+120000).toISOString() };
@@ -675,7 +688,7 @@ test("reentrant re-admission during old employee read cancellation preserves onl
 test("employee refresh reserves its replacement before abort callbacks may reenter", async t => {
   const f = await fixture(t); f.unmount();
   const reads = [];
-  const c = createEmployeeDirectoryController({ ...f.options,
+  const c = controller({ ...f.options,
     readEmployees: (_actor, _store, signal) => new Promise(resolve => reads.push({ signal, resolve })),
   });
   const session = { actorId: actor, role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
@@ -694,4 +707,104 @@ test("employee refresh reserves its replacement before abort callbacks may reent
   await Promise.all([inner, outer]);
   assert.deepEqual(c.getSnapshot().items, []);
   assert.equal(c.getSnapshot().busy, false);
+});
+
+
+test("private employee directory expires at its owner receipt rather than the parent session", async t => {
+  const start = Date.parse("2026-12-07T00:00:00Z");
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => start + elapsed);
+  t.mock.method(performance, "now", () => 100 + elapsed);
+  const page = { items: [employee], nextCursor: null };
+  const f = await fixture(t, { readEmployees: async () => ({ ...page, value: page, expiresAt: start + 1000 }) });
+  assert.equal(f.view().ready, true);
+  const prior = f.view();
+  elapsed = 1001;
+  assert.equal(f.view().ready, false);
+  assert.deepEqual(f.view().items, []);
+  assert.equal(f.c.canSave(prior), false);
+});
+
+
+test("employee read receipt rejects missing, non-finite, fractional and expired bounds", async t => {
+  for (const bound of [undefined, NaN, Infinity, 1000.5, 0]) {
+    await t.test(String(bound), async t => {
+      const f = await fixture(t, { readEmployees: async () => ({ value: { items: [employee], nextCursor: null }, expiresAt: bound }) });
+      assert.equal(f.view().ready, false);
+      assert.deepEqual(f.view().items, []);
+      assert.equal(f.view().recovery, null);
+      assert.notEqual(f.view().directoryError, "");
+    });
+  }
+});
+
+test("employee paging and profile composition never extend the oldest retained receipt", async t => {
+  for (const kind of ["page", "detail", "history"]) {
+    await t.test(kind, async t => {
+      const start = Date.parse("2026-12-07T00:00:00Z");
+      let elapsed = 0;
+      t.mock.method(Date, "now", () => start + elapsed);
+      t.mock.method(performance, "now", () => 100 + elapsed);
+      const secondId = "00000000-0000-4000-8000-000000000002";
+      let historyCalls = 0;
+      const f = await fixture(t, {
+        readEmployees: async (_a, _s, _signal, cursor) => ({
+          value: cursor ? { items: [{ ...employee, id: secondId }], nextCursor: null } : { items: [employee], nextCursor: id },
+          expiresAt: kind === "page" && !cursor ? start + 1000 : start + 10000,
+        }),
+        readEmployeeDetail: async () => ({ value: detail, expiresAt: start + (kind === "detail" ? 1000 : 10000) }),
+        readEmployeeHistory: async () => ({ value: { items: [], nextBeforeVersion: null }, expiresAt: start + (kind === "history" && ++historyCalls === 2 ? 1000 : 10000) }),
+      });
+      if (kind === "page") {
+        await f.c.loadMore(f.view());
+        assert.equal(f.view().items.length, 2);
+      } else {
+        await f.c.openDetail(f.view(), id);
+        assert.deepEqual(f.view().detail, detail);
+        if (kind === "history") await f.c.loadProfileHistory(f.view());
+      }
+      const prior = f.view();
+      elapsed = 1001;
+      assert.equal(f.view().ready, false);
+      assert.deepEqual(f.view().items, []);
+      assert.equal(f.view().detail, null);
+      assert.equal(f.view().profileHistory, null);
+      assert.equal(f.c.canCorrectProfile(prior), false);
+    });
+  }
+});
+
+test("expiry notifies and conceals a dispatched registration but its durable receipt can settle", async t => {
+  const start = Date.parse("2026-12-07T00:00:00Z");
+  let elapsed = 0;
+  t.mock.method(Date, "now", () => start + elapsed);
+  t.mock.method(performance, "now", () => 100 + elapsed);
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const started = Promise.withResolvers(), receipt = Promise.withResolvers();
+  let readCount = 0, signal;
+  const f = await fixture(t, {
+    readEmployees: async () => ({ value: { items: [employee], nextCursor: null }, expiresAt: start + (++readCount === 1 ? 1000 : 10000) }),
+    saveEmployee: async (_a, _s, _i, currentSignal) => { signal = currentSignal; started.resolve(); return receipt.promise; },
+  });
+  f.edit();
+  const saving = f.c.save(f.view());
+  await started.promise;
+  let notified = 0;
+  const stop = f.c.subscribe(() => notified++);
+  t.after(stop);
+  elapsed = 1001;
+  t.mock.timers.tick(1001);
+  assert.ok(notified > 0);
+  assert.equal(signal.aborted, true);
+  assert.equal(f.view().foreground, true);
+  assert.equal(f.view().ready, false);
+  assert.equal(f.view().draft.displayName, "");
+  assert.equal(f.view().recovery, null);
+  receipt.resolve(id);
+  await saving;
+  assert.equal(JSON.parse([...f.stored.values()][0]).settled, true);
+  assert.equal(f.view().outcome, null);
+  await f.c.refresh();
+  assert.equal(f.view().ready, true);
+  assert.equal(readCount, 2);
 });
