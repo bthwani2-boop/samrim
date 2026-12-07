@@ -298,3 +298,54 @@ test("an entry retired during start releases its delayed cleanup exactly once", 
   } finally { lifetime.dispose(); }
   assert.equal(stopped, 2);
 });
+
+test("foreground sync retires expired evidence even when the native timeout has not run", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const scopes = [], retired = [];
+  let notifications = 0;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    const index = scopes.push(scope) - 1;
+    return () => retired.push(index);
+  }, { onExpired: () => notifications++ });
+  try {
+    lifetime.sync();
+    assert.equal(scopes[0].admitExpiry(1500), true);
+    mono += 600; // Time has passed, without dispatching the queued timer.
+    assert.equal(scopes[0].isCurrent(), false);
+    lifetime.sync();
+    assert.deepEqual(retired, [0]);
+    assert.equal(notifications, 1);
+    assert.equal(scopes.length, 1);
+    lifetime.sync();
+    assert.equal(scopes.length, 2);
+    t.mock.timers.tick(500);
+    assert.deepEqual(retired, [0]);
+    assert.equal(notifications, 1);
+    assert.equal(scopes[1].isCurrent(), true);
+  } finally { lifetime.dispose(); }
+});
+
+test("automatic renewal during sync uses the same retirement authority as timer expiry", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const scopes = [], retired = [];
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    const index = scopes.push(scope) - 1;
+    return () => { retired.push(index); if (index === 0) lifetime.hide(); };
+  });
+  try {
+    lifetime.sync();
+    assert.equal(scopes[0].admitExpiry(1500), true);
+    mono += 600;
+    lifetime.sync();
+    assert.deepEqual(retired, [0]);
+    assert.equal(scopes.length, 1);
+    t.mock.timers.tick(500);
+    assert.equal(scopes.length, 1);
+    lifetime.sync();
+    assert.equal(scopes.length, 2);
+  } finally { lifetime.dispose(); }
+});

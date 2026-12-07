@@ -7,21 +7,22 @@ export type PrivatePresentationScope = Readonly<{
 }>;
 
 type Idle = Readonly<{ kind: "idle" }>;
-type Entry = Readonly<{ kind: "entry"; stop: () => void }>;
+type Entry = Readonly<{ kind: "entry"; reconcile: (instant: number) => void; stop: () => void }>;
 type Closed = Readonly<{ kind: "closed" }>;
+type State = Idle | Entry | Closed;
 
 // One presentation generation owns its reads and earliest admitted evidence.
-// Retiring it installs a new idle identity before calling consumer cleanup.
-// A reentrant open, hide or dispose invalidates that retirement's renewal.
+// A native timer is a wake-up, not authority: foreground reconciliation must
+// retire the same expired generation even if the timer has not executed.
 export function createPrivatePresentationScope(
   visible: () => boolean,
   start: (scope: PrivatePresentationScope) => () => void,
   options: Readonly<{ onExpired?: () => void }> = {},
 ) {
   const now = createIdentityExpiryClock();
-  let state: Idle | Entry | Closed = { kind: "idle" };
+  let state: State = { kind: "idle" };
 
-  function owns(expected: Idle | Entry | Closed) {
+  function owns(expected: State) {
     return state === expected;
   }
 
@@ -38,16 +39,27 @@ export function createPrivatePresentationScope(
 
   function sync() {
     if (state.kind === "closed") return;
-    if (!visible() || !Number.isFinite(now())) {
+    const instant = now();
+    if (!visible() || !Number.isFinite(instant)) {
       hide();
       return;
     }
-    if (state.kind !== "idle") return;
+    if (state.kind === "entry") {
+      state.reconcile(instant);
+      return;
+    }
+    open();
+  }
+
+  function open() {
     let limit = Infinity;
     let cancelExpiry: CancelEvidenceExpiry | undefined;
     let cleanup: (() => void) | undefined;
     const entry: Entry = {
       kind: "entry",
+      reconcile(instant) {
+        if (instant >= limit) expired();
+      },
       stop() {
         cancelExpiry?.();
         cleanup?.();
@@ -65,8 +77,8 @@ export function createPrivatePresentationScope(
       if (!owns(entry)) return;
       const retirement: Idle = { kind: "idle" };
       retire(retirement);
-      // An empty slot does not establish ownership. Only this exact
-      // retirement may notify or reopen after consumer cleanup.
+      // Both timer and foreground reconciliation use this retirement token.
+      // Reentrant hide, disposal or successor admission supersedes renewal.
       if (!owns(retirement) || !visible()) return;
       if (options.onExpired) options.onExpired();
       else sync();
