@@ -316,6 +316,89 @@ func verifyOperationsPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID s
 	}
 }
 
+func verifyOrderTransactionNamespace(t *testing.T, db *sql.DB, schema, orderID string, mode orders.FulfillmentMode, customer, merchant identityaccess.VerifiedActor) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var original string
+	if err = conn.QueryRowContext(ctx, "SHOW search_path").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		readOnly bool
+		commit   bool
+		run      func(*testing.T, *sql.Tx)
+	}{
+		{"preparation-read", true, true, func(t *testing.T, tx *sql.Tx) {
+			got, err := orders.ReadProgress(ctx, tx, schema, orderID, "store-a", customer)
+			if err != nil || got != (orders.Progress{Mode: mode, Stage: orders.Created, Version: 1}) {
+				t.Fatalf("owner preparation read: %+v %v", got, err)
+			}
+		}},
+		{"preparation-write", false, false, func(t *testing.T, tx *sql.Tx) {
+			got, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "namespace-proof-preparation", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+			if err != nil || got != (orders.PreparationReceipt{Progress: orders.Progress{Mode: mode, Stage: orders.MerchantAccepted, Version: 2}}) {
+				t.Fatalf("owner preparation write: %+v %v", got, err)
+			}
+		}},
+		{"target-write", false, false, func(t *testing.T, tx *sql.Tx) {
+			operator := identityaccess.VerifiedActor{Subject: "order-proof-operator", Role: identityaccess.OperatorRole}
+			got, err := orders.RecordStageTarget(ctx, tx, schema, operator, orders.StageTargetChange{
+				Mode: mode, Stage: orders.Created, OperationID: "namespace-proof-stage-target",
+				TargetMinutes: 30, WarningMinutes: 10, Reason: "Synthetic transaction namespace proof",
+			})
+			if err != nil || got.Replay || got.Target.Version != 1 || got.Target.Mode != mode || got.Target.ApprovedBy != operator.Subject {
+				t.Fatalf("owner target write: %+v %v", got, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolation := sql.LevelReadCommitted
+			if tc.readOnly {
+				isolation = sql.LevelRepeatableRead
+			}
+			tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: isolation, ReadOnly: tc.readOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// Starting with an unrelated transaction-local path must not affect
+			// owner selection. A successful owner operation must bind that path.
+			if _, err = tx.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path','pg_catalog',true)"); err != nil {
+				t.Fatal(err)
+			}
+			tc.run(t, tx)
+			var path string
+			if err = tx.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != "pg_catalog,"+schema+",pg_temp" {
+				t.Fatalf("canonical owner transaction namespace: %q %v", path, err)
+			}
+			if tc.commit {
+				err = tx.Commit()
+			} else {
+				err = tx.Rollback()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = conn.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != original {
+				t.Fatalf("owner namespace leaked to pooled session: %q want %q: %v", path, original, err)
+			}
+		})
+	}
+	var transitions, targets int
+	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(schema)+".order_transitions WHERE order_id=$1", orderID).Scan(&transitions); err != nil || transitions != 0 {
+		t.Fatalf("rolled-back preparation left %d transitions: %v", transitions, err)
+	}
+	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(schema)+".order_stage_target_versions WHERE operation_id='namespace-proof-stage-target'").Scan(&targets); err != nil || targets != 0 {
+		t.Fatalf("rolled-back target left %d receipts: %v", targets, err)
+	}
+}
+
 // The disposable fixture supplies confirmation evidence only to exercise
 // persistence. This is not a checkout, quote, WLT or customer-order proof.
 func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
@@ -404,6 +487,9 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: orders.Created, Version: 1})
 			}
 			if i == 0 {
+				t.Run("CanonicalTransactionNamespace", func(t *testing.T) {
+					verifyOrderTransactionNamespace(t, db, schema, orderID, tc.mode, customer, merchant)
+				})
 				t.Run("writable snapshot denied for an Order read", func(t *testing.T) {
 					tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 					if err != nil {
@@ -514,8 +600,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				})
 				withTx(func(tx *sql.Tx) {
 					receipt, err := orders.RecordPreparation(ctx, tx, "dsh_test_absent_order_schema", orderID, "store-a", "absent-schema", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
-					var rejection *pq.Error
-					if !errors.As(err, &rejection) || rejection.Code != "42P01" || receipt != (orders.PreparationReceipt{}) {
+					if !errors.Is(err, sql.ErrNoRows) || receipt != (orders.PreparationReceipt{}) {
 						t.Fatalf("missing owner schema: %+v %v", receipt, err)
 					}
 				})

@@ -10,7 +10,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 var (
@@ -34,7 +33,7 @@ type recordedTransition struct {
 	action           PreparationAction
 }
 
-func admitOrderTransaction(ctx context.Context, tx *sql.Tx, schema string, write bool) error {
+func bindOrderTransaction(ctx context.Context, tx *sql.Tx, schema string, write bool) error {
 	if tx == nil || !ownerschema.Isolated(schema) {
 		return ErrInvalidCommand
 	}
@@ -49,7 +48,7 @@ func admitOrderTransaction(ctx context.Context, tx *sql.Tx, schema string, write
 		(!write && (!readOnly || isolation != "repeatable read")) {
 		return ErrInvalidCommand
 	}
-	return nil
+	return ownerschema.BindTransaction(ctx, tx, schema)
 }
 
 func validOrderSelector(orderID, storeID string, actor identityaccess.VerifiedActor) bool {
@@ -59,25 +58,27 @@ func validOrderSelector(orderID, storeID string, actor identityaccess.VerifiedAc
 // A read is bound to the purchasing Customer or current owning Merchant.
 // The writer locks both the immutable Order and its current Store authority
 // before observing any transition. There is no independent mutable state.
-func scopedOrderMode(ctx context.Context, tx *sql.Tx, prefix, orderID, storeID string, actor identityaccess.VerifiedActor, lock, operationsAuthorized bool) (FulfillmentMode, error) {
-	query := "SELECT i.fulfillment_mode FROM " + prefix + ".orders o JOIN " + prefix + ".checkout_intents i USING(checkout_id) JOIN " + prefix + ".stores s ON s.id=i.store_id WHERE o.order_id=$1 AND i.store_id=$2"
+func scopedOrderMode(ctx context.Context, tx *sql.Tx, orderID, storeID string, actor identityaccess.VerifiedActor, lock, operationsAuthorized bool) (FulfillmentMode, error) {
+	const scope = "SELECT i.fulfillment_mode FROM orders o JOIN checkout_intents i USING(checkout_id) JOIN stores s ON s.id=i.store_id WHERE o.order_id=$1 AND i.store_id=$2"
+	const customerRead = scope + " AND i.actor_id=$3"
+	const merchantRead = scope + " AND s.owner_actor_id=$3"
+	const merchantWrite = merchantRead + " FOR UPDATE OF o FOR SHARE OF s"
+	var query string
 	args := []any{orderID, storeID}
-	switch actor.Role {
-	case identityaccess.CustomerRole:
-		query += " AND i.actor_id=$3"
+	switch {
+	case actor.Role == identityaccess.CustomerRole && !lock:
+		query = customerRead
 		args = append(args, actor.Subject)
-	case identityaccess.MerchantRole:
-		query += " AND s.owner_actor_id=$3"
+	case actor.Role == identityaccess.MerchantRole && !lock:
+		query = merchantRead
 		args = append(args, actor.Subject)
-	case identityaccess.OperatorRole:
-		if lock || !operationsAuthorized {
-			return "", ErrInvalidCommand
-		}
+	case actor.Role == identityaccess.MerchantRole && lock:
+		query = merchantWrite
+		args = append(args, actor.Subject)
+	case actor.Role == identityaccess.OperatorRole && !lock && operationsAuthorized:
+		query = scope
 	default:
 		return "", ErrInvalidCommand
-	}
-	if lock {
-		query += " FOR UPDATE OF o FOR SHARE OF s"
 	}
 	var mode FulfillmentMode
 	err := tx.QueryRowContext(ctx, query, args...).Scan(&mode)
@@ -91,12 +92,12 @@ func scopedOrderMode(ctx context.Context, tx *sql.Tx, prefix, orderID, storeID s
 // transition law as the writer. There are at most three events before a ready
 // stage; a fourth row is evidence of unsupported/corrupt history, never a
 // successful read. Historical readiness is not permission to mark ready now.
-func readPreparationHistory(ctx context.Context, tx *sql.Tx, prefix, orderID string, mode FulfillmentMode, operationID string) (Progress, *recordedTransition, error) {
+func readPreparationHistory(ctx context.Context, tx *sql.Tx, orderID string, mode FulfillmentMode, operationID string) (Progress, *recordedTransition, error) {
 	current := Progress{Mode: mode, Stage: Created, Version: 1}
 	if !current.valid() {
 		return Progress{}, nil, ErrInvalidProgress
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT version,stage,acting_actor_id,operation_id,action FROM "+prefix+".order_transitions WHERE order_id=$1 ORDER BY version LIMIT 4", orderID)
+	rows, err := tx.QueryContext(ctx, "SELECT version,stage,acting_actor_id,operation_id,action FROM order_transitions WHERE order_id=$1 ORDER BY version LIMIT 4", orderID)
 	if err != nil {
 		return Progress{}, nil, err
 	}
@@ -137,15 +138,14 @@ func readPreparationProgress(ctx context.Context, tx *sql.Tx, schema, orderID, s
 	if !validOrderSelector(orderID, storeID, actor) {
 		return Progress{}, ErrInvalidCommand
 	}
-	if err := admitOrderTransaction(ctx, tx, schema, false); err != nil {
+	if err := bindOrderTransaction(ctx, tx, schema, false); err != nil {
 		return Progress{}, err
 	}
-	prefix := pq.QuoteIdentifier(schema)
-	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, false, opsAuthorized)
+	mode, err := scopedOrderMode(ctx, tx, orderID, storeID, actor, false, opsAuthorized)
 	if err != nil {
 		return Progress{}, err
 	}
-	progress, _, err := readPreparationHistory(ctx, tx, prefix, orderID, mode, "")
+	progress, _, err := readPreparationHistory(ctx, tx, orderID, mode, "")
 	return progress, err
 }
 
@@ -158,15 +158,14 @@ func RecordPreparation(ctx context.Context, tx *sql.Tx, schema, orderID, storeID
 		!publicid.ValidOperation(operationID) || !jsonwire.ValidVersion(expected) {
 		return PreparationReceipt{}, ErrInvalidCommand
 	}
-	if err := admitOrderTransaction(ctx, tx, schema, true); err != nil {
+	if err := bindOrderTransaction(ctx, tx, schema, true); err != nil {
 		return PreparationReceipt{}, err
 	}
-	prefix := pq.QuoteIdentifier(schema)
-	mode, err := scopedOrderMode(ctx, tx, prefix, orderID, storeID, actor, true, false)
+	mode, err := scopedOrderMode(ctx, tx, orderID, storeID, actor, true, false)
 	if err != nil {
 		return PreparationReceipt{}, err
 	}
-	current, prior, err := readPreparationHistory(ctx, tx, prefix, orderID, mode, operationID)
+	current, prior, err := readPreparationHistory(ctx, tx, orderID, mode, operationID)
 	if err != nil {
 		return PreparationReceipt{}, err
 	}
@@ -180,7 +179,7 @@ func RecordPreparation(ctx context.Context, tx *sql.Tx, schema, orderID, storeID
 	if err != nil {
 		return PreparationReceipt{}, err
 	}
-	_, err = tx.ExecContext(ctx, "INSERT INTO "+prefix+".order_transitions (order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,$2,$3,$4,$5,$6)", orderID, next.Version, actor.Subject, operationID, action, next.Stage)
+	_, err = tx.ExecContext(ctx, "INSERT INTO order_transitions (order_id,version,acting_actor_id,operation_id,action,stage) VALUES ($1,$2,$3,$4,$5,$6)", orderID, next.Version, actor.Subject, operationID, action, next.Stage)
 	if err != nil {
 		return PreparationReceipt{}, err
 	}
