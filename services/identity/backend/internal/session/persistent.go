@@ -121,14 +121,6 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	if status != "ACTIVE" || roleStatus != "ACTIVE" || idleMinutes == 0 || now.Before(issued) || !now.Before(expires) {
 		return PersistentGrant{}, ErrUnauthorized
 	}
-	var exists bool
-	err = tx.QueryRowContext(ctx, "SELECT true FROM auth_session_families WHERE first_access_digest=$1", digest[:]).Scan(&exists)
-	if err == nil {
-		return PersistentGrant{}, ErrPersistenceExists
-	}
-	if !errors.Is(err, sql.ErrNoRows) {
-		return PersistentGrant{}, err
-	}
 	grant, err := createSessionFamilyTx(ctx, tx, nil, digest, actor, role, actorVersion, roleVersion, idleMinutes, absoluteMinutes)
 	if err != nil {
 		return PersistentGrant{}, err
@@ -139,7 +131,21 @@ func (r *PostgresReader) StartPersistent(ctx context.Context, digest [32]byte) (
 	return grant, nil
 }
 
+// createSessionFamilyTx is the single enrollment boundary. The caller holds
+// the actor fence and either owns a newly inserted access row or locks the
+// verified existing row. An enrolled access cannot start a second family,
+// whether it is the original credential or the current rotated credential.
+// The unique database constraints remain independent integrity enforcement.
 func createSessionFamilyTx(ctx context.Context, tx *sql.Tx, scope *browserSessionScope, digest [32]byte, actor, role string, actorVersion, roleVersion int64, idleMinutes, absoluteMinutes int) (PersistentGrant, error) {
+	var enrolled bool
+	if err := tx.QueryRowContext(ctx, `SELECT EXISTS (
+		SELECT 1 FROM auth_session_families WHERE first_access_digest=$1
+		OR (current_access_digest=$1 AND revoked_at IS NULL))`, digest[:]).Scan(&enrolled); err != nil {
+		return PersistentGrant{}, err
+	}
+	if enrolled {
+		return PersistentGrant{}, ErrPersistenceExists
+	}
 	token, refreshDigest, err := mintSessionToken(scope, browserRefreshPurpose)
 	if err != nil {
 		return PersistentGrant{}, err

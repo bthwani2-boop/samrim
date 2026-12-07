@@ -162,6 +162,34 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 	if e = oldLookupErr(rotatedAccess); e != nil {
 		t.Fatalf("new access denied: %v", e)
 	}
+	// Re-enrollment must reject the current access of an existing family,
+	// not merely its original access. The database uniqueness safeguard is
+	// not an owner availability error or authority to reset the deadline.
+	var familyCount, refreshCount int
+	var originalAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT absolute_expires_at FROM "+schema+".auth_session_families WHERE id=$1::uuid", exactFamily).Scan(&originalAbsolute); e != nil {
+		t.Fatal(e)
+	}
+	req := httptest.NewRequest(http.MethodPost, PersistentStartPath, nil)
+	req.Header.Set("Authorization", "Bearer "+rotated.AccessToken)
+	w := httptest.NewRecorder()
+	NewPersistentSessionHandler(owner).ServeHTTP(w, req)
+	if w.Code != http.StatusConflict || w.Body.String() != "{\"error\":\"CONFLICT\"}\n" {
+		t.Errorf("rotated access re-enrollment: status=%d body=%s", w.Code, w.Body.String())
+	}
+	var afterAbsolute time.Time
+	if e = db.QueryRowContext(ctx, "SELECT absolute_expires_at FROM "+schema+".auth_session_families WHERE id=$1::uuid AND current_access_digest=$2 AND revoked_at IS NULL", exactFamily, rotatedAccess[:]).Scan(&afterAbsolute); e != nil || !afterAbsolute.Equal(originalAbsolute) {
+		t.Fatal("re-enrollment changed the family or deadline", e)
+	}
+	if e = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_session_families WHERE actor_id=$1 AND role='customer'", "persistent-customer").Scan(&familyCount); e != nil || familyCount != 2 {
+		t.Fatal("re-enrollment created an additional family", e, familyCount)
+	}
+	if e = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_refresh_tokens WHERE family_id=$1::uuid", exactFamily).Scan(&refreshCount); e != nil || refreshCount != 2 {
+		t.Fatal("re-enrollment changed refresh history", e, refreshCount)
+	}
+	if e = oldLookupErr(peerAccess); e != nil {
+		t.Fatalf("re-enrollment changed independent family: %v", e)
+	}
 	var consumedCount int
 	if e = db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".auth_refresh_tokens WHERE token_digest=$1 AND consumed_at IS NOT NULL", grantDigest[:]).Scan(&consumedCount); e != nil || consumedCount != 1 {
 		t.Fatal("rotation consumption not durable", e, consumedCount)
