@@ -14,7 +14,7 @@ export type CustomerCartDirectoryEntry = Readonly<{
 }>;
 export type CustomerCartDirectory = Readonly<{
   actorId: string;
-  carts: CustomerCartDirectoryEntry[];
+  carts: readonly CustomerCartDirectoryEntry[];
   nextCursor?: string;
 }>;
 
@@ -36,7 +36,7 @@ function admitEntry(raw: unknown, previous: string): CustomerCartDirectoryEntry 
   if (!isPublicId(id) || id <= previous || typeof storeName !== "string" ||
       [...storeName].length > 120 || /\p{Cs}/u.test(storeName) ||
       !positiveInteger(version) || !positiveInteger(lineCount, pageLimit)) return invalid();
-  return { storeId: id, storeName, version, lineCount };
+  return Object.freeze({ storeId: id, storeName, version, lineCount });
 }
 
 export function parseCustomerCartDirectory(raw: unknown, actor: string, after = ""): CustomerCartDirectory {
@@ -54,9 +54,8 @@ export function parseCustomerCartDirectory(raw: unknown, actor: string, after = 
     carts.push(entry);
     previous = entry.storeId;
   }
-  if (!hasCursor) return { actorId: actor, carts };
-  if (carts.length !== pageLimit || value.nextCursor !== previous) return invalid();
-  return { actorId: actor, carts, nextCursor: previous };
+  if (hasCursor && (carts.length !== pageLimit || value.nextCursor !== previous)) return invalid();
+  return Object.freeze({ actorId: actor, carts: Object.freeze(carts), ...(hasCursor ? { nextCursor: previous } : {}) });
 }
 
 export async function listCurrentCustomerCarts(
