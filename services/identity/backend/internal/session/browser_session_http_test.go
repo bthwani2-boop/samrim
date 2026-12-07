@@ -141,7 +141,8 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		t.Fatal(err)
 	}
 	phone := &customerPhoneHandler{owner: owner, key: key, browserOrigins: map[string]struct{}{browserTestOrigin: {}, merchantOrigin: {}, captainOrigin: {}}}
-	h, err := NewBrowserSessionHandler(phone, NewCaptainAdmission(owner, standing), nil, browserTestOwner, false, BrowserOperatorEnrollment{})
+	captainAdmission := NewCaptainAdmission(owner, standing)
+	h, err := NewBrowserSessionHandler(phone, captainAdmission, nil, browserTestOwner, false, BrowserOperatorEnrollment{})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -221,6 +222,62 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	if w := resolveCaptain(); w.Code != 200 || !strings.Contains(w.Body.String(), captain.ActorID) {
 		t.Fatal("Captain grant did not resolve", w.Code)
 	}
+
+	// Native and browser re-entry must preserve independent families in both
+	// directions, including access, refresh and existing owner grants.
+	nativeTicket, nativeCode, err := owner.issuePhoneChallenge(ctx, key, "+967770000014")
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeSource, err := owner.verifyPhoneChallenge(ctx, key, nativeTicket, nativeCode)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeSession, err := captainAdmission.Resume(ctx, "Bearer "+nativeSource.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeAccess, err := bearerDigest("Bearer " + nativeSession.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeFamily, err := owner.StartPersistent(ctx, nativeAccess)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := resolveCaptain(); w.Code != 200 {
+		t.Fatal("native login retired existing browser family", w.Code)
+	}
+	secondCaptainCookies, secondCaptain := login(captainOrigin, "+967770000014")
+	if secondCaptain.ActorID != captain.ActorID || secondCaptain.Role != "captain" {
+		t.Fatal("Captain browser reentry changed principal")
+	}
+	var secondCaptainState browserState
+	if w := captainRead("GET", BrowserSessionPath, "", "", secondCaptainCookies); w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &secondCaptainState) != nil || secondCaptainState.FamilyID == nil || *secondCaptainState.FamilyID == *captainState.FamilyID {
+		t.Fatal("browser reentry did not establish a distinct family", w.Code)
+	}
+	if p, err := owner.Lookup(ctx, nativeAccess); err != nil || p.ActorID != captain.ActorID || p.Role != "captain" {
+		t.Fatalf("browser login retired native access: %+v %v", p, err)
+	}
+	nativeRefresh, err := bearerDigest("Bearer " + nativeFamily.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nativeRotation, err := owner.RotatePersistent(ctx, nativeRefresh, nil)
+	if err != nil {
+		t.Fatalf("browser login retired native refresh: %v", err)
+	}
+	rotatedRefresh, err := bearerDigest("Bearer " + nativeRotation.RefreshToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	rotatedAccess, err := bearerDigest("Bearer " + nativeRotation.AccessToken)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if w := resolveCaptain(); w.Code != 200 {
+		t.Fatal("native refresh retired browser grant", w.Code)
+	}
 	captainGrants := make(map[string]string)
 	resolveScopedGrant := func(token, operation string) *httptest.ResponseRecorder {
 		r := httptest.NewRequest("GET", OwnerGrantReadPath, nil)
@@ -252,6 +309,30 @@ func testBrowserOwnerPostgres(t *testing.T) {
 	}
 	if w := resolveCaptain(); w.Code != 401 {
 		t.Fatal("Captain grant survived logout", w.Code)
+	}
+	if w := captainRead("GET", BrowserSessionPath, "", "", secondCaptainCookies); w.Code != 200 {
+		t.Fatal("browser logout retired another browser family", w.Code)
+	}
+	if p, err := owner.Lookup(ctx, rotatedAccess); err != nil || p.ActorID != captain.ActorID || p.Role != "captain" {
+		t.Fatalf("browser logout retired native access: %+v %v", p, err)
+	}
+	secondCaptainContext := "captain:" + secondCaptain.ActorID + ":" + *secondCaptainState.FamilyID
+	if w := captainRead("POST", BrowserRefreshPath, secondCaptainContext, "", secondCaptainCookies); w.Code != 200 {
+		t.Fatal("second browser family could not refresh", w.Code)
+	} else {
+		secondCaptainCookies = w.Result().Cookies()
+	}
+	if p, err := owner.Lookup(ctx, rotatedAccess); err != nil || p.ActorID != captain.ActorID || p.Role != "captain" {
+		t.Fatalf("browser refresh retired native access: %+v %v", p, err)
+	}
+	if err := owner.EndPersistent(ctx, rotatedRefresh, nil); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := owner.Lookup(ctx, rotatedAccess); !errors.Is(err, ErrUnauthorized) {
+		t.Fatal("native logout did not retire its access")
+	}
+	if w := captainRead("GET", BrowserSessionPath, "", "", secondCaptainCookies); w.Code != 200 {
+		t.Fatal("native logout retired browser family", w.Code)
 	}
 	for operation, token := range captainGrants {
 		if w := resolveScopedGrant(token, operation); w.Code != 401 {

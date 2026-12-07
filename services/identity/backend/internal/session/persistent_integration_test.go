@@ -501,16 +501,22 @@ func TestPersistentIdentityPostgres(t *testing.T) {
 			if p, err := NewVerifier(owner).Verify(ctx, "Bearer "+replacement.AccessToken); err != nil || p.ActorID != actor || p.Role != role {
 				t.Fatalf("replacement incorrect: %+v %v", p, err)
 			}
-			expectedSessions, expectedFamilies := 1, 0
-			_, err = owner.RotatePersistent(ctx, refresh, nil)
-			if role == "merchant" {
-				if err != nil {
-					t.Fatalf("Merchant reentry blocked renewal of the existing family: %v", err)
-				}
-				expectedSessions, expectedFamilies = 2, 1
-			} else if !errors.Is(err, ErrUnauthorized) {
-				t.Fatalf("old Captain family survived: %v", err)
+			// Ordinary re-entry is independent for both managed roles. A
+			// valid refresh can recover its own future-dated access without
+			// affecting the separately issued re-entry credential.
+			renewed, err := owner.RotatePersistent(ctx, refresh, nil)
+			if err != nil {
+				t.Fatalf("%s reentry blocked renewal of the existing family: %v", role, err)
 			}
+			for _, token := range []string{replacement.AccessToken, renewed.AccessToken} {
+				if p, err := NewVerifier(owner).Verify(ctx, "Bearer "+token); err != nil || p.ActorID != actor || p.Role != role {
+					t.Fatalf("independent session incorrect after renewal: %+v %v", p, err)
+				}
+			}
+			if _, err = owner.Lookup(ctx, access); !errors.Is(err, ErrUnauthorized) {
+				t.Fatalf("renewal revived the old credential: %v", err)
+			}
+			const expectedSessions, expectedFamilies = 2, 1
 			if _, err = owner.Lookup(ctx, customerDigest); err != nil {
 				t.Fatalf("unrelated Customer revoked: %v", err)
 			}

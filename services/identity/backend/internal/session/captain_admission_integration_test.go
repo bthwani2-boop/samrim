@@ -42,7 +42,7 @@ func (f *captainStandingFixture) Approved(ctx context.Context, bearer, actorID s
 }
 
 // Exercises real Identity PostgreSQL persistence, verified Customer lock, role
-// creation, 256-bit opaque session rotation, no self-recovery from suspension,
+// creation, independent 256-bit opaque sessions, no self-recovery from suspension,
 // and independently committed readback. DSH persistence is tested separately
 // against a real DSH-owned synthetic schema on the same disposable container.
 func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
@@ -116,16 +116,44 @@ func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
 	}
 	reentry, second := invoke(CaptainReentryPath)
 	if reentry.Code != http.StatusOK || second.AccessToken == "" || second.AccessToken == first.AccessToken {
-		t.Fatalf("Captain reentry did not rotate session: %d", reentry.Code)
+		t.Fatalf("Captain reentry did not issue a distinct session: %d", reentry.Code)
 	}
-	if _, err = verify.Verify(ctx, "Bearer "+first.AccessToken); !errors.Is(err, ErrUnauthorized) {
-		t.Fatal("previous Captain credential not durably revoked")
+	if actual, err := verify.Verify(ctx, "Bearer "+first.AccessToken); err != nil || actual.ActorID != actor || actual.Role != "captain" {
+		t.Fatalf("ordinary reentry invalidated the independent Captain credential: %+v %v", actual, err)
 	}
 	if actual, err := verify.Verify(ctx, "Bearer "+second.AccessToken); err != nil || actual.ActorID != actor || actual.Role != "captain" {
 		t.Fatalf("new Captain credential was not valid: %+v %v", actual, err)
 	}
 	if actual, err := verify.Verify(ctx, "Bearer "+customerBearer); err != nil || actual.ActorID != actor || actual.Role != "customer" {
 		t.Fatalf("Customer source credential unexpectedly revoked: %+v %v", actual, err)
+	}
+	// Concurrent ordinary re-entry must mint independent sessions rather than
+	// silently revoking the other successful request's credential.
+	type reentryResult struct {
+		issued IssuedRoleSession
+		err    error
+	}
+	results := make(chan reentryResult, 2)
+	for range 2 {
+		go func() {
+			issued, err := service.Resume(ctx, "Bearer "+customerBearer)
+			results <- reentryResult{issued, err}
+		}()
+	}
+	issuedSessions := []IssuedRoleSession{first, second}
+	seen := map[string]bool{first.AccessToken: true, second.AccessToken: true}
+	for range 2 {
+		result := <-results
+		if result.err != nil || result.issued.AccessToken == "" || seen[result.issued.AccessToken] {
+			t.Fatalf("concurrent Captain reentry did not issue an independent credential: %v", result.err)
+		}
+		seen[result.issued.AccessToken] = true
+		issuedSessions = append(issuedSessions, result.issued)
+	}
+	for _, issued := range issuedSessions {
+		if p, err := verify.Verify(ctx, "Bearer "+issued.AccessToken); err != nil || p.ActorID != actor || p.Role != "captain" {
+			t.Fatalf("concurrent reentry invalidated an independent Captain credential: %+v %v", p, err)
+		}
 	}
 	standing.approved = false
 	if denied, _ := invoke(CaptainReentryPath); denied.Code != http.StatusForbidden {
@@ -137,6 +165,11 @@ func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
 	standing.approved = true
 	if denied, _ := invoke(CaptainReentryPath); denied.Code != http.StatusForbidden {
 		t.Fatalf("suspended Captain self-reactivated: %d", denied.Code)
+	}
+	for _, issued := range issuedSessions {
+		if _, err := verify.Verify(ctx, "Bearer "+issued.AccessToken); !errors.Is(err, ErrUnauthorized) {
+			t.Fatal("suspended Captain retained an authorized session")
+		}
 	}
 	other, err := sql.Open("postgres", rawDSN)
 	if err != nil {
@@ -150,7 +183,7 @@ func TestCaptainIdentityVerifiedAdmissionRealPostgres(t *testing.T) {
 	}
 	var roleSessions int
 	if err = other.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+
-		" WHERE actor_id=$1 AND role='captain'", actor).Scan(&roleSessions); err != nil || roleSessions != 2 {
-		t.Fatalf("Captain must have exactly two recorded issuance events: count=%d err=%v", roleSessions, err)
+		" WHERE actor_id=$1 AND role='captain'", actor).Scan(&roleSessions); err != nil || roleSessions != len(issuedSessions) {
+		t.Fatalf("Captain must have exactly the successful recorded issuance events: count=%d err=%v", roleSessions, err)
 	}
 }

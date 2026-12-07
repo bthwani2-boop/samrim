@@ -58,7 +58,7 @@ func retireAccessTx(ctx context.Context, tx *sql.Tx, digest []byte) error {
 }
 
 // The caller holds the actor lock. Retire every prior access and family for
-// precisely the affected role before issuing a replacement or changing rights.
+// precisely the affected role during an authorized security transition.
 // Explicit family retirement covers any existing orphaned/stale family.
 func retireRoleSessionsTx(ctx context.Context, tx *sql.Tx, actor, role string) error {
 	_, err := tx.ExecContext(ctx, "UPDATE auth_sessions SET revoked_at=GREATEST(issued_at,clock_timestamp()) WHERE actor_id=$1 AND role=$2 AND revoked_at IS NULL", actor, role)
