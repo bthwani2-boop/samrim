@@ -18,7 +18,7 @@ function captureRecovery(value: unknown): EmployeeRegistrationRecovery {
 export interface EmployeeRegistrationRecoveryPort {
   read(key: string): Promise<string | null>;
   write(key: string, value: string): Promise<void>;
-  lock<T>(key: string, action: () => Promise<T>): Promise<T>;
+  lock<T>(key: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T>;
   digest(value: string): Promise<string>;
   randomUUID(): string;
 }
@@ -49,8 +49,9 @@ async function recoveryDigest(port: EmployeeRegistrationRecoveryPort, value: str
 }
 
 export async function openEmployeeRegistrationRecovery(
-  port: EmployeeRegistrationRecoveryPort, employer: "company" | "merchant", actorId: string,
+  port: EmployeeRegistrationRecoveryPort, employer: "company" | "merchant", actorId: string, signal?: AbortSignal,
 ): Promise<EmployeeRegistrationRecovery> {
+  signal?.throwIfAborted();
   if ((employer !== "company" && employer !== "merchant") || !isIdentityActorId(actorId)) {
     throw new Error("Invalid employee recovery scope");
   }
@@ -58,7 +59,7 @@ export async function openEmployeeRegistrationRecovery(
   const scope = employer === "company" ? "operator" : "merchant";
   const digest = await recoveryDigest(port, JSON.stringify([actorId, "employee-registration"]));
   const key = "bthwani." + scope + ".employee-attempt." + digest;
-  return visitEmployeeRecovery(port, key, async generation => Object.freeze({ key, attempt: generation.attempt }));
+  return visitEmployeeRecovery(port, key, async generation => Object.freeze({ key, attempt: generation.attempt }), signal);
 }
 
 type Claim = { status: "claimed"; recovery: EmployeeRegistrationRecovery; input: EmployeeRegistration; replay: boolean }
@@ -68,28 +69,32 @@ function fingerprintFields(port: EmployeeRegistrationRecoveryPort, fields: Emplo
   return recoveryDigest(port, JSON.stringify([fields.displayName, fields.department, fields.jobTitle, fields.startDate]));
 }
 
-// DSH owns registration semantics and the existing opaque storage identity.
-// The shared technical owner alone admits and settles the locked generation.
+// DSH owns registration semantics and the opaque storage identity. A caller-bound
+// observation or claim retains its admission through native lock acquisition,
+// durable readback and release. Settlement of an already dispatched operation
+// deliberately has no presentation signal.
 type RecoveryAction<R> = Parameters<typeof withLockedRecoveryGeneration<OperationAttempt, R>>[1];
-function visitEmployeeRecovery<R>(
+async function visitEmployeeRecovery<R>(
   port: EmployeeRegistrationRecoveryPort, key: string, action: RecoveryAction<R>,
   signal?: AbortSignal, changed = new Error("Employee recovery generation changed"),
 ): Promise<R> {
-  signal?.throwIfAborted();
-  return port.lock(key, () => withLockedRecoveryGeneration<OperationAttempt, R>({
+  const check = () => signal?.throwIfAborted();
+  check();
+  const result = await port.lock(key, () => withLockedRecoveryGeneration<OperationAttempt, R>({
     read: () => port.read(key),
     write: raw => {
-      // Registration always retains the last opaque generation. The shared
-      // engine supports deletion for other domains; HR does not admit it.
+      // HR never deletes the last opaque registration generation.
       if (raw === null) throw changed;
       return port.write(key, raw);
     },
     capture: parseOperationAttempt,
     encode: attempt => JSON.stringify(attempt),
-    check: () => signal?.throwIfAborted(),
+    check,
     changed: () => changed,
     unconfirmed: () => new Error("Employee recovery persistence unverified"),
-  }, action));
+  }, action), signal);
+  check();
+  return result;
 }
 
 export async function claimEmployeeRegistration(
@@ -133,6 +138,7 @@ export async function claimEmployeeRegistration(
       return Object.freeze({ status: "claimed", recovery: Object.freeze({ key: opened.key, attempt }), input, replay: pending !== null });
     }, signal, changed);
   } catch (error) {
+    signal?.throwIfAborted();
     if (error === changed) return { status: "changed" };
     throw error;
   }

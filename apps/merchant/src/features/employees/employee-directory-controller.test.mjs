@@ -34,7 +34,7 @@ async function fixture(t, changes = {}) {
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { stored.set(key, value); },
-      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
+      lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
       digest: async value => createHash("sha256").update(value).digest("hex"),
       randomUUID,
     },
@@ -95,7 +95,7 @@ test("storage failure after persisting a claim blocks replacement and preserves 
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { stored.set(key, value); throw Error("synthetic storage failure"); },
-    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -115,7 +115,7 @@ test("confirmed owner result survives a local settlement failure and blocks a ne
   const f = await fixture(t, { recoveryPort: {
     read: async key => stored.get(key) ?? null,
     write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   f.edit();
@@ -292,7 +292,7 @@ test("restore failure cannot admit a fresh registration", async t => {
   const f = await fixture(t, { recoveryPort: {
     read: async () => { throw Error("storage unavailable"); },
     write: async () => assert.fail("must not write"),
-    lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
     digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
   } });
   assert.equal(f.view().ready, true);
@@ -350,7 +350,7 @@ test("definite rejection with unavailable settlement cannot admit another operat
     recoveryPort: {
       read: async key => stored.get(key) ?? null,
       write: async (key, value) => { if (JSON.parse(value).settled) throw Error("settlement failure"); stored.set(key, value); },
-      lock: (key, action) => withNativeRecoveryLock("android", key, undefined, action),
+      lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
       digest: async value => createHash("sha256").update(value).digest("hex"), randomUUID,
     },
     saveEmployee: async () => { throw new DshPublicError(400, "EMPLOYEE_REGISTRATION_INVALID"); },

@@ -876,3 +876,85 @@ test("employee recovery admits every visit only after final locked generation re
   assert.equal(raw, successor);
   assert.equal(held, false);
 });
+
+test("employee recovery withdraws retired observations and claims without releasing the original native writer", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration } = await import("./index.ts");
+  const { withNativeRecoveryLock } = await import("@bthwani/recovery-lock");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  for (const platform of ["android", "ios"]) {
+    const records = new Map();
+    let reads = 0;
+    const port = {
+      read: async key => { reads++; return records.get(key) ?? null; },
+      write: async (key, value) => { records.set(key, value); },
+      lock: (key, action, signal) => withNativeRecoveryLock(platform, key, signal, action),
+      digest: async text => createHash("sha256").update(text).digest("hex"),
+      randomUUID,
+    };
+    const recovery = await openEmployeeRegistrationRecovery(port, "merchant", "actor-" + platform);
+    const baseline = reads;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const writer = withNativeRecoveryLock(platform, recovery.key, undefined, async () => {
+      entered.resolve();
+      await release.promise;
+    });
+    await entered.promise;
+    const controller = new AbortController();
+    const observed = openEmployeeRegistrationRecovery(port, "merchant", "actor-" + platform, controller.signal);
+    const claimed = claimEmployeeRegistration(port, recovery, draft, controller.signal);
+    const outcome = Promise.all([observed, claimed].map(p => p.then(() => "accepted", error => error.name)));
+    let successorRan = false;
+    try {
+      await new Promise(resolve => setImmediate(resolve));
+      controller.abort();
+      const early = await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve("pending")))]);
+      assert.deepEqual(early, ["AbortError", "AbortError"]);
+      assert.equal(reads, baseline);
+      assert.equal(records.size, 0);
+    } finally {
+      const successor = withNativeRecoveryLock(platform, recovery.key, undefined, async () => { successorRan = true; });
+      try { assert.equal(successorRan, false); }
+      finally { release.resolve(); await Promise.all([writer, outcome, successor]); }
+    }
+    assert.equal(successorRan, true);
+    assert.equal((await claimEmployeeRegistration(port, recovery, draft)).status, "claimed");
+  }
+});
+
+test("employee recovery admits no observation or claim after lock release cancellation, but preserves the durable attempt for replay", async () => {
+  const { openEmployeeRegistrationRecovery, claimEmployeeRegistration, settleEmployeeRegistration } = await import("./index.ts");
+  const { withNativeRecoveryLock } = await import("@bthwani/recovery-lock");
+  const { createHash, randomUUID } = await import("node:crypto");
+  const draft = { displayName: "Employee", department: "Operations", jobTitle: "Coordinator", startDate: "2026-11-20" };
+  for (const employer of ["merchant", "company"]) {
+    const records = new Map();
+    let cancelOnRelease;
+    const port = {
+      read: async key => records.get(key) ?? null,
+      write: async (key, value) => { records.set(key, value); },
+      lock: async (key, action, signal) => {
+        const result = await withNativeRecoveryLock("android", key, signal, action);
+        cancelOnRelease?.abort();
+        return result;
+      },
+      digest: async text => createHash("sha256").update(text).digest("hex"),
+      randomUUID,
+    };
+    const initial = await openEmployeeRegistrationRecovery(port, employer, "actor-a");
+    cancelOnRelease = new AbortController();
+    await assert.rejects(claimEmployeeRegistration(port, initial, draft, cancelOnRelease.signal), { name: "AbortError" });
+    const original = records.get(initial.key);
+    assert.ok(original);
+    cancelOnRelease = new AbortController();
+    await assert.rejects(openEmployeeRegistrationRecovery(port, employer, "actor-a", cancelOnRelease.signal), { name: "AbortError" });
+    cancelOnRelease = undefined;
+    const reopened = await openEmployeeRegistrationRecovery(port, employer, "actor-a");
+    const replay = await claimEmployeeRegistration(port, reopened, draft);
+    assert.equal(replay.replay, true);
+    assert.equal(replay.input.operationId, JSON.parse(original).operationId);
+    assert.equal(records.get(initial.key), original);
+    const settled = await settleEmployeeRegistration(port, replay.recovery, "confirmed", true);
+    assert.equal(settled.attempt.settled, true);
+  }
+});

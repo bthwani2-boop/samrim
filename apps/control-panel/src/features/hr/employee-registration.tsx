@@ -22,7 +22,7 @@ type EmployeeRegistrationResult =
 
 const registrationRecoveryPort = {
   ...browserRecoveryStorage,
-  lock: <T,>(key: string, action: () => Promise<T>) => withBrowserRecoveryLock(key, undefined, action),
+  lock: <T,>(key: string, action: () => Promise<T>, signal?: AbortSignal) => withBrowserRecoveryLock(key, signal, action),
 };
 const fields = [
   { name: "displayName", label: "الاسم الكامل" },
@@ -79,7 +79,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId, session.controller.signal).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });

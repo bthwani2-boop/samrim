@@ -155,7 +155,7 @@ export function createEmployeeDirectoryController({
   async function restore(s: Session) {
     if (!current(s)) return;
     try {
-      const recovery = await openEmployeeRegistrationRecovery(recoveryPort, "merchant", actorId);
+      const recovery = await openEmployeeRegistrationRecovery(recoveryPort, "merchant", actorId, s.controller.signal);
       // A directory denial that occurred during restore may not be undone by it.
       if (!view.directoryError) publish(s, { recovery });
     } catch {
