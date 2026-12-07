@@ -11,6 +11,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/lib/pq"
 )
@@ -27,12 +28,14 @@ type StageTargetChange struct {
 }
 
 type StageTarget struct {
-	Mode                          FulfillmentMode
-	Stage                         Stage
-	Version                       int64
-	TargetMinutes, WarningMinutes int
-	ApprovedBy, Reason            string
-	EffectiveAt                   time.Time
+	Mode           FulfillmentMode `json:"fulfillmentMode"`
+	Stage          Stage           `json:"stage"`
+	Version        int64           `json:"version"`
+	TargetMinutes  int             `json:"targetMinutes"`
+	WarningMinutes int             `json:"warningMinutes"`
+	ApprovedBy     string          `json:"approvedBy"`
+	Reason         string          `json:"reason"`
+	EffectiveAt    time.Time       `json:"effectiveAt"`
 }
 
 type StageTargetReceipt struct {
@@ -75,7 +78,55 @@ func scanStageTarget(row *sql.Row) (StageTarget, error) {
 	return target, nil
 }
 
+const StageTargetPath = "/v1/operators/order-stage-targets/{mode}/{stage}"
+
 const targetProjection = "fulfillment_mode,stage,version,target_minutes,warning_minutes,acting_actor_id,reason,effective_at"
+
+type unconfiguredStageTarget struct {
+	Mode    FulfillmentMode `json:"fulfillmentMode"`
+	Stage   Stage           `json:"stage"`
+	Version int64           `json:"version"`
+}
+
+// Read the canonical approval history without acquiring write authority.
+// Version zero selects the current approval, not an invented default target.
+func readStageTarget(ctx context.Context, db *sql.DB, schema string, mode FulfillmentMode, stage Stage, version int64) (any, error) {
+	if !validTargetScope(mode, stage) || (version != 0 && !jsonwire.ValidVersion(version)) {
+		return nil, ErrInvalidCommand
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = admitOrderTransaction(ctx, tx, schema, false); err != nil {
+		return nil, err
+	}
+	if err = ownerschema.BindTransaction(ctx, tx, schema); err != nil {
+		return nil, err
+	}
+	target, err := scanStageTarget(tx.QueryRowContext(ctx,
+		"SELECT "+targetProjection+" FROM order_stage_target_versions WHERE fulfillment_mode=$1 AND stage=$2 AND ($3::bigint=0 OR version=$3) ORDER BY version DESC LIMIT 1", mode, stage, version))
+	if errors.Is(err, sql.ErrNoRows) {
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		if version != 0 {
+			return nil, ErrOrderScope
+		}
+		return unconfiguredStageTarget{Mode: mode, Stage: stage}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target.Mode != mode || target.Stage != stage || (version != 0 && target.Version != version) {
+		return nil, ErrInvalidProgress
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return target, nil
+}
 
 func targetByOperation(ctx context.Context, tx *sql.Tx, table, operation string) (StageTarget, error) {
 	return scanStageTarget(tx.QueryRowContext(ctx, "SELECT "+targetProjection+" FROM "+table+" WHERE operation_id=$1", operation))

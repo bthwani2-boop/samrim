@@ -5,9 +5,11 @@ import (
 	"database/sql"
 	"errors"
 	"net/http"
+	"strconv"
 	"strings"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
@@ -42,6 +44,7 @@ const (
 	preparationRead orderReadKind = iota
 	customerDirectoryRead
 	merchantDirectoryRead
+	stageTargetRead
 )
 
 func prepareOrderRead(w http.ResponseWriter, r *http.Request) bool {
@@ -128,6 +131,23 @@ func verifyOrderViewer(ctx context.Context, w http.ResponseWriter, identity sess
 	if !admitOrderIdentityResult(ctx, w, err) {
 		return identityaccess.VerifiedActor{}, false
 	}
+	if kind == stageTargetRead {
+		if actor.Role != identityaccess.OperatorRole || credential.operation != "" {
+			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+			return identityaccess.VerifiedActor{}, false
+		}
+		permissions, ok := identity.(operationsPermissionReader)
+		if !ok {
+			orderReadFailure(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			return identityaccess.VerifiedActor{}, false
+		}
+		for _, permission := range []string{"platform_policies", "operations"} {
+			if !admitOrderIdentityResult(ctx, w, permissions.RequireOperatorPermission(ctx, credential.token, actor.Subject, permission)) {
+				return identityaccess.VerifiedActor{}, false
+			}
+		}
+		return actor, true
+	}
 	switch actor.Role {
 	case identityaccess.CustomerRole, identityaccess.MerchantRole:
 		return actor, true
@@ -165,7 +185,7 @@ func readPreparation(ctx context.Context, db *sql.DB, schema, storeID, orderID s
 	return preparationView{orderID, storeID, progress.Mode, progress.Stage, progress.Version}, tx.Commit()
 }
 
-// All three order reads share admission, request lifetime and publication
+// All order reads share admission, request lifetime and publication
 // authority. The selectors and owner snapshots remain specific to each read.
 func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, kind orderReadKind) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
@@ -173,12 +193,29 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 			return
 		}
 		storeID, orderID := r.PathValue("storeID"), r.PathValue("orderID")
+		if kind == stageTargetRead && (!browseraccess.NativeOrAdmitted(r) || len(r.Header.Values("Origin")) != 0) {
+			orderReadFailure(w, http.StatusForbidden, "FORBIDDEN")
+			return
+		}
 		after := ""
+		mode, stage := FulfillmentMode(r.PathValue("mode")), Stage(r.PathValue("stage"))
+		var targetVersion int64
 		var role identityaccess.ActorRole
 		valid := false
 		switch kind {
 		case preparationRead:
 			valid = r.URL.RawQuery == "" && publicid.Valid(storeID) && orderIDRule.MatchString(orderID)
+		case stageTargetRead:
+			role = identityaccess.OperatorRole
+			var raw string
+			raw, valid = jsonwire.SingleSelector(r.URL.RawQuery, "version", true)
+			valid = valid && validTargetScope(mode, stage)
+			if raw != "" {
+				var err error
+				targetVersion, err = strconv.ParseInt(raw, 10, 64)
+				valid = valid && err == nil && jsonwire.ValidVersion(targetVersion) &&
+					r.URL.RawQuery == "version="+strconv.FormatInt(targetVersion, 10)
+			}
 		case customerDirectoryRead, merchantDirectoryRead:
 			role = identityaccess.CustomerRole
 			valid = storeID == ""
@@ -218,6 +255,9 @@ func newOrderReadHandler(db *sql.DB, schema string, identity sessionResolver, ki
 		read := func() (any, error) {
 			if kind == preparationRead {
 				return readPreparation(ctx, db, schema, storeID, orderID, actor)
+			}
+			if kind == stageTargetRead {
+				return readStageTarget(ctx, db, schema, mode, stage, targetVersion)
 			}
 			return readDirectory(ctx, db, schema, actor, storeID, after)
 		}
@@ -261,4 +301,8 @@ func NewCustomerDirectoryHandler(db *sql.DB, schema string, identity sessionReso
 
 func NewMerchantDirectoryHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
 	return newOrderReadHandler(db, schema, identity, merchantDirectoryRead)
+}
+
+func NewStageTargetHandler(db *sql.DB, schema string, identity sessionResolver) http.Handler {
+	return newOrderReadHandler(db, schema, identity, stageTargetRead)
 }

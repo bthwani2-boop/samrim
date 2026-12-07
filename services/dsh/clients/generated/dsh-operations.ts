@@ -1,11 +1,10 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: b184c84f5b123376821000f03c8e55d1f734c58361d32d20ff2e1a73d4715720
+// Normalized OpenAPI SHA-256: 57d8436162407d9dc3886eca352182b85de2b36534d6b217ed67808be3c5677b
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
-  approveOrderStageTarget: { method: "PATCH", path: "/v1/operators/order-stage-targets/{mode}/{stage}" },
   attachCurrentMerchantSharedVariant: { method: "POST", path: "/v1/stores/{storeID}/catalog/shared-offers" },
   changeCaptainStandingByAuthorizedOperator: { method: "PATCH", path: "/v1/operators/captains/{actorId}/standing" },
   changeCompanyEmployeeProfile: { method: "PATCH", path: "/v1/operators/employees/{id}" },

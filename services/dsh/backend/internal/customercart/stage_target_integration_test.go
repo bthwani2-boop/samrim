@@ -4,14 +4,81 @@ import (
 	"context"
 	"crypto/sha256"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
 	"errors"
 	"fmt"
+	"net/http"
+	"net/http/httptest"
+	"reflect"
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
 	"github.com/lib/pq"
 )
+
+type stageTargetProofIdentity struct {
+	orderProofIdentity
+	permission func(string, string, string) error
+}
+
+func (i stageTargetProofIdentity) RequireOperatorPermission(_ context.Context, token, actor, scope string) error {
+	return i.permission(token, actor, scope)
+}
+
+func stageTargetReadProof(t *testing.T, db *sql.DB, schema string, operator identityaccess.VerifiedActor, mode orders.FulfillmentMode, stage orders.Stage, version int64, denyAt, wantStatus int) []byte {
+	t.Helper()
+	token := base64.RawURLEncoding.EncodeToString(make([]byte, 32))
+	checks, sessions := 0, 0
+	identity := stageTargetProofIdentity{
+		orderProofIdentity: func() (identityaccess.VerifiedActor, error) { sessions++; return operator, nil },
+		permission: func(received, actor, scope string) error {
+			expected := []string{"platform_policies", "operations"}
+			if received != token || actor != operator.Subject || scope != expected[checks%2] {
+				t.Fatal("incorrect stage target authority")
+			}
+			checks++
+			if checks == denyAt {
+				return identityaccess.ErrForbidden
+			}
+			return nil
+		},
+	}
+	mux := http.NewServeMux()
+	mux.Handle(orders.StageTargetPath, orders.NewStageTargetHandler(db, schema, identity))
+	path := fmt.Sprintf("/v1/operators/order-stage-targets/%s/%s", mode, stage)
+	if version != 0 {
+		path += fmt.Sprintf("?version=%d", version)
+	}
+	r := httptest.NewRequest(http.MethodGet, path, nil)
+	r.Header.Set("Authorization", "Bearer "+token)
+	w := httptest.NewRecorder()
+	mux.ServeHTTP(w, r)
+	wantChecks, wantSessions := 4, 2
+	if denyAt != 0 {
+		wantChecks, wantSessions = denyAt, (denyAt+1)/2
+	}
+	if w.Code != wantStatus || checks != wantChecks || sessions != wantSessions || w.Header().Get("Cache-Control") != "no-store" {
+		t.Fatalf("stage target read %s: %d %s checks=%d sessions=%d", path, w.Code, w.Body, checks, sessions)
+	}
+	return w.Body.Bytes()
+}
+
+func assertStageTargetProjection(t *testing.T, raw []byte, want any) {
+	t.Helper()
+	expected, err := json.Marshal(want)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var gotValue, wantValue map[string]any
+	if err = json.Unmarshal(raw, &gotValue); err != nil {
+		t.Fatal(err)
+	}
+	if err = json.Unmarshal(expected, &wantValue); err != nil || !reflect.DeepEqual(gotValue, wantValue) {
+		t.Fatalf("stage target readback %s, want %s (%v)", raw, expected, err)
+	}
+}
 
 // The existing disposable order fixture supplies synthetic confirmation only.
 // This tests durable target approvals and pins, not checkout or live admission.
@@ -96,8 +163,18 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 	}{{orders.BthwaniCaptain, orders.ReadyForDispatch}, {orders.PartnerCaptain, orders.ReadyForStoreCaptain}, {orders.CustomerPickup, orders.ReadyForCustomerPickup}} {
 		old := create(100+i*3, tc.mode)
 		assertPin(old, 1, tc.mode, orders.Created, 0)
+		read := func(stage orders.Stage, version int64, denyAt, status int) []byte {
+			return stageTargetReadProof(t, db, schema, operator, tc.mode, stage, version, denyAt, status)
+		}
+		assertStageTargetProjection(t, read(orders.Created, 0, 0, 200), map[string]any{"fulfillmentMode": tc.mode, "stage": orders.Created, "version": 0})
+		assertStageTargetProjection(t, read(orders.Created, 1, 0, 404), map[string]string{"error": "NOT_FOUND"})
 		change := orders.StageTargetChange{Mode: tc.mode, Stage: orders.Created, OperationID: fmt.Sprintf("target-created-%d", i), TargetMinutes: 30, WarningMinutes: 10, Reason: "Reviewed synthetic target"}
 		first := approve(change)
+		assertStageTargetProjection(t, read(orders.Created, 0, 0, 200), first.Target)
+		assertStageTargetProjection(t, read(orders.Created, 1, 0, 200), first.Target)
+		for _, denied := range []int{1, 2, 3, 4} {
+			assertStageTargetProjection(t, read(orders.Created, 0, denied, 403), map[string]string{"error": "FORBIDDEN"})
+		}
 		replay, err := record(operator, change, true)
 		if err != nil || !replay.Replay || replay.Target != first.Target {
 			t.Fatalf("replay %+v %v", replay, err)
@@ -129,6 +206,13 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 		if !((a == nil && errors.Is(b, orders.ErrVersion)) || (b == nil && errors.Is(a, orders.ErrVersion))) {
 			t.Fatalf("race: %v %v", a, b)
 		}
+		var latest orders.StageTarget
+		if err := json.Unmarshal(read(orders.Created, 0, 0, 200), &latest); err != nil || latest.Version != 2 || latest.TargetMinutes != 40 || latest.WarningMinutes != 10 || latest.Mode != tc.mode || latest.Stage != orders.Created || latest.ApprovedBy != operator.Subject || latest.Reason != change.Reason || !latest.EffectiveAt.After(first.Target.EffectiveAt) {
+			t.Fatalf("latest target %+v %v", latest, err)
+		}
+		assertStageTargetProjection(t, read(orders.Created, 2, 0, 200), latest)
+		assertStageTargetProjection(t, read(orders.Created, 1, 0, 200), first.Target)
+		assertStageTargetProjection(t, read(orders.Created, 3, 0, 404), map[string]string{"error": "NOT_FOUND"})
 		newest := create(102+i*3, tc.mode)
 		assertPin(newest, 1, tc.mode, orders.Created, 2)
 		assertPin(old, 1, tc.mode, orders.Created, 0)
@@ -140,13 +224,16 @@ func verifyStageTargetPersistence(t *testing.T, ctx context.Context, db *sql.DB,
 					t.Fatal(err)
 				}
 			}
-			approve(c)
+			stageFirst := approve(c)
+			assertStageTargetProjection(t, read(stage, 0, 0, 200), stageFirst.Target)
 			advance(mid, int64(j+1), []orders.PreparationAction{orders.Accept, orders.StartPreparation, orders.MarkReady}[j])
 			assertPin(mid, int64(j+2), tc.mode, stage, 1)
 			c.ExpectedVersion = 1
 			c.OperationID += "-next"
 			c.TargetMinutes = 25
-			approve(c)
+			stageLatest := approve(c)
+			assertStageTargetProjection(t, read(stage, 0, 0, 200), stageLatest.Target)
+			assertStageTargetProjection(t, read(stage, 1, 0, 200), stageFirst.Target)
 			assertPin(mid, int64(j+2), tc.mode, stage, 1)
 		}
 		advance(newest, 1, orders.Accept)

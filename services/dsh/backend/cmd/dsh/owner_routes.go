@@ -97,7 +97,10 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 		return nil, fmt.Errorf("DSH protected Store capabilities cannot start: %w", err)
 	}
 	if c.availability {
-		privatePrefixes = append(privatePrefixes, "/v1/stores/", "/v1/operators/cities/")
+		stageTargets := orders.NewStageTargetHandler(db, schema, identity)
+		routes.Handle("GET "+orders.StageTargetPath, stageTargets)
+		routes.Handle(orders.StageTargetPath, stageTargets)
+		privatePrefixes = append(privatePrefixes, "/v1/stores/", "/v1/operators/cities/", "/v1/operators/order-stage-targets/")
 	}
 	if c.captain {
 		repo, err := captainstanding.NewPostgresRepository(db, schema)
