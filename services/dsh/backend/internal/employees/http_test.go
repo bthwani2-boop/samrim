@@ -413,3 +413,64 @@ func TestEmployeeEmptyRequestRepresentationAcrossReads(t *testing.T) {
 		}
 	}
 }
+
+type employeeCancelledObservation struct {
+	actor                         identityaccess.VerifiedActor
+	cancel                        context.CancelFunc
+	at                            string
+	sessions, grants, permissions int
+}
+
+func (i *employeeCancelledObservation) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	i.sessions++
+	if i.at == "session" {
+		i.cancel()
+	}
+	return i.actor, nil
+}
+func (i *employeeCancelledObservation) ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error) {
+	i.grants++
+	if i.at == "grant" {
+		i.cancel()
+	}
+	return i.actor, nil
+}
+func (i *employeeCancelledObservation) RequireOperatorPermission(context.Context, string, string, string) error {
+	i.permissions++
+	if i.at == "permission" {
+		i.cancel()
+	}
+	return nil
+}
+
+func TestEmployeeAuthorityCannotOutliveRequest(t *testing.T) {
+	for _, tc := range []struct {
+		name, operation, at           string
+		role                          identityaccess.ActorRole
+		sessions, grants, permissions int
+	}{
+		{"before-native", "", "before", identityaccess.OperatorRole, 0, 0, 0},
+		{"native-company", "", "session", identityaccess.OperatorRole, 1, 0, 0},
+		{"native-merchant", "", "session", identityaccess.MerchantRole, 1, 0, 0},
+		{"native-HR", "", "permission", identityaccess.OperatorRole, 1, 0, 1},
+		{"before-browser", "listCompanyEmployees", "before", identityaccess.OperatorRole, 0, 0, 0},
+		{"browser-company", "listCompanyEmployees", "grant", identityaccess.OperatorRole, 0, 1, 0},
+		{"browser-merchant", "listMerchantEmployees", "grant", identityaccess.MerchantRole, 0, 1, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithCancel(t.Context())
+			defer cancel()
+			i := &employeeCancelledObservation{actor: identityaccess.VerifiedActor{Subject: "employee-actor", Role: tc.role}, cancel: cancel, at: tc.at}
+			a := employeeAccess{identity: i, actor: i.actor.Subject, merchant: tc.role == identityaccess.MerchantRole, operation: tc.operation}
+			if tc.at == "before" {
+				cancel()
+			}
+			if err := a.confirm(ctx); !errors.Is(err, identityaccess.ErrIdentityUnavailable) {
+				t.Fatalf("expired authority admitted: %v", err)
+			}
+			if i.sessions != tc.sessions || i.grants != tc.grants || i.permissions != tc.permissions {
+				t.Fatalf("unexpected observations: %d/%d/%d", i.sessions, i.grants, i.permissions)
+			}
+		})
+	}
+}
