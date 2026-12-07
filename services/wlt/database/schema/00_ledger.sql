@@ -7,6 +7,9 @@ BEGIN
 END;
 $isolation$;
 
+-- This dedicated nonspatial database has no application consumer of public.
+-- Close the default PostgreSQL namespace before creating the WLT owner schema.
+REVOKE ALL ON SCHEMA public FROM PUBLIC;
 CREATE SCHEMA wlt;
 REVOKE ALL ON SCHEMA wlt FROM PUBLIC;
 -- PostgreSQL adds PUBLIC EXECUTE to new routines by default. This revoke

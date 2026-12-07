@@ -206,8 +206,17 @@ SELECT
   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
   AND EXISTS (SELECT 1 FROM owner_schema WHERE pg_get_userbyid(nspowner)='bthwani_wlt_owner')
   AND has_schema_privilege('wlt', 'USAGE')
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE has_schema_privilege(oid,'CREATE'))
-  AND NOT has_schema_privilege('wlt','USAGE WITH GRANT OPTION')
+  -- The database namespace boundary is common to serving and synthetic roles.
+  -- Neither may resolve application objects outside the sole owner schema,
+  -- including through PUBLIC, or create objects in any schema. PostgreSQL's
+  -- native catalog and information schema remain available for admission.
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL (VALUES (a.runtime_id),(a.sandbox_id)) p(role_id)
+    WHERE pg_catalog.has_schema_privilege(p.role_id,n.oid,'CREATE,USAGE WITH GRANT OPTION')
+       OR (n.nspname NOT IN ('wlt','pg_catalog','information_schema')
+           AND pg_catalog.has_schema_privilege(p.role_id,n.oid,'USAGE'))
+  )
   AND NOT EXISTS (SELECT 1 FROM acl_drift)
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_attribute col JOIN owner_objects o ON o.oid = col.attrelid

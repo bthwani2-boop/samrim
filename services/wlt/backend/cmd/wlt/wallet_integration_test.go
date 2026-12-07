@@ -149,6 +149,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	}
 	apply("sandbox", "20_test_reversal.sql")
 	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, true)
+	verifyFinancialNamespaceAdmission(t, ctx, owner, reader, openTestDB(t, sandboxDSN))
 	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal(err)
 	}
@@ -1462,6 +1463,75 @@ func verifyFinancialRelationExecution(t *testing.T, ctx context.Context, owner, 
 
 // Use independent DDL against the actual owner baseline, rather than
 // computing the expected admission result from the fingerprint implementation.
+// Both non-owning principals share the same database namespace boundary.
+// Test actual PostgreSQL access independently of the catalog admission query.
+func verifyFinancialNamespaceAdmission(t *testing.T, ctx context.Context, owner, reader, sandbox *sql.DB) {
+	t.Helper()
+	assertAdmitted := func() {
+		t.Helper()
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored namespace refused", err)
+		}
+	}
+	assertDenied := func(db *sql.DB, query string) {
+		t.Helper()
+		var value int
+		if err := db.QueryRowContext(ctx, query).Scan(&value); err == nil {
+			t.Fatal("private namespace accessible")
+		} else {
+			var pgerr *pq.Error
+			if !errors.As(err, &pgerr) || pgerr.Code != "42501" {
+				t.Fatal("expected native permission denial", err)
+			}
+		}
+	}
+	executeFixture(t, ctx, owner, "CREATE SCHEMA fixture_private")
+	defer executeFixture(t, ctx, owner, "DROP SCHEMA fixture_private CASCADE")
+	for _, schema := range []string{"public", "fixture_private"} {
+		q := pq.QuoteIdentifier(schema)
+		executeFixture(t, ctx, owner, "CREATE TABLE "+q+".fixture_money(v integer); INSERT INTO "+q+".fixture_money VALUES (47)")
+		defer executeFixture(t, ctx, owner, "DROP TABLE "+q+".fixture_money")
+		// Object grants alone cannot open the namespace. They are fixtures
+		// deliberately retained only until this test's cleanup.
+		executeFixture(t, ctx, owner, "GRANT SELECT,UPDATE ON "+q+".fixture_money TO bthwani_wlt_runtime,bthwani_wlt_sandbox")
+		query := "SELECT v FROM " + q + ".fixture_money"
+		assertDenied(reader, query)
+		assertDenied(sandbox, query)
+		assertAdmitted()
+		for _, recipient := range []struct {
+			name string
+			db   *sql.DB
+		}{
+			{"bthwani_wlt_runtime", reader}, {"bthwani_wlt_sandbox", sandbox}, {"PUBLIC", reader},
+		} {
+			t.Run(schema+" usage "+recipient.name, func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT USAGE ON SCHEMA "+q+" TO "+recipient.name)
+				defer executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA "+q+" FROM "+recipient.name)
+				var got int
+				if err := recipient.db.QueryRowContext(ctx, query).Scan(&got); err != nil || got != 47 {
+					t.Fatalf("fixture did not open actual namespace: value=%d err=%v", got, err)
+				}
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+					t.Fatal("admission accepted excess namespace access")
+				}
+			})
+			assertDenied(reader, query)
+			assertDenied(sandbox, query)
+			assertAdmitted()
+		}
+		for _, role := range []string{"bthwani_wlt_runtime", "bthwani_wlt_sandbox"} {
+			t.Run(schema+" create "+role, func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT CREATE ON SCHEMA "+q+" TO "+role)
+				defer executeFixture(t, ctx, owner, "REVOKE CREATE ON SCHEMA "+q+" FROM "+role)
+				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+					t.Fatal("admission accepted excess namespace creation")
+				}
+			})
+			assertAdmitted()
+		}
+	}
+}
+
 func verifyFinancialTableStructure(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	check := func(name, change, restore string) {
