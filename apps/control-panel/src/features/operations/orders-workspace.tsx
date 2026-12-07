@@ -1,6 +1,6 @@
 "use client";
 
-import { createBrowserOperatorOrderPreparation, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation } from "@bthwani/dsh";
+import { createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation, type OrderStageTarget } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import Link from "next/link";
@@ -27,6 +27,7 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
 
   const selection = parseOrderSelection(await searchParams);
   let snapshot: OrderPreparation | undefined;
+  let stageTarget: OrderStageTarget | undefined;
   let notice = "";
   if (selection.kind === "invalid") {
     notice = "أدخل معرّف المتجر ومعرّف الطلب الصحيحين.";
@@ -44,6 +45,14 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         notice = "لم يُعثر على الطلب في المتجر المحدد.";
       } else {
         notice = "تعذّرت قراءة مرحلة التجهيز من خدمة الطلبات.";
+      }
+    }
+    if (snapshot && dshDevelopmentBrowserOrigin) {
+      try {
+        const readStageTarget = createBrowserOperatorOrderStageTarget(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, access.session);
+        stageTarget = (await readStageTarget(signal, snapshot.fulfillmentMode, snapshot.stage)).value;
+      } catch {
+        signal.throwIfAborted();
       }
     }
   }
@@ -70,6 +79,21 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
       {snapshot ? <section aria-label="مرحلة التجهيز المؤكدة">
         <h2>مرحلة التجهيز المؤكدة</h2>
         <p><code dir="ltr">{snapshot.orderId}</code> — {stageLabels[snapshot.stage]}</p>
+      </section> : null}
+      {snapshot ? <section aria-labelledby="stage-target-heading">
+        <h2 id="stage-target-heading">سياسة وقت المرحلة الحالية</h2>
+        <p>تخص هذه السياسة نوع تنفيذ الطلب والمرحلة المعروضة. مهلة الطلب نفسه تعتمد على السياسة النافذة عند بدء مرحلته.</p>
+        {stageTarget ? "targetMinutes" in stageTarget ? (
+          <dl>
+            <dt>الوقت المستهدف</dt>
+            <dd>{stageTarget.targetMinutes} دقيقة</dd>
+            <dt>وقت التنبيه</dt>
+            <dd>{stageTarget.warningMinutes} دقيقة</dd>
+            <dt>إصدار السياسة</dt>
+            <dd>{stageTarget.version}</dd>
+          </dl>
+        ) : <p>لا يوجد وقت مستهدف معتمد لهذه المرحلة ونوع التنفيذ.</p> :
+          <p role="status">تعذّرت قراءة سياسة وقت المرحلة من خدمة الطلبات.</p>}
       </section> : null}
       <ul className={styles.sectionGrid}>
         <li>
