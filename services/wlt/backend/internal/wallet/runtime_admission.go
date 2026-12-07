@@ -27,7 +27,7 @@ func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer
 // Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
 // financial policy. Rederive from the fresh owner baseline after an intentional
 // schema change. Noncanonical deparse settings fail closed.
-const ownerCheckCatalogFingerprint = "400140d870b7d1cd114ac80f584a20c45d4827300849d3a520ffe88c1a035427"
+const ownerTableCatalogFingerprint = "569d77a8aa7c3675f71d9465bd8e1c0dbf62bb7e43c82a47488f3fc58e468fa0"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
@@ -161,37 +161,6 @@ WITH
       ('store_commercial_agreement_decisions','commercial_decision_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL)
-  ),
-  required_not_null(relation, column_names) AS (
-    VALUES
-      ('captain_financial_relationship_events', ARRAY['actor_id','revision','operation_id','action','terms_digest','performed_by','recorded_at']),
-      ('funding_intents', ARRAY['intent_id','actor_id','purpose','evidence_kind','provider_id','provider_reference','amount_yer','currency','recorded_at']),
-      ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
-      ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
-      ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
-      ('order_payment_allocations', ARRAY['checkout_id','actor_id','store_id','quote_digest','method','total_yer','wallet_yer','currency','recorded_at']),
-      ('order_payment_releases', ARRAY['checkout_id','operation_id','reason','recorded_at'])
-  ),
-  required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
-    VALUES
-      ('captain_financial_relationship_events','captain_financial_relationship_events_pkey','p',ARRAY['actor_id','revision'],NULL::text,NULL::text[]),
-      ('captain_financial_relationship_events','captain_financial_relationship_events_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('funding_intents','funding_intent_relationship_fk','f',ARRAY['actor_id','relationship_revision'],'captain_financial_relationship_events',ARRAY['actor_id','revision']),
-      ('funding_intents','funding_intents_pkey','p',ARRAY['intent_id'],NULL::text,NULL::text[]),
-      ('funding_intents','funding_intents_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
-      ('wallet_funding_journal','wallet_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_fkey','f',ARRAY['reverses_funding_id'],'wallet_funding_journal',ARRAY['funding_id']),
-      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_pkey','p',ARRAY['store_id','version'],NULL,NULL),
-      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_pkey','p',ARRAY['store_id','version','stage'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_store_id_version_fkey','f',ARRAY['store_id','version'],'store_commercial_agreement_proposals',ARRAY['store_id','version']),
-      ('order_payment_allocations','order_payment_allocations_pkey','p',ARRAY['checkout_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_pkey','p',ARRAY['checkout_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_checkout_id_fkey','f',ARRAY['checkout_id'],'order_payment_allocations',ARRAY['checkout_id'])
   )
 SELECT
   current_database() = 'bthwani_wlt_dev'
@@ -314,7 +283,7 @@ SELECT
     WHERE CASE WHEN t.tgisinternal THEN NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_constraint c
       JOIN owner_objects origin ON origin.oid=c.conrelid
-      JOIN required_keys k ON k.relation=origin.relname AND k.name=c.conname AND k.kind='f'
+      JOIN required_relations baseline ON baseline.name=origin.relname AND baseline.kind=origin.kind
       WHERE c.oid=t.tgconstraint AND c.contype='f' AND origin.kind='r'
         AND t.tgrelid IN (c.conrelid,c.confrelid)
     ) ELSE NOT EXISTS (
@@ -326,11 +295,36 @@ SELECT
   AND pg_catalog.current_setting('server_version_num')::integer / 10000 = 18
   AND (
     SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
-      pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(r.relname,c.conname,pg_catalog.pg_get_constraintdef(c.oid,false))
-        ORDER BY r.relname COLLATE "C",c.conname COLLATE "C")::text,'UTF8')),'hex')
-    FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid
-    JOIN owner_schema n ON n.oid=r.relnamespace WHERE c.contype='c'
-  ) = '` + ownerCheckCatalogFingerprint + `'
+      pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+        o.relname,c.relpersistence,am.amname,c.relreplident,
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          col.attname,pg_catalog.format_type(col.atttypid,col.atttypmod),
+          CASE WHEN col.attcollation=0 THEN NULL ELSE col.attcollation::regcollation::text END,
+          col.attnotnull,col.attidentity,col.attgenerated,
+          pg_catalog.pg_get_expr(d.adbin,d.adrelid,false)
+        ) ORDER BY col.attnum)
+         FROM pg_catalog.pg_attribute col
+         LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=col.attrelid AND d.adnum=col.attnum
+         WHERE col.attrelid=o.oid AND col.attnum>0 AND NOT col.attisdropped),
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          k.conname,k.contype,pg_catalog.pg_get_constraintdef(k.oid,false),
+          k.conenforced,k.convalidated,k.condeferrable,k.condeferred,k.connoinherit,k.conperiod,
+          CASE WHEN k.conindid=0 THEN NULL ELSE k.conindid::regclass::text END
+        ) ORDER BY k.conname COLLATE "C")
+         FROM pg_catalog.pg_constraint k WHERE k.conrelid=o.oid),
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          ic.relname,pg_catalog.pg_get_indexdef(i.indexrelid,0,false),
+          i.indisunique,i.indisprimary,i.indisexclusion,i.indimmediate,
+          i.indisvalid,i.indisready,i.indislive,i.indnullsnotdistinct
+        ) ORDER BY ic.relname COLLATE "C")
+         FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid=i.indexrelid
+         WHERE i.indrelid=o.oid)
+      ) ORDER BY o.relname COLLATE "C")::text,'UTF8')),'hex')
+    FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    JOIN pg_catalog.pg_am am ON am.oid=c.relam
+    WHERE r.kind='r'
+  ) = '` + ownerTableCatalogFingerprint + `'
   AND NOT EXISTS (
     SELECT 1 FROM routine_contract r
     LEFT JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
@@ -338,50 +332,15 @@ SELECT
        OR (p.oid IS NOT NULL AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
            pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),E'\r\n',E'\n'),'UTF8')),'hex') IS DISTINCT FROM r.fingerprint)
   )
+  -- The table fingerprint binds the exact foreign-key definitions and indexes.
+  -- Verify that the native referential enforcement triggers are effective.
   AND NOT EXISTS (
-    SELECT 1 FROM required_not_null r CROSS JOIN LATERAL unnest(r.column_names) required(name)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM owner_objects o
-      JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid
-      JOIN pg_catalog.pg_constraint c ON c.conrelid=o.oid AND c.conkey=ARRAY[a.attnum]
-      WHERE o.relname=r.relation AND o.kind='r' AND a.attname=required.name
-        AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
-        AND c.contype='n' AND c.conenforced AND c.convalidated
-    )
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM required_keys r
-    WHERE NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_constraint c
-      JOIN owner_objects o ON o.oid=c.conrelid
-      JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
-      WHERE o.relname=r.relation AND o.kind='r' AND c.conname=r.name
-        AND c.contype::text=r.kind AND c.conenforced AND c.convalidated
-        AND NOT c.condeferrable AND NOT c.condeferred AND NOT c.conperiod
-        AND ARRAY(
-          SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,position)
-          JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid AND a.attnum=k.attnum
-          WHERE NOT a.attisdropped ORDER BY k.position
-        )=r.column_names
-        AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
-        AND NOT i.indnullsnotdistinct AND i.indpred IS NULL AND i.indexprs IS NULL
-        AND i.indrelid=CASE WHEN r.kind='f' THEN c.confrelid ELSE c.conrelid END
-        AND i.indnkeyatts=cardinality(CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END)
-        AND ARRAY(SELECT unnest(i.indkey::smallint[]))=CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END
-        AND (r.kind<>'p' OR i.indisprimary)
-        AND (r.kind<>'f' OR (
-          EXISTS (SELECT 1 FROM owner_objects target WHERE target.oid=c.confrelid
-            AND target.kind='r' AND target.relname=r.referenced_relation)
-          AND ARRAY(
-            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(attnum,position)
-            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum
-            WHERE NOT a.attisdropped ORDER BY k.position
-          )=r.referenced_columns
-          AND c.confupdtype='a' AND c.confdeltype='a' AND c.confmatchtype='s'
-          AND (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=c.oid
-            AND t.tgisinternal AND t.tgenabled IN ('O','A'))=4
-        ))
-    )
+    SELECT 1 FROM pg_catalog.pg_constraint k JOIN owner_objects o ON o.oid=k.conrelid
+    JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
+    WHERE k.contype='f' AND (
+      SELECT count(*) FROM pg_catalog.pg_trigger t
+      WHERE t.tgconstraint=k.oid AND t.tgisinternal AND t.tgenabled IN ('O','A')
+    )<>4
   )
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid = c.conrelid

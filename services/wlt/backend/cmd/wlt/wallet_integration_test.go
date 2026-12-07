@@ -1460,6 +1460,60 @@ func verifyFinancialRelationExecution(t *testing.T, ctx context.Context, owner, 
 	check("private foreign key attached to financial journal", "CREATE TABLE wlt.fixture_foreign (funding_id text REFERENCES wlt.wallet_funding_journal(funding_id))", "DROP TABLE wlt.fixture_foreign")
 }
 
+// Use independent DDL against the actual owner baseline, rather than
+// computing the expected admission result from the fingerprint implementation.
+func verifyFinancialTableStructure(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
+	t.Helper()
+	check := func(name, change, restore string) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			executeFixture(t, ctx, owner, change)
+			defer executeFixture(t, ctx, owner, restore)
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("reader admitted drift in financial table structure")
+			}
+		})
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("restored table refused", name, err)
+		}
+	}
+	rows, err := owner.QueryContext(ctx, "SELECT c.relname FROM pg_catalog.pg_class c JOIN pg_catalog.pg_namespace n ON n.oid=c.relnamespace WHERE n.nspname='wlt' AND c.relkind='r' ORDER BY c.relname")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var tables []string
+	for rows.Next() {
+		var name string
+		if err := rows.Scan(&name); err != nil {
+			rows.Close()
+			t.Fatal(err)
+		}
+		tables = append(tables, name)
+	}
+	if err := rows.Err(); err != nil {
+		rows.Close()
+		t.Fatal(err)
+	}
+	rows.Close()
+	if len(tables) == 0 {
+		t.Fatal("no owner tables")
+	}
+	for _, name := range tables {
+		q := "wlt." + pq.QuoteIdentifier(name)
+		check(name+" extra column", "ALTER TABLE "+q+" ADD COLUMN fixture_extra text", "ALTER TABLE "+q+" DROP COLUMN fixture_extra")
+		check(name+" extra index", "CREATE INDEX fixture_extra ON "+q+" ((1))", "DROP INDEX wlt.fixture_extra")
+	}
+	check("posting instant default", "ALTER TABLE wlt.wallet_funding_journal ALTER COLUMN posted_at SET DEFAULT '2020-01-01T00:00:00Z'::timestamptz", "ALTER TABLE wlt.wallet_funding_journal ALTER COLUMN posted_at SET DEFAULT transaction_timestamp()")
+	check("additional unique requirement", "CREATE UNIQUE INDEX fixture_extra ON wlt.wallet_funding_journal(actor_id)", "DROP INDEX wlt.fixture_extra")
+	check("cash allocation generated expression", "ALTER TABLE wlt.order_payment_allocations ALTER COLUMN cash_yer SET EXPRESSION AS (0)", "ALTER TABLE wlt.order_payment_allocations ALTER COLUMN cash_yer SET EXPRESSION AS (total_yer-wallet_yer)")
+	check("financial history access index", "DROP INDEX wlt.wallet_funding_actor", "CREATE INDEX wallet_funding_actor ON wlt.wallet_funding_journal(beneficiary_role,actor_id)")
+	executeFixture(t, ctx, owner, "CREATE TABLE wlt.fixture_detached_with_check (v integer CHECK(v>0))")
+	defer executeFixture(t, ctx, owner, "DROP TABLE wlt.fixture_detached_with_check")
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+		t.Fatal("detached owner-private check refused", err)
+	}
+}
+
 func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader *sql.DB) {
 	t.Helper()
 	var absent bool
@@ -1700,6 +1754,7 @@ func verifyCoreJournalAdmission(t *testing.T, ctx context.Context, owner, reader
 	verifyFinancialRoutineDefinitions(t, ctx, owner, reader, false)
 	verifyFinancialProjectionDefinitions(t, ctx, owner, reader)
 	verifyFinancialRelationExecution(t, ctx, owner, reader)
+	verifyFinancialTableStructure(t, ctx, owner, reader)
 	t.Run("financial unique key requires the actual columns", func(t *testing.T) {
 		const table = "wlt.wallet_funding_journal"
 		const key = "wallet_funding_journal_provider_id_provider_reference_key"
