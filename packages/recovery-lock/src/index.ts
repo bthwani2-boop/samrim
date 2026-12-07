@@ -58,12 +58,12 @@ type Generation<T> = Readonly<{
   replace: (next: T | null, check?: () => void) => Promise<void>;
 }>;
 
-type Visit = { kind: "open" } | { kind: "failed"; error: unknown } | { kind: "retired" };
+type Visit = { kind: "idle" } | { kind: "active" } | { kind: "failed"; error: unknown } | { kind: "retired" };
 
 /** One exclusive storage generation. Call inside the original storage lock
  * and await the entire visit, including any outstanding durable transition.
- * Capture before asynchronous work; neither a caught failure nor re-entry
- * can establish a successful generation. Domain receipt proof is separate. */
+ * All observations and transitions share one admission lifetime. A caught
+ * refusal cannot restore it; domain receipt proof is separate. */
 export async function withLockedRecoveryGeneration<T, R>(
   port: GenerationPort<T>, action: (generation: Generation<T>) => Promise<R>,
 ): Promise<R> {
@@ -78,26 +78,45 @@ export async function withLockedRecoveryGeneration<T, R>(
   }
   let attempt = capture(raw);
   port.check();
-  let state: Visit = { kind: "open" };
-  let claimed = false;
+  let state: Visit = { kind: "idle" };
   let pending: Promise<void> | null = null;
-  function assertOpen() {
-    if (state.kind !== "open") throw port.changed();
+
+  function fail(error: unknown) {
+    if (state.kind === "idle" || state.kind === "active") state = { kind: "failed", error };
+    return error;
+  }
+  function claim() {
+    if (state.kind !== "idle") throw fail(port.changed());
+    state = { kind: "active" };
+  }
+  function finish() {
+    if (state.kind === "active") state = { kind: "idle" };
+  }
+  function assertActive() {
+    if (state.kind !== "active") throw port.changed();
   }
   function admit(check?: () => void) {
-    assertOpen();
+    assertActive();
     port.check();
+    assertActive();
     check?.();
-    assertOpen();
-  }
-  function fail(error: unknown) {
-    if (state.kind === "open") state = { kind: "failed", error };
+    assertActive();
   }
   function refuse(error: unknown): Promise<never> {
-    fail(error);
-    const rejected = Promise.reject(error);
+    const rejected = Promise.reject(fail(error));
     void rejected.catch(() => undefined);
     return rejected;
+  }
+  function observe() {
+    try {
+      claim();
+      admit();
+      return attempt;
+    } catch (error) {
+      throw fail(error);
+    } finally {
+      finish();
+    }
   }
   async function confirm(check?: () => void) {
     admit(check);
@@ -106,16 +125,15 @@ export async function withLockedRecoveryGeneration<T, R>(
     if (observed !== raw) throw port.changed();
   }
   function transition(prepare: () => () => Promise<void>, check?: () => void): Promise<void> {
-    if (state.kind !== "open" || claimed) return refuse(port.changed());
-    // Claim before invoking any caller, serializer or storage callback.
-    claimed = true;
     let operation: () => Promise<void>;
     try {
+      // Claim before any caller, serializer or storage callback, including
+      // the synchronous observation path. No nested admission may succeed.
+      claim();
       admit(check);
       operation = prepare();
       admit(check);
     } catch (error) {
-      claimed = false;
       return refuse(error);
     }
     const tracked = Promise.resolve().then(async () => {
@@ -123,19 +141,18 @@ export async function withLockedRecoveryGeneration<T, R>(
         admit(check);
         await operation();
       } catch (error) {
-        fail(error);
-        throw error;
+        throw fail(error);
       }
     }).finally(() => {
       pending = null;
-      claimed = false;
+      finish();
     });
     pending = tracked;
     void tracked.catch(() => undefined);
     return tracked;
   }
   const generation = Object.freeze<Generation<T>>({
-    get attempt() { admit(); return attempt; },
+    get attempt() { return observe(); },
     confirm: check => transition(() => () => confirm(check), check),
     replace(next, check) {
       return transition(() => {
@@ -160,12 +177,10 @@ export async function withLockedRecoveryGeneration<T, R>(
     const result = await action(generation);
     const outcome = (): Visit => state;
     const completed = outcome();
-    if (claimed || pending !== null) throw port.changed();
     if (completed.kind === "failed") throw completed.error;
-    if (completed.kind !== "open") throw port.changed();
-    // Close the consumer lifetime before admitting its result. The lock is
-    // still held: neither a read-only visit nor a settled transition may
-    // return an observation of a different retained generation.
+    if (completed.kind !== "idle" || pending !== null) throw port.changed();
+    // Retire before final readback. Even reentry from a lifetime callback
+    // cannot acquire the generation while the outer storage lock is held.
     state = { kind: "retired" };
     port.check();
     const final = await port.read();

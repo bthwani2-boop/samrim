@@ -200,3 +200,81 @@ test("final readback rejects lifetime retirement and invalid storage without reo
     assert.deepEqual(f.writes, []);
   }
 });
+
+test("any caught admission refusal permanently fails the generation before a later successful check", async () => {
+  for (const operation of ["attempt", "confirm", "replace"]) {
+    const f = generationFixture("original");
+    const failure = Error("admission refused");
+    let refuse = false;
+    f.port.check = () => { if (refuse) { refuse = false; throw failure; } };
+    await assert.rejects(f.run(async generation => {
+      refuse = true;
+      if (operation === "attempt") assert.throws(() => generation.attempt, error => error === failure);
+      else if (operation === "confirm") await assert.rejects(generation.confirm(), error => error === failure);
+      else await assert.rejects(generation.replace("next"), error => error === failure);
+      // The next check would succeed. Neither a caught denial nor a later
+      // successful readback can restore the refused visit.
+      return "not admissible";
+    }), error => error === failure);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("synchronous generation observations and asynchronous transitions share one exclusive admission", async () => {
+  for (const nested of ["attempt", "confirm", "replace"]) {
+    const f = generationFixture("original");
+    let journal, entered = false, inner;
+    f.port.check = () => {
+      if (!journal || entered) return;
+      entered = true;
+      if (nested === "attempt") {
+        assert.throws(() => journal.attempt, /CHANGED/);
+      } else {
+        inner = nested === "confirm" ? journal.confirm() : journal.replace("competing");
+        void inner.catch(() => undefined);
+      }
+    };
+    await assert.rejects(f.run(async generation => {
+      journal = generation;
+      assert.throws(() => journal.attempt, /CHANGED/);
+      return "not admissible";
+    }), /CHANGED/);
+    if (inner) await assert.rejects(inner, /CHANGED/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("an observation cannot enter a pending storage transition even when the caller catches the refusal", async () => {
+  const f = generationFixture("original");
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let reads = 0;
+  f.port.read = async () => {
+    if (++reads === 2) { entered.resolve(); await release.promise; }
+    return "original";
+  };
+  await assert.rejects(f.run(async journal => {
+    const pending = journal.replace("next");
+    await entered.promise;
+    try { assert.throws(() => journal.attempt, /CHANGED/); }
+    finally { release.resolve(); }
+    await assert.rejects(pending, /CHANGED/);
+    return "not admissible";
+  }), /CHANGED/);
+  assert.deepEqual(f.writes, []);
+});
+
+test("sequential observations and confirmed durable transitions retain their original result contract", async () => {
+  const f = generationFixture("original");
+  const result = await f.run(async journal => {
+    assert.equal(journal.attempt, "original");
+    await journal.confirm();
+    await journal.replace("next");
+    assert.equal(journal.attempt, "next");
+    await journal.replace(null);
+    assert.equal(journal.attempt, null);
+    await journal.confirm();
+    return "settled";
+  });
+  assert.equal(result, "settled");
+  assert.deepEqual(f.writes, ["next", null]);
+});
