@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DshPublicError, listActorNotifications, markActorNotificationRead, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { IdentityClientError } from "@bthwani/identity";
 import { createDirectCustomerOwner, createNativeCustomerOwner, readCustomerBrowserState, requireCustomerBrowserState } from "./customer-owner-session.ts";
 
@@ -36,6 +37,61 @@ async function acquire(owner, lifetime, actor) {
     value: session, expiresAt: Date.parse(session.sessionExpiresAt),
   }))).value;
 }
+
+test("Customer admits only live owner-authenticated refusals on both platforms", async t => {
+  const bearer = Buffer.alloc(32, 13).toString("base64url");
+  for (const platform of ["native", "web"]) for (const mutation of [false, true]) {
+    await t.test(`${platform} ${mutation}`, async sub => {
+      const expire = clock(sub);
+      let status = 403, code = "FORBIDDEN", mode = "live";
+      sub.mock.method(globalThis, "fetch", async () => Response.json({ error: code }, { status, headers: { "Cache-Control": "no-store" } }));
+      const request = lifetime => mutation
+        ? markActorNotificationRead(origin, bearer, actorId, "captain-standing-2", lifetime)
+        : listActorNotifications(origin, bearer, actorId, undefined, lifetime);
+      const failure = async lifetime => {
+        if (mode === "fake") throw new DshPublicError(403, "FORBIDDEN", expiresAt);
+        try { return await request(lifetime); }
+        catch (error) {
+          if (platform === "web" && mode !== "raw") {
+            const settled = settleDshOwnerRefusal(error, expiresAt);
+            if (settled) throw settled;
+          }
+          throw error;
+        }
+      };
+      const owner = platform === "native" ? native({
+        async withRead(_lifetime, read) {
+          try { return { kind: "ready", value: await read(bearer), expiresAt }; }
+          catch (error) {
+            if (mode === "expired") expire();
+            return { kind: "settled-error", error, expiresAt };
+          }
+        },
+      }) : direct();
+      if (platform === "web") await acquire(owner, signal());
+      const run = () => platform === "native"
+        ? owner.execute(signal(), actorId, mutation, (_origin, _bearer, _actor, lifetime) => failure(lifetime))
+        : owner.execute(signal(), actorId, mutation, async (_session, lifetime, dispatch) => {
+          dispatch();
+          if (mode === "expired") {
+            try { await failure(lifetime); } catch (error) { expire(); throw error; }
+          }
+          return { value: await failure(lifetime), expiresAt };
+        });
+      await assert.rejects(run(), { status: 403, code: "FORBIDDEN", settledExpiresAt: expiresAt });
+      mode = "fake";
+      await assert.rejects(run(), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE" });
+      if (platform === "web") {
+        mode = "raw";
+        await assert.rejects(run(), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE" });
+      }
+      mode = "live"; status = 503; code = "OWNER_UNAVAILABLE";
+      await assert.rejects(run(), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "OWNER_UNAVAILABLE" });
+      status = 403; code = "FORBIDDEN"; mode = "expired";
+      await assert.rejects(run(), { code: mutation ? "OPERATION_RESULT_UNKNOWN" : "UNAUTHORIZED" });
+    });
+  }
+});
 
 test("native Customer verification rejects expiry at the final delivery boundary", async t => {
   clock(t, 2);
