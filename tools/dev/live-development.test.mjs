@@ -129,20 +129,32 @@ test("shared connection loop does not start app servers, browser pages or Androi
     function Start-ScheduledTask { $script:unexpected+='task'; throw 'implicit task startup' }
     function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
     function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
-    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready' }
+    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready'; $script:composeObserved=$true }
     function Get-OwnerHealthReady { $true }
     function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
-    function adb.exe {
-      $global:LASTEXITCODE=0
-      $script:adbCalls+=($args -join ' ')
-      if($args[0] -eq 'devices'){return 'test-device device'}
-      if($args[2] -eq 'reverse' -and $args[3] -eq '--list'){return @(8081,8082,8083,3211,3212,3213 | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+    function Invoke-AndroidBridgeClient($Adb, $Arguments, $Clock, $BudgetMs) {
+      if(!$script:composeObserved -or $Adb -ne 'adb.exe' -or $BudgetMs -ne 4000){$script:unexpected+='admission'}
+      $script:adbCalls+=($Arguments -join ' ')
+      if($Arguments[0] -eq 'devices'){return [pscustomobject]@{Success=$true; Lines=@('test-device device')}}
+      if($Arguments[2] -eq 'reverse' -and $Arguments[3] -eq '--list'){
+        $ports=if($script:repairScenario){3211,3212,3213,8081}else{3211,3212,3213,8081,8082,8083}
+        return [pscustomobject]@{Success=$true; Lines=@($ports | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+      }
+      if($script:repairScenario -and $Arguments[3] -eq '--no-rebind'){
+        return [pscustomobject]@{Success=$false; Lines=@()}
+      }
       $script:unexpected+='adb'; throw 'unexpected Android command'
     }
     Invoke-LiveConnections -Once 6>$null
-    [pscustomobject]@{calls=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
+    $healthy=$script:adbCalls; $script:adbCalls=@(); $script:composeObserved=$false; $script:repairScenario=$true
+    Invoke-LiveConnections -Once 6>$null
+    [pscustomobject]@{healthy=$healthy;uncertain=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
   `);
-  assert.deepEqual(result, {calls:["devices", "-s test-device reverse --list", "-s test-device reverse --list"],unexpected:[]});
+  assert.deepEqual(result, {
+    healthy:["devices", "-s test-device reverse --list"],
+    uncertain:["devices", "-s test-device reverse --list", "-s test-device reverse --no-rebind tcp:8082 tcp:8082", "-s test-device reverse --list"],
+    unexpected:[],
+  });
 });
 
 test("owner health observation uses the original loopback endpoint and never follows redirects", async () => {
@@ -173,4 +185,21 @@ test("owner health observation uses the original loopback endpoint and never fol
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("native Android bridge has a shared deadline and never publishes failed or expired stdout", () => {
+  const result = runPowerShell(String.raw`$pwsh=(Get-Process -Id $PID).Path
+    $prefix=@('-NoProfile','-NonInteractive','-Command')
+    $ok=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'first'; Write-Output 'second'")) ([Diagnostics.Stopwatch]::StartNew()) 5000
+    $failed=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'untrusted'; exit 7")) ([Diagnostics.Stopwatch]::StartNew()) 5000
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $timeout=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'partial'; Start-Sleep -Seconds 12")) $clock 1200
+    $elapsed=$clock.ElapsedMilliseconds
+    $exhausted=Invoke-AndroidBridgeClient 'cannot-be-started' @() $clock 1
+    [pscustomobject]@{ok=$ok;failed=$failed;timeout=$timeout;elapsed=$elapsed;exhausted=$exhausted}|ConvertTo-Json -Depth 5 -Compress`);
+  assert.deepEqual(result.ok, { Success: true, Lines: ["first", "second"] });
+  assert.deepEqual(result.failed, { Success: false, Lines: [] });
+  assert.deepEqual(result.timeout, { Success: false, Lines: [] });
+  assert.ok(result.elapsed < 7000, `hung client blocked for ${result.elapsed} ms`);
+  assert.deepEqual(result.exhausted, { Success: false, Lines: [] });
 });

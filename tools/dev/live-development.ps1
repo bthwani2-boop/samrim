@@ -28,6 +28,37 @@ function Get-AndroidDevice([string[]]$Lines, [string]$Selected) {
     return $null
 }
 
+# Bound the whole maintenance pass, not just one ADB command. Only the
+# subprocess we start is disposable; never terminate the shared ADB server.
+function Invoke-AndroidBridgeClient([string]$Adb, [string[]]$Arguments, [Diagnostics.Stopwatch]$Clock, [int]$BudgetMs) {
+    $failed = [pscustomobject]@{ Success = $false; Lines = @() }
+    if ($Clock.ElapsedMilliseconds -ge $BudgetMs) { return $failed }
+    $info = [Diagnostics.ProcessStartInfo]::new($Adb)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+    $client = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $client.StandardOutput.ReadToEndAsync()
+        $diagnostics = $client.StandardError.ReadToEndAsync()
+        $remaining = [Math]::Max(0, $BudgetMs - $Clock.ElapsedMilliseconds)
+        if (!$client.WaitForExit([int]$remaining)) { return $failed }
+        $remaining = [Math]::Max(0, $BudgetMs - $Clock.ElapsedMilliseconds)
+        if ($client.ExitCode -ne 0 -or
+            ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($output, $diagnostics), [int]$remaining) -or
+            $Clock.ElapsedMilliseconds -ge $BudgetMs) { return $failed }
+        [pscustomobject]@{ Success = $true; Lines = @($output.Result -split '\r?\n' | Where-Object { $_ }) }
+    } finally {
+        try {
+            if (!$client.HasExited) { $client.Kill() }
+        } catch [InvalidOperationException] {
+            if (!$client.HasExited) { throw }
+        } finally { $client.Dispose() }
+    }
+}
+
 function Get-AppDefinitions {
     foreach ($folder in 'customer', 'merchant', 'captain', 'control-panel') {
         $directory = Join-Path $root "apps/$folder"
@@ -501,29 +532,6 @@ function Invoke-LiveConnections([switch]$Once) {
                 $browserState = Get-DevelopmentChromeObservation $browserConfig $processes $listeners $browserSession
                 Report-State 'Development Web' $browserState
             } catch { Report-State 'Development Web' 'CDP unavailable; inspect the native Chrome task' }
-            if ($adb) {
-                $deviceLines = @(& $adb devices 2>$null)
-                $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }
-                if ($device) {
-                    if (!$selectedDevice) { $selectedDevice = $device }
-                    Report-State 'Android' 'authorized device connected'
-                    $lines = @(& $adb -s $device reverse --list 2>$null)
-                    if ($LASTEXITCODE -eq 0) {
-                        $initialPlan = @(Get-ReversePlan $lines $ports)
-                        # Re-establish only missing forwards, never launch an application.
-                        foreach ($item in $initialPlan) {
-                            if ($item.State -eq 'missing') {
-                                & $adb -s $device reverse --no-rebind "tcp:$($item.Port)" "tcp:$($item.Port)" 2>$null | Out-Null
-                            }
-                        }
-                        $lines = @(& $adb -s $device reverse --list 2>$null)
-                        if ($LASTEXITCODE -eq 0) {
-                            $plan = @(Get-ReversePlan $lines $ports)
-                            foreach ($item in $plan) { Report-State "ADB $($item.Port)" $item.State }
-                        } else { Report-State 'ADB forwards' 'unavailable' }
-                    } else { Report-State 'ADB forwards' 'unavailable' }
-                } else { Report-State 'Android' 'waiting for authorized selected device' }
-            } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
             # Native Compose commands run independently of app/SSH/ADB startup.
             try {
                 Update-ComposeSession $compose $processes $docker
@@ -536,6 +544,47 @@ function Invoke-LiveConnections([switch]$Once) {
             foreach ($port in $apiPorts) {
                 Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
             }
+            # Run Android maintenance last; failures must not delay this pass's
+            # independent Compose or owner health work.
+            if ($adb) {
+                try {
+                    $adbClock = [Diagnostics.Stopwatch]::StartNew()
+                    $adbBudget = 4000
+                    $inventory = Invoke-AndroidBridgeClient $adb @('devices') $adbClock $adbBudget
+                    $device = if ($inventory.Success) { Get-AndroidDevice $inventory.Lines $selectedDevice }
+                    if (!$inventory.Success) {
+                        Report-State 'Android' 'ADB inventory unavailable'
+                    } elseif (!$device) {
+                        Report-State 'Android' 'waiting for authorized selected device'
+                    } else {
+                        if (!$selectedDevice) { $selectedDevice = $device }
+                        Report-State 'Android' 'authorized device connected'
+                        $listArgs = @('-s', $device, 'reverse', '--list')
+                        $bindings = Invoke-AndroidBridgeClient $adb $listArgs $adbClock $adbBudget
+                        if ($bindings.Success) {
+                            $initialPlan = @(Get-ReversePlan $bindings.Lines $ports)
+                            $needsReadback = $false
+                            foreach ($item in $initialPlan) {
+                                if ($item.State -ne 'missing') { continue }
+                                $needsReadback = $true
+                                $socket = "tcp:$($item.Port)"
+                                $repair = Invoke-AndroidBridgeClient $adb @('-s', $device, 'reverse', '--no-rebind', $socket, $socket) $adbClock $adbBudget
+                                # Reconcile any uncertain result through the native inventory
+                                # before making another write; never retry it within this pass.
+                                if (!$repair.Success) { break }
+                            }
+                            if ($needsReadback) {
+                                $bindings = Invoke-AndroidBridgeClient $adb $listArgs $adbClock $adbBudget
+                            }
+                        }
+                        if ($bindings.Success) {
+                            foreach ($item in (Get-ReversePlan $bindings.Lines $ports)) {
+                                Report-State "ADB $($item.Port)" $item.State
+                            }
+                        } else { Report-State 'ADB forwards' 'unavailable' }
+                    }
+                } catch { Report-State 'Android' 'ADB maintenance unavailable; inspect the native client' }
+            } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
     } finally {
