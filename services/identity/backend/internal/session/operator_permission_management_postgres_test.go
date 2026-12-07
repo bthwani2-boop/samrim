@@ -83,6 +83,7 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 	otherBearer := makeBearer(independentTarget, 1)
 
 	routes := http.NewServeMux()
+	routes.Handle("GET /v1/operators/me/permissions/{permission}", NewHandler(NewVerifier(reader)))
 	routes.Handle("GET /v1/operators/{actorId}/permissions", NewOperatorPermissionReviewHandler(reader, true))
 	routes.Handle("PATCH /v1/operators/{actorId}/permissions/{permission}", NewOperatorPermissionManagementHandler(reader))
 	srv := httptest.NewServer(routes)
@@ -556,4 +557,114 @@ func TestOperatorPermissionManagementRealPostgresAndHTTP(t *testing.T) {
 		t.Fatalf("revoked grant resurrected: %v", err)
 	}
 	t.Log("ROLE_EPOCH_REUSE: durable revoke, stale/future/current access and refresh denied, racing refresh invalidated, unrelated role preserved")
+	// Native policy callers may check two scopes in separate HTTP requests.
+	// The same bearer must never combine scopes from distinct role epochs.
+	// Browser operation admission uses the same owner's compound snapshot.
+	for _, domain := range []string{"operations", "merchant"} {
+		actor := "operator-compound-" + domain + "-s02"
+		if _, err = db.ExecContext(ctx, "INSERT INTO "+actors+"(id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp())", actor); err != nil {
+			t.Fatal(err)
+		}
+		if _, err = db.ExecContext(ctx, "INSERT INTO "+roles+"(actor_id,role,status) VALUES($1,'operator','ACTIVE')", actor); err != nil {
+			t.Fatal(err)
+		}
+		change := func(permission, state string, version int64) {
+			t.Helper()
+			path = "/v1/operators/" + actor + "/permissions/" + permission
+			command := OperatorPermissionCommand{
+				TargetActorID: actor, Permission: permission, State: state, ExpectedVersion: version,
+				OperationID: fmt.Sprintf("operator-compound-%s-%s-%d", domain, permission, version),
+				Reason:      "Synthetic compound policy authority transition",
+			}
+			got := call(rootBearer, command, http.StatusOK)
+			if got.State != state || got.Version != version+1 || got.TargetActorID != actor {
+				t.Fatalf("%s permission transition mismatch: %+v", domain, got)
+			}
+		}
+		fresh := func() string {
+			t.Helper()
+			var version int64
+			if e := db.QueryRowContext(ctx, "SELECT version FROM "+roles+" WHERE actor_id=$1 AND role='operator'", actor).Scan(&version); e != nil {
+				t.Fatal(e)
+			}
+			return makeBearer(actor, version)
+		}
+		check := func(bearer, permission string, want int) {
+			t.Helper()
+			req, e := http.NewRequestWithContext(ctx, http.MethodGet, srv.URL+"/v1/operators/me/permissions/"+permission, nil)
+			if e != nil {
+				t.Fatal(e)
+			}
+			req.Header.Set("Authorization", "Bearer "+bearer)
+			resp, e := client.Do(req)
+			if e != nil {
+				t.Fatal(e)
+			}
+			defer resp.Body.Close()
+			if resp.StatusCode != want || resp.Header.Get("Cache-Control") != "no-store" {
+				t.Fatalf("%s/%s decision status=%d want=%d cache=%s", domain, permission, resp.StatusCode, want, resp.Header.Get("Cache-Control"))
+			}
+			if want == http.StatusOK {
+				var got struct {
+					ActorID    string `json:"actorId"`
+					Permission string `json:"permission"`
+				}
+				if e = json.NewDecoder(io.LimitReader(resp.Body, 2048)).Decode(&got); e != nil || got.ActorID != actor || got.Permission != permission {
+					t.Fatalf("%s wrong effective scope receipt: %+v %v", domain, got, e)
+				}
+			}
+		}
+		checkCompound := func(bearer string, want error) {
+			t.Helper()
+			digest, e := bearerDigest("Bearer " + bearer)
+			if e != nil {
+				t.Fatal(e)
+			}
+			for _, scopes := range [][]string{{"platform_policies", domain}, {domain, "platform_policies"}} {
+				got, e := reader.lookupPermissions(ctx, digest, scopes)
+				if !errors.Is(e, want) || (want == nil && (got.ActorID != actor || got.Role != "operator")) {
+					t.Fatalf("%s compound decision %v principal=%+v error=%v want=%v", domain, scopes, got, e, want)
+				}
+			}
+		}
+		change("platform_policies", "ACTIVE", 0)
+		old := fresh()
+		check(old, "platform_policies", http.StatusOK)
+		check(old, domain, http.StatusForbidden)
+		checkCompound(old, ErrForbidden)
+		change(domain, "ACTIVE", 0)
+		check(old, domain, http.StatusUnauthorized)
+		checkCompound(old, ErrUnauthorized)
+		both := fresh()
+		check(both, "platform_policies", http.StatusOK)
+		check(both, domain, http.StatusOK)
+		checkCompound(both, nil)
+		// Force the role epoch change between two individually valid reads.
+		change("platform_policies", "REVOKED", 1)
+		check(both, domain, http.StatusUnauthorized)
+		checkCompound(both, ErrUnauthorized)
+		domainOnly := fresh()
+		check(domainOnly, domain, http.StatusOK)
+		check(domainOnly, "platform_policies", http.StatusForbidden)
+		checkCompound(domainOnly, ErrForbidden)
+		change("platform_policies", "ACTIVE", 2)
+		check(domainOnly, "platform_policies", http.StatusUnauthorized)
+		checkCompound(domainOnly, ErrUnauthorized)
+		both = fresh()
+		check(both, domain, http.StatusOK)
+		checkCompound(both, nil)
+		change(domain, "REVOKED", 1)
+		check(both, "platform_policies", http.StatusUnauthorized)
+		checkCompound(both, ErrUnauthorized)
+		platformOnly := fresh()
+		check(platformOnly, "platform_policies", http.StatusOK)
+		check(platformOnly, domain, http.StatusForbidden)
+		checkCompound(platformOnly, ErrForbidden)
+		var count int
+		if e := verifyDB.QueryRowContext(ctx, "SELECT count(*) FROM "+commands+" WHERE target_actor_id=$1", actor).Scan(&count); e != nil || count != 5 {
+			t.Fatalf("%s compound lifecycle audit count=%d err=%v", domain, count, e)
+		}
+	}
+	t.Log("COMPOUND_POLICY_EPOCH: both domain pairs, both read orders, revoked bearer and fresh scope snapshot verified through real owner HTTP and SQL")
+
 }
