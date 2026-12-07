@@ -16,6 +16,9 @@ const historyPageSQL = ` WHERE actor_id = $1 AND ($2::timestamptz IS NULL OR
         (posted_at, funding_id COLLATE "C") < ($2::timestamptz, $3::text COLLATE "C"))
     ORDER BY posted_at DESC, funding_id COLLATE "C" DESC LIMIT 11`
 
+const customerHistorySQL = historySelect + "wlt.customer_funding_history" + historyPageSQL
+const captainHistorySQL = historySelect + "wlt.captain_funding_history" + historyPageSQL
+
 type fundingTransaction struct {
 	FundingID         string    `json:"fundingId"`
 	AmountYER         string    `json:"amountYer"`
@@ -144,16 +147,18 @@ func readFundingHistory(ctx context.Context, db *sql.Tx, actor, role string, bou
 	if boundary != nil {
 		dateArg, idArg = boundary.postedAt, boundary.fundingID
 	}
-	var projection string
+	// Select a complete constant statement at the verified role boundary.
+	// No role, identifier or value is interpolated into SQL at runtime.
+	var rows *sql.Rows
+	var err error
 	switch role {
 	case "customer":
-		projection = "wlt.customer_funding_history"
+		rows, err = db.QueryContext(ctx, customerHistorySQL, actor, dateArg, idArg)
 	case "captain":
-		projection = "wlt.captain_funding_history"
+		rows, err = db.QueryContext(ctx, captainHistorySQL, actor, dateArg, idArg)
 	default:
 		return page, errors.New("invalid funding history role")
 	}
-	rows, err := db.QueryContext(ctx, historySelect+projection+historyPageSQL, actor, dateArg, idArg)
 	if err != nil {
 		return page, err
 	}

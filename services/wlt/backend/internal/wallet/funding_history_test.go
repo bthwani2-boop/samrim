@@ -308,3 +308,14 @@ func TestFundingHistoryAdmitsExactOwnerPage(t *testing.T) {
 		})
 	}
 }
+
+func TestFundingHistoryRejectsUnadmittedProjectionBeforeDatabaseAccess(t *testing.T) {
+	for _, role := range []string{"", "merchant", "operator", "Customer", "customer;SELECT 1"} {
+		t.Run(role, func(t *testing.T) {
+			page, err := readFundingHistory(t.Context(), nil, "wallet-one", role, nil)
+			if err == nil || len(page.Items) != 0 || page.HasMore || page.NextCursor != nil {
+				t.Fatalf("unadmitted role returned a history projection: %+v, %v", page, err)
+			}
+		})
+	}
+}
