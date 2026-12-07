@@ -2,7 +2,7 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { type CustomerAddressChange, customerAddressPageMaxBytes, isCustomerAddressId, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage, parseCustomerAddressResult, parseDeliveryServiceability } from "./customer-addresses.ts";
 import { type CustomerCartChange, customerCartResponseMaxBytes, DshCartError, parseCustomerCart, parseCustomerCartMerchandiseEstimate, parseCustomerCartResult, prepareCustomerCartChange } from "./customer-cart.ts";
 import { customerCartDirectoryMaxBytes, parseCustomerCartDirectory } from "./customer-cart-directory.ts";
-import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
+import { type CheckoutCompositionChild, type CustomerCheckoutReviewInput, captureCheckoutCompositionChildren, captureCustomerCheckoutReviewInput, checkoutCompositionMaxBytes, customerCheckoutIntentPageMaxBytes, customerCheckoutIntentReceiptMaxBytes, customerCheckoutReviewMaxBytes, parseCustomerCheckoutComposition, parseCustomerCheckoutIntentPage, parseCustomerCheckoutIntentReceipt, parseCustomerCheckoutReview } from "./customer-checkout-review.ts";
 import { parseFavoriteStorePage, parseFavoriteStoreState } from "./favorite-stores.ts";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
@@ -98,14 +98,14 @@ export function createBrowserCustomerCommerce(identityOrigin: string, origin: st
       if (!isPublicId(store) || !isDshOperationId(operation)) throw invalid();
       const id = "readCurrentCustomerCheckoutIntent";
       const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
-      return execute(signal, id, path, undefined, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation), 4096);
+      return execute(signal, id, path, undefined, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation), customerCheckoutIntentReceiptMaxBytes);
     },
     recordIntent(signal: AbortSignal, store: string, operation: string, input: CustomerCheckoutReviewInput, dispatch?: () => void) {
       const command = captureCustomerCheckoutReviewInput(input);
       if (!isPublicId(store) || !isDshOperationId(operation) || !command) throw invalid();
       const id = "recordCurrentCustomerCheckoutIntent";
       const path = dshOperations[id].path.replace("{storeID}", store).replace("{operationID}", operation);
-      return execute(signal, id, path, command, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation, command), 4096, dispatch);
+      return execute(signal, id, path, command, raw => parseCustomerCheckoutIntentReceipt(raw, actorId, store, operation, command), customerCheckoutIntentReceiptMaxBytes, dispatch);
     },
     readComposition(signal: AbortSignal, operation: string) {
       if (!isDshOperationId(operation)) throw invalid();

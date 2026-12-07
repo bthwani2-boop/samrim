@@ -9,8 +9,13 @@ import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
-// Owner wire budget includes maximum escaped recipient and delivery text.
-export const customerCheckoutReviewMaxBytes = 8 * 1024;
+// Response, not the 8 KiB recipient request: up to 20 merchandise rows,
+// three actor identifiers (128 bytes each, up to sixfold JSON escaping),
+// Store/city identifiers, schedule and geographic evidence fit within 16 KiB.
+export const customerCheckoutReviewMaxBytes = 16 * 1024;
+// A single intent has only the bounded scalar actor, Store and operation
+// identifiers and selection; no merchandise rows or contact details.
+export const customerCheckoutIntentReceiptMaxBytes = 4 * 1024;
 
 export type CheckoutSalesChannel = "DIRECT" | "MARKETPLACE";
 export type CheckoutRecipientPurpose = "SELF" | "OTHER";
@@ -176,7 +181,7 @@ export async function reviewCurrentCustomerCheckout(origin: string, bearer: stri
   const submitted = submission(input);
   if (!isPublicId(storeId) || !isIdentityActorId(actorId) || !submitted) throw new DshPublicError(400, "INVALID_REQUEST");
   const operation = dshOperations.reviewCurrentCustomerCheckout;
-  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal);
+  const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId), bearer, operation.method, submitted, signal, [200], customerCheckoutReviewMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return reviewFrom(value, storeId, actorId, submitted);
 }
@@ -228,7 +233,7 @@ export async function recordCurrentCustomerCheckoutIntent(origin: string, bearer
   }
   const operation = dshOperations.recordCurrentCustomerCheckoutIntent;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
-    bearer, operation.method, submitted, signal);
+    bearer, operation.method, submitted, signal, [200], customerCheckoutIntentReceiptMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OPERATION_RESULT_UNKNOWN");
   try {
     return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId, submitted);
@@ -242,7 +247,7 @@ export async function readCurrentCustomerCheckoutIntent(origin: string, bearer: 
   }
   const operation = dshOperations.readCurrentCustomerCheckoutIntent;
   const value = await privateOwnerRequest(origin, operation.path.replace("{storeID}", storeId).replace("{operationID}", operationId),
-    bearer, operation.method, undefined, signal);
+    bearer, operation.method, undefined, signal, [200], customerCheckoutIntentReceiptMaxBytes);
   if (signal?.aborted) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
   return parseCustomerCheckoutIntentReceipt(value, actorId, storeId, operationId);
 }

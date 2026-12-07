@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
 import { browserOwnerRequest } from "./private-owner-request.ts";
+import * as checkout from "./customer-checkout-review.ts";
 
 const identity = "http://identity.bthwani.localhost:3211";
 const dsh = "http://dsh.bthwani.localhost:3212";
@@ -222,4 +223,102 @@ test("browser cart projections share the exact 64 KiB response ceiling", async t
   }
   assert.equal(calls, 6);
   assert.equal(dispatches, 2);
+});
+
+test("checkout owner response budgets are identical on native and browser for every operation", async t => {
+  const session = setup(t);
+  const sdk = createBrowserCustomerCommerce(identity, dsh, session);
+  const nativeOrigin = "http://127.0.0.1:3202";
+  const bearer = Buffer.alloc(32, 14).toString("base64url");
+  const intentPage = { actorId: actor, storeId: store, intents: [child] };
+  let body, size, declared;
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId: actor, role: "customer", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    const raw = JSON.stringify(body);
+    return new Response(raw + " ".repeat(size - Buffer.byteLength(raw)), {
+      headers: { "Content-Type": "application/json", "Cache-Control": "no-store",
+        ...(declared ? { "Content-Length": String(size) } : {}) },
+    });
+  });
+  const rows = [
+    ["review", review, 16384, "OWNER_RESPONSE_INVALID",
+      () => checkout.reviewCurrentCustomerCheckout(nativeOrigin, bearer, actor, store, input),
+      () => sdk.review(signal(), store, input)],
+    ["intent read", child, 4096, "OWNER_RESPONSE_INVALID",
+      () => checkout.readCurrentCustomerCheckoutIntent(nativeOrigin, bearer, actor, store, child.operationId),
+      () => sdk.readIntent(signal(), store, child.operationId)],
+    ["intent write", child, 4096, "OPERATION_RESULT_UNKNOWN",
+      () => checkout.recordCurrentCustomerCheckoutIntent(nativeOrigin, bearer, actor, store, child.operationId, input),
+      () => sdk.recordIntent(signal(), store, child.operationId, input)],
+    ["intent directory", intentPage, 65536, "OWNER_RESPONSE_INVALID",
+      () => checkout.listCurrentCustomerCheckoutIntents(nativeOrigin, bearer, actor, store),
+      () => sdk.listIntents(signal(), store)],
+    ["composition read", composition, 65536, "OWNER_RESPONSE_INVALID",
+      () => checkout.readCurrentCustomerCheckoutComposition(nativeOrigin, bearer, actor, parent),
+      () => sdk.readComposition(signal(), parent)],
+    ["composition write", composition, 65536, "OPERATION_RESULT_UNKNOWN",
+      () => checkout.recordCurrentCustomerCheckoutComposition(nativeOrigin, bearer, actor, parent, selection),
+      () => sdk.recordComposition(signal(), parent, selection)],
+  ];
+  for (const [name, payload, limit, code, native, browser] of rows) {
+    for (const [surface, request] of [["native", native], ["browser", async () => (await browser()).value]]) {
+      for (const mode of [false, true]) {
+        await t.test(name + " " + surface + " " + (mode ? "declared" : "streamed"), async () => {
+          body = payload;
+          declared = mode;
+          size = limit;
+          assert.deepEqual(await request(), body);
+          size = limit + 1;
+          await assert.rejects(request(), { code });
+        });
+      }
+    }
+  }
+});
+
+test("checkout review admits a full owner projection with escaped actor and maximum cart lines", async t => {
+  const longActor = "<".repeat(128);
+  const longStore = "s".repeat(64);
+  const version = Number.MAX_SAFE_INTEGER;
+  const session = { ...setup(t), actorId: longActor };
+  const sdk = createBrowserCustomerCommerce(identity, dsh, session);
+  const command = { expectedCartVersion: version, salesChannel: "MARKETPLACE", recipientPurpose: "OTHER",
+    recipientName: "Recipient", recipientPhone: "+967770000001", fulfillmentMode: "BTHWANI_CAPTAIN",
+    addressId: id, expectedAddressVersion: version };
+  const lines = Array.from({ length: 20 }, (_, i) => ({
+    offerId: "o".repeat(62) + String(i).padStart(2, "0"), variantId: "v".repeat(64),
+    quantity: 1, unitYer: "400000000000000000", lineTotalYer: "400000000000000000",
+  }));
+  const value = { ...review, actorId: longActor, storeId: longStore, cartVersion: version,
+    salesChannel: command.salesChannel, recipientPurpose: command.recipientPurpose, fulfillmentMode: command.fulfillmentMode,
+    merchandise: { ...review.merchandise, actorId: longActor, storeId: longStore, cartVersion: version,
+      lines, merchandiseSubtotalYer: "8000000000000000000" },
+    delivery: { actorId: longActor, storeId: longStore, addressId: id, status: "SERVICEABLE",
+      evidence: { storeCityId: longStore, addressCityId: longStore, addressVersion: version, policyVersion: version,
+        radiusMetres: 2147483647, distanceMetres: 100000 } },
+    distanceFeeEstimate: { policyVersion: version, distanceMetres: 100000, feeYer: "10000000" },
+    storeSchedule: { status: "PAUSED", version, pausedUntil: "2099-12-31T23:59:59.999999Z" },
+    cityFulfillmentPolicy: { storeRelation: "MARKETPLACE", status: "ALLOWED_BY_CITY_POLICY", version },
+  };
+  // The DSH jsonwire plain-error profile uses Go's V1 HTML escaping and a newline.
+  const wire = JSON.stringify(value).replace(/</g, "\\u003c") + "\n";
+  assert.equal(Buffer.byteLength(wire), 8424);
+  assert.deepEqual(checkout.parseCustomerCheckoutReview(JSON.parse(wire), longStore, longActor, command), value);
+  t.mock.method(globalThis, "fetch", async url => {
+    if (url === identity + "/v1/browser/sessions/current") {
+      return json({ enabled: true, renewalRequired: false, session: { actorId: longActor, role: "customer", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    }
+    if (url === identity + "/v1/browser/sessions/owner-grant") {
+      return json({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    }
+    return new Response(wire, { headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+  });
+  assert.deepEqual(await checkout.reviewCurrentCustomerCheckout("http://127.0.0.1:3202",
+    Buffer.alloc(32, 14).toString("base64url"), longActor, longStore, command), value);
+  assert.deepEqual((await sdk.review(signal(), longStore, command)).value, value);
 });
