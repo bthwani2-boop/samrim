@@ -21,8 +21,8 @@ export const merchantCommandStorage = Object.freeze({
       await SecureStore.setItemAsync(key, raw, secureOptions);
     }
   },
-  async lock<T>(key: string, action: () => Promise<T>): Promise<T> {
-    if (Platform.OS !== "web") return withNativeRecoveryLock(Platform.OS, key, undefined, action);
-    return withBrowserRecoveryLock(key, undefined, action);
+  async lock<T>(key: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
+    if (Platform.OS !== "web") return withNativeRecoveryLock(Platform.OS, key, signal, action);
+    return withBrowserRecoveryLock(key, signal, action);
   },
 });

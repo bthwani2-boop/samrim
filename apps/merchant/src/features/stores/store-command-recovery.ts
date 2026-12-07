@@ -69,7 +69,7 @@ async function digest(port: MerchantCommandRecoveryPort, kind: Kind, input: stri
 async function open<K extends Kind>(port: MerchantCommandRecoveryPort, kind: K, actorId: string, storeId: string): Promise<Opened<K>> {
   if (!isIdentityActorId(actorId) || !isPublicId(storeId)) return failure(kind, "INVALID");
   const key = "bthwani.merchant.store-" + kind + "-attempt.v1." + await digest(port, kind, JSON.stringify([actorId, storeId]));
-  return withMerchantCommandJournal(port, key, raw => parse(kind, raw), async journal => Object.freeze({ key, record: journal.attempt }), kind.toUpperCase() + "_RECOVERY");
+  return withMerchantCommandJournal(port, key, raw => parse(kind, raw), async journal => Object.freeze({ key, record: journal.attempt }), { prefix: kind.toUpperCase() + "_RECOVERY" });
 }
 
 
@@ -177,7 +177,7 @@ async function executePrepared<K extends Kind, Command extends { operationId: st
     }
     onDecision?.(decision.outcome);
     return decision.outcome;
-  }, kind.toUpperCase() + "_RECOVERY");
+  }, { prefix: kind.toUpperCase() + "_RECOVERY" });
 }
 
 export async function executeAvailabilityChange(port: MerchantCommandRecoveryPort, opened: AvailabilityRecovery, draft: AvailabilityDraft,

@@ -125,3 +125,31 @@ test("registration locks the initiating generation before hashing and never invo
   assert.equal(getters, 0);
   assert.equal(JSON.parse(storage.get(a.key)).settled, undefined);
 });
+
+test("registration claims and observations require a live caller through final durable readback", async () => {
+  for (const mode of ["new", "replay", "mismatch", "current", "changed"]) {
+    const { port, storage, open } = fixture();
+    const initial = await open();
+    const pending = { fingerprint: await port.digest(signature), operationId: randomUUID() };
+    if (mode !== "new") storage.set(initial.key, JSON.stringify(pending));
+    const opened = mode === "changed" ? initial : await open();
+    const abort = new AbortController();
+    const finalRead = mode === "new" ? 4 : mode === "mismatch" || mode === "changed" ? 2 : 3;
+    const read = port.read;
+    let reads = 0;
+    port.read = async key => {
+      const raw = await read(key);
+      if (++reads === finalRead) abort.abort();
+      return raw;
+    };
+    const operation = mode === "current" || mode === "changed"
+      ? currentStoreRegistration(port, opened, abort.signal)
+      : claimStoreRegistration(port, opened, mode === "mismatch" ? "different" : signature, abort.signal);
+    await assert.rejects(operation, { name: "AbortError" }, mode);
+    assert.equal(reads, finalRead, mode);
+    const retained = JSON.parse(storage.get(initial.key));
+    assert.equal(retained.fingerprint, pending.fingerprint);
+    assert.equal(retained.settled, undefined);
+    if (mode !== "new") assert.equal(retained.operationId, pending.operationId);
+  }
+});
