@@ -52,3 +52,5 @@ graphify-out/
 
 # Locally captured competitor screenshots are not source or distributable assets.
 docs/reference/competitors/local-photos/
+# JetBrains workspace files are per-machine IDE state.
+/.idea/

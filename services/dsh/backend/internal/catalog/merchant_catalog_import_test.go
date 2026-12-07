@@ -293,7 +293,7 @@ func TestMerchantCatalogImportRealPostgresOwnerReadback(t *testing.T) {
 	for _, run := range raceRuns {
 		ready.Add(1)
 		go func(run string) {
-			defer ready.Done()
+			ready.Done()
 			<-started
 			result, err := service.catalogImport(ctx, resolve, "import-a", run, nil, true, 0)
 			completed <- raceResult{run: run, result: result, err: err}
