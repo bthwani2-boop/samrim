@@ -4,7 +4,7 @@ import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError,
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -51,15 +51,15 @@ async function load({ searchParams }: Readonly<{
   return <main className={styles.workspace} aria-labelledby="shared-products-title">
     <h1 id="shared-products-title">المنتجات المشتركة</h1>
     {error && <p role="alert">{error}</p>}
-    {error && <Link prefetch={false} href={route}>العودة إلى سجل المجالات</Link>}
+    {error && <Link to={route}>العودة إلى سجل المجالات</Link>}
     {verticals && <section aria-label="المجالات التجارية">
       <h2>اختر المجال التجاري</h2>
       {verticals.items.length ? <ul>{verticals.items.map(item => <li key={item.id}>
-        <Link prefetch={false} href={pageLink(item.id)}><bdi>{item.id}</bdi></Link>{!item.active && " · غير مفعّل"}
+        <Link to={pageLink(item.id)}><bdi>{item.id}</bdi></Link>{!item.active && " · غير مفعّل"}
       </li>)}</ul> : <p>لا توجد مجالات في هذه الصفحة.</p>}
     </section>}
     {products && <section aria-label="سجل المنتجات المشتركة">
-      <p>المجال التجاري <bdi>{products.verticalId}</bdi> · <Link prefetch={false} href={route}>اختيار مجال آخر</Link></p>
+      <p>المجال التجاري <bdi>{products.verticalId}</bdi> · <Link to={route}>اختيار مجال آخر</Link></p>
       {products.items.length ? <table>
         <thead><tr><th scope="col">المنتج</th><th scope="col">المعرّف</th><th scope="col">حالة الهوية</th></tr></thead>
         <tbody>{products.items.map(item => <tr key={item.id}>
@@ -68,8 +68,8 @@ async function load({ searchParams }: Readonly<{
       </table> : <p>لا توجد منتجات مشتركة في هذه الصفحة.</p>}
     </section>}
     {(products || verticals) && (next || isPublicId(after)) && <nav aria-label="صفحات السجل">
-      {isPublicId(after) && <Link prefetch={false} href={pageLink(products?.verticalId)}>الصفحة الأولى</Link>}
-      {next && <Link prefetch={false} href={pageLink(products?.verticalId, next)}>الصفحة التالية</Link>}
+      {isPublicId(after) && <Link to={pageLink(products?.verticalId)}>الصفحة الأولى</Link>}
+      {next && <Link to={pageLink(products?.verticalId, next)}>الصفحة التالية</Link>}
     </nav>}
   </main>;
 }

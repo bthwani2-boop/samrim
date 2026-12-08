@@ -205,9 +205,9 @@ test("all Go owners expose native build and one verification target", () => {
 
 test("design verification follows all direct renderer and manifest consumers", () => {
   const consumers = [
-    "apps/control-panel/app/layout.tsx",
+    "apps/control-panel/index.html",
+    "apps/control-panel/app/main.tsx",
     "apps/control-panel/src/providers/operator-appearance-provider.tsx",
-    "apps/control-panel/src/providers/operator-theme.ts",
     "packages/expo-experience/src/index.ts",
     "packages/expo-experience/src/appearance.tsx",
     "apps/customer/package.json",

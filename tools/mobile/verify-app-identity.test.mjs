@@ -15,7 +15,7 @@ const inputs = [
   "packages/design-system/package.json",
   "packages/expo-experience/package.json",
   "apps/control-panel/package.json",
-  "apps/control-panel/next.config.mjs",
+  "apps/control-panel/vite.config.ts",
   ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
@@ -119,59 +119,35 @@ test("Metro preserves native defaults and watches only application dependencies"
     valid.replace('    resolve(__dirname, "../../services/wlt/clients"),', ""),
   ]) mutate(app + "metro.config.cjs", () => invalid, /must preserve native Expo Metro defaults and scoped watch roots/);
 });
-test("Operator Next config cannot install a second resolver or forwarding authority", () => {
-  const name = "apps/control-panel/next.config.mjs";
+test("Operator Vite config cannot install a second resolver or forwarding authority", () => {
+  const name = "apps/control-panel/vite.config.ts";
   const valid = readFileSync(join(root, name), "utf8");
-  const req = createRequire(join(root, "apps/control-panel/package.json"));
-  const { configSchema } = req("next/dist/server/config-schema");
-  assert.equal(configSchema.safeParse({ turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } } }).success, true);
-  for (const entry of [
-    'turbopack: { resolveAlias: { "@bthwani/identity": "./synthetic" } },',
-    'webpack(config) { return config; },',
-    'async rewrites() { return []; },',
-    '...{},',
-    '["turbopack"]: {},',
-    'poweredByHeader: false,',
-  ]) mutate(name, () => valid.replace("poweredByHeader: false,", entry + "\n  poweredByHeader: false,"), /Operator must preserve native Next configuration/);
   for (const invalid of [
-    valid + "\nnextConfig.turbopack = {};",
-    valid.replace("return [", "const alternate = []; return ["),
-    valid.replace("export default nextConfig;", "export default {};"),
-  ]) mutate(name, () => invalid, /Operator must preserve native Next configuration/);
+    valid.replace('"X-Frame-Options": "DENY"', '"X-Frame-Options": "SAMEORIGIN"'),
+    valid.replaceAll("canonicalOperatorEntryRedirect", "otherRedirect"),
+    valid.replace("plugins: [", "resolve: { alias: {} }, plugins: ["),
+    valid.replace("host: \"127.0.0.1\",", "proxy: {}, host: \"127.0.0.1\","),
+  ]) mutate(name, () => invalid, /Operator must preserve native Vite configuration/);
 });
 
 test("native renderer selection cannot shadow the admitted configuration file", () => {
-  const nextRequire = createRequire(join(root, "apps/control-panel/package.json"));
-  const { CONFIG_FILES } = nextRequire("next/dist/shared/lib/constants");
   const base = mkdtempSync(join(tmpdir(), "bthwani-renderer-selection-"));
   try {
-    // Native Next config loading installs process-level hooks. Use a child
-    // with disposable source and no inherited owner or credential variables.
     const source = `
       import assert from "node:assert/strict";
       import { createRequire } from "node:module";
-      import { mkdirSync, writeFileSync } from "node:fs";
+      import { writeFileSync } from "node:fs";
       import { join } from "node:path";
       const base = process.argv[1];
       const metroRequire = createRequire(createRequire(join(process.cwd(), "apps/customer/package.json")).resolve("expo/metro-config"));
       const { resolveConfig } = metroRequire("metro-config");
-      const nextRequire = createRequire(join(process.cwd(), "apps/control-panel/package.json"));
-      const { PHASE_DEVELOPMENT_SERVER } = nextRequire("next/dist/shared/lib/constants");
-      const loadNext = nextRequire("next/dist/server/config").default;
       writeFileSync(join(base, "metro.config.cjs"), 'module.exports={marker:"canonical"}');
       assert.equal((await resolveConfig(undefined, base)).filepath, join(base, "metro.config.cjs"));
       writeFileSync(join(base, "metro.config.js"), 'module.exports={marker:"alternate"}');
       assert.equal((await resolveConfig(undefined, base)).config.marker, "alternate");
-      writeFileSync(join(base, "next.config.mjs"), "export default {poweredByHeader:false}");
-      assert.equal((await loadNext(PHASE_DEVELOPMENT_SERVER, base, { silent: true })).configFileName, "next.config.mjs");
-      const alternate = join(base, "alternate");
-      mkdirSync(alternate);
-      writeFileSync(join(alternate, "next.config.mjs"), "export default {poweredByHeader:false}");
-      writeFileSync(join(alternate, "next.config.js"), "module.exports={poweredByHeader:true}");
-      assert.equal((await loadNext(PHASE_DEVELOPMENT_SERVER, alternate, { silent: true })).configFileName, "next.config.js");
     `;
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => /^(?:PATH|PATHEXT|SYSTEMROOT|SYSTEMDRIVE|COMSPEC|WINDIR|TEMP|TMP|TMPDIR|HOME|USERPROFILE|LOCALAPPDATA|APPDATA|LANG|LC_ALL)$/i.test(key)));
-    const proof = spawnSync(process.execPath, ["--input-type=module", "-e", source, base], { cwd: root, env: { ...env, NEXT_TELEMETRY_DISABLED: "1" }, encoding: "utf8", timeout: 30000 });
+    const proof = spawnSync(process.execPath, ["--input-type=module", "-e", source, base], { cwd: root, env, encoding: "utf8", timeout: 30000 });
     assert.ifError(proof.error);
     assert.equal(proof.status, 0, proof.stderr);
   } finally { rmSync(base, { recursive: true, force: true }); }
@@ -184,8 +160,8 @@ test("native renderer selection cannot shadow the admitted configuration file", 
     }, /alternate native Metro configuration/);
   }
   json(app + "package.json", pkg => { pkg.metro = {}; }, /alternate native Metro configuration/);
-  for (const path of CONFIG_FILES.filter(path => path !== "next.config.mjs")) {
-    rejects(base => writeFileSync(join(base, "apps/control-panel", path), "export default {};"), /alternate native Next configuration/);
+  for (const path of ["vite.config.js", "vite.config.mjs", "vite.config.cjs", "vite.config.mts", "vite.config.cts"]) {
+    rejects(base => writeFileSync(join(base, "apps/control-panel", path), "export default {};"), /alternate native Vite configuration/);
   }
 });
 
@@ -267,8 +243,10 @@ test("shared presentation and Operator owners reject retired exports and paths",
     ["packages/expo-experience/package.json", pkg => { pkg.dependencies["@bthwani/design-system"] = "other"; }, /Expected values/],
     ["apps/control-panel/package.json", pkg => { pkg.name = "other"; }, /Expected values/],
     ["apps/control-panel/package.json", pkg => { pkg.private = false; }, /Expected values/],
-    ["apps/control-panel/package.json", pkg => { delete pkg.dependencies.antd; }, /Operator renderer dependencies missing/],
-    ["apps/control-panel/package.json", pkg => { delete pkg.dependencies.next; }, /Operator renderer dependencies missing/],
+    ["apps/control-panel/package.json", pkg => { delete pkg.dependencies["react-router"]; }, /Operator renderer dependencies missing/],
+    ["apps/control-panel/package.json", pkg => { delete pkg.devDependencies.vite; }, /Operator renderer dependencies missing/],
+    ["apps/control-panel/package.json", pkg => { pkg.dependencies.antd = "6.6.7"; }, /Retired Operator renderer dependencies present/],
+    ["apps/control-panel/package.json", pkg => { pkg.dependencies.next = "16.4.5"; }, /Retired Operator renderer dependencies present/],
   ]) json(path, change, expected);
   rejects(base => mkdirSync(join(base, "packages/design-system/src/tokens"), { recursive: true }), /Retired presentation path/);
 });

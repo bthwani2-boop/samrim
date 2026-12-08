@@ -3,8 +3,8 @@ import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
 import { claimAgreementRecovery, createBrowserFinanceAgreement, WltDecisionError, WltProposalError, wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
-import { Alert, Button } from "antd";
 import { type FormEvent, useEffect, useId, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton } from "../../components/operator-ui";
 import { type AgreementCommandScope, agreementFingerprintInputs, prepareAgreementCommand } from "./commercial-agreement-command-input";
 
 const modes = [
@@ -72,7 +72,7 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
   return (
     <section aria-labelledby={heading} style={{ marginBlockStart: 20 }}>
       <h2 id={heading}>{scope.kind === "proposals" ? "مقترح اتفاقية جديد" : `قرار المالية للإصدار ${scope.version}`}</h2>
-      {message && <Alert type={status === "readback" ? "info" : "warning"} showIcon title={message} />}
+      {message && <OperatorAlert type={status === "readback" ? "info" : "warning"} title={message} />}
       <form onSubmit={submit}>
         <fieldset disabled={busy || status === "readback"} style={{ display: "grid", gap: 12, maxWidth: 460, border: 0, padding: 0 }}>
           {scope.kind === "proposals" ? <>
@@ -94,11 +94,11 @@ export default function CommercialAgreementCommandForm({ session, ...scope }: Ag
             <option value="" disabled>اختر القرار</option><option value="FINANCE_APPROVED">اعتماد المراجعة</option><option value="FINANCE_REJECTED">رفض المقترح</option>
           </select></label>}
           <label style={field}>السبب<input name="reason" required maxLength={600} style={control} /></label>
-          <Button type="primary" htmlType="submit" loading={busy}>{scope.kind === "proposals" ? "إرسال المقترح" : "تسجيل القرار"}</Button>
+          <OperatorButton variant="primary" type="submit" loading={busy}>{scope.kind === "proposals" ? "إرسال المقترح" : "تسجيل القرار"}</OperatorButton>
         </fieldset>
       </form>
       {(status === "readback" || status === "uncertain" || status === "rejected") &&
-        <Button type="link" onClick={() => window.location.reload()}>قراءة الحالة المحفوظة</Button>}
+        <OperatorButton size="small" onClick={() => window.location.reload()}>قراءة الحالة المحفوظة</OperatorButton>}
     </section>
   );
 }

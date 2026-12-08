@@ -91,7 +91,7 @@ The native workspace, owner manifests and actual tool configuration remain the e
 | tools/security/ | Shared source-security checks and regression fixtures |
 | infra/ | Environment-owned compose.yaml, configuration example and operating documentation |
 | .graphifyignore, .coderabbit.yaml, sonar-project.properties | Original Graphify corpus exclusion, CodeRabbit and Sonar configuration; no alternate checker or inventory |
-| patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph (including currently admitted Ant Design CSP and Picomatch security patches); actual membership and versions remain in the lock/config |
+| patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph (such as Picomatch security patches); actual membership and versions remain in the lock/config |
 | tests/ | Cross-owner or infrastructure integration proof; focused tests remain with their implementation owners |
 
 Keep official Spec Kit managed assets at their original paths; update only through authorized official releases. The project constitution and specifications route to canonical owners. Do not create a duplicate local skill hierarchy. See [execution entry](AGENTS.md#6-mandatory-evidence-and-acceptance) for tool applicability, use and official update boundaries.
@@ -130,20 +130,21 @@ apps/{customer,merchant,captain}/
 └── tsconfig.json
 
 apps/control-panel/
+├── index.html
 ├── app/
-│   ├── layout.tsx
+│   ├── main.tsx
+│   ├── router.tsx
 │   ├── page.tsx
-│   ├── error.tsx / not-found.tsx / global-error.tsx [as needed]
-│   └── (workspace)/<route>/ [native Next route files]
+│   ├── not-found.tsx
+│   └── (workspace)/<route>/ [route screens mounted by React Router]
 ├── src/
 │   ├── features/<capability>/
-│   ├── components/ [optional]
+│   ├── components/ [semantic HTML/CSS primitives]
 │   ├── providers/ [optional]
-│   └── server/ [only demonstrated native server responsibilities]
+│   └── server/ [canonical host and isolated entry config]
 ├── public/ [optional static assets]
 ├── tests/ [optional cross-feature app tests]
-├── next.config.mjs
-├── proxy.ts [only actual native framework responsibility]
+├── vite.config.ts
 ├── project.json
 ├── package.json
 └── tsconfig.json
@@ -188,7 +189,7 @@ Prefer a flat feature when related files are easy to discover and change togethe
 - App-local src/components/ and src/providers/ are optional, justified by reuse. Prefer feature locality; avoid feature cycles. Actual cross-app reuse belongs to a domain-neutral package with a private manifest, explicit public exports and at least two actual source-owner consumers.
 - Operator route composition is apps/control-panel/app/(workspace)/. Owner-facing clients belong to the corresponding service public clients; application source composes presentation and uses the original owner contracts. Under [direct owner access](governance/architecture.md#cross-owner-consistency-and-boundaries), Next app/api/ and Expo +api.ts business/session forwarding handlers are transitional removal debt, not legal placement for new or expanded BFF capabilities. Transfer protections and consumers before deleting existing routes and associated server transport; no renamed relay, app-private owner SDK, or Expo import of Operator server source.
 - Apps import their own code and approved public package/owner client exports only. No bare app-package imports, app-to-app private paths, relative escapes, private backend/database/contracts/clients subpaths, private renderer imports or computed-import bypasses. Shared packages do not become business engines.
-- Brand roles originate in design-system; Expo consumes through expo-experience, Operator through Ant Design projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro tooling remains the owner of resolved configuration.
+- Brand roles originate in design-system; Expo consumes through expo-experience, Operator through direct CSS custom-property projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro and Vite tooling remain the owners of resolved configuration.
 
 Use existing [application boundaries](tools/mobile/verify-application-boundaries.mjs) and [registered app identity](tools/mobile/verify-app-identity.mjs) checks. The application boundary guard uses native Babel AST analysis and owner package exports; its source and directory coverage includes untracked authored source but is not complete dynamic dependency, binary or runtime authorization proof.
 

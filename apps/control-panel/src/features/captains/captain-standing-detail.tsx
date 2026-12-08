@@ -1,11 +1,9 @@
-"use client";
-
 import { type OperatorCaptainStanding as CaptainStanding, captainStandingChangeVersionValid, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { Alert, Button, Card, Input, Popconfirm, Select, Space, Spin, Typography } from "antd";
-import Link from "next/link";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { Link } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorCard, OperatorConfirmDialog } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { captainStandingRecovery, captainStatusLabels, submitCaptainStanding } from "./captain-standing-browser";
 
@@ -26,6 +24,7 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
   const [draft, setDraft] = useState<ReviewDraft>({ target: "APPROVED", reason: "" });
   const { target, reason } = draft;
   const [submitting, setSubmitting] = useState(false);
+  const [confirmOpen, setConfirmOpen] = useState(false);
   const [writeError, setWriteError] = useState("");
   const [writeBlocked, setWriteBlocked] = useState(false);
   const request = useRef<AbortController | null>(null);
@@ -168,65 +167,80 @@ export default function CaptainStandingDetail({ actorId, session }: Readonly<{ a
 
   return (
     <main style={{ padding: 24, maxWidth: 900, marginInline: "auto" }} aria-labelledby="captain-detail-heading">
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Link prefetch={false} href="/captains">العودة إلى قائمة الكباتن</Link>
-      </Space>
-      <Typography.Title level={2} id="captain-detail-heading">ملف الكابتن</Typography.Title>
-      <Typography.Paragraph>حالة الكابتن تُقرأ وتُراجع لدى DSH. قرارات المراجعة تسجل سببًا وإصدارًا، ولا تمنح دور Identity تلقائيًا.</Typography.Paragraph>
-      {loading && <Spin tip="جارٍ قراءة الحالة" size="large"><div style={{ minHeight: 80 }} /></Spin>}
-      {error && <Alert type="error" showIcon title={error} />}
-      {writeError && <Alert type="error" showIcon title={writeError} style={{ marginBottom: 16 }} />}
-      {(error || writeBlocked) && <Button onClick={() => { if (!submittingRef.current) void load(); }}
+      <div className="op-row" style={{ marginBottom: 16 }}>
+        <Link to="/captains">العودة إلى قائمة الكباتن</Link>
+      </div>
+      <h2 id="captain-detail-heading">ملف الكابتن</h2>
+      <p>حالة الكابتن تُقرأ وتُراجع لدى DSH. قرارات المراجعة تسجل سببًا وإصدارًا، ولا تمنح دور Identity تلقائيًا.</p>
+      {loading && <p role="status">جارٍ قراءة الحالة…</p>}
+      {error && <OperatorAlert type="error" title={error} />}
+      {writeError && <div style={{ marginBottom: 16 }}><OperatorAlert type="error" title={writeError} /></div>}
+      {(error || writeBlocked) && <OperatorButton onClick={() => { if (!submittingRef.current) void load(); }}
         disabled={loading || submitting} style={{ marginBottom: 16 }}>
         {writeBlocked ? "التحقق من الحالة لدى DSH" : "إعادة المحاولة"}
-      </Button>}
+      </OperatorButton>}
       {standing && (
-        <Card title="الحالة التشغيلية">
-          <Typography.Paragraph>معرّف الكابتن: <Typography.Text copyable>{standing.actorId}</Typography.Text></Typography.Paragraph>
-          <Typography.Paragraph>الحالة: {captainStatusLabels[standing.status]}</Typography.Paragraph>
-          <Typography.Paragraph>الإصدار الحالي: {standing.version}</Typography.Paragraph>
+        <OperatorCard title="الحالة التشغيلية">
+          <p>معرّف الكابتن: <bdi dir="ltr">{standing.actorId}</bdi></p>
+          <p>الحالة: {captainStatusLabels[standing.status]}</p>
+          <p>الإصدار الحالي: {standing.version}</p>
           {pending ? (
-            <Space direction="vertical">
-              <Typography.Text type="warning">القرار السابق غير مؤكد. أعد إرسال العملية الأصلية للتحقق من نتيجتها.</Typography.Text>
-              <Typography.Text>{pending.operationId} — {captainStatusLabels[pending.status]} — {pending.reason}</Typography.Text>
-              <Button data-testid="captain-standing-replay" disabled={loading || submitting || writeBlocked}
-                onClick={() => { void updateStanding(true); }}>استرداد القرار السابق</Button>
-            </Space>
+            <div className="op-stack">
+              <p className="op-text-danger">القرار السابق غير مؤكد. أعد إرسال العملية الأصلية للتحقق من نتيجتها.</p>
+              <p>{pending.operationId} — {captainStatusLabels[pending.status]} — {pending.reason}</p>
+              <div>
+                <OperatorButton data-testid="captain-standing-replay" disabled={loading || submitting || writeBlocked}
+                  onClick={() => { void updateStanding(true); }}>استرداد القرار السابق</OperatorButton>
+              </div>
+            </div>
           ) : standing.status !== "REVOKED" && (
-            <Space direction="vertical" style={{ width: "100%", maxWidth: 460 }}>
-              <Typography.Text strong>مراجعة الحالة التشغيلية</Typography.Text>
-              <Select aria-label="قرار المراجعة" value={target} disabled={loading || submitting || writeBlocked}
-                onChange={(value: ReviewTarget) => {
+            <div className="op-stack" style={{ width: "100%", maxWidth: 460 }}>
+              <strong>مراجعة الحالة التشغيلية</strong>
+              <select className="op-select" aria-label="قرار المراجعة" value={target} disabled={loading || submitting || writeBlocked}
+                onChange={event => {
+                  const value = event.target.value as ReviewTarget;
                   if (activeStanding.current === standing && !submittingRef.current && !writeBlocked && !pending) {
                     replaceDraft({ ...activeDraft.current, target: value });
                   }
-                }}
-                options={[
+                }}>
+                {[
                   ...(standing.status !== "APPROVED" ? [{
                     value: "APPROVED", label: standing.status === "SUSPENDED" ? "رفع الإيقاف" : "اعتماد",
                   }] : []),
                   ...(standing.status === "APPROVED" ? [{ value: "SUSPENDED", label: "إيقاف" }] : []),
                   { value: "REVOKED", label: "إلغاء نهائي" },
-                ].filter(option => reviewTargets(standing).includes(option.value as ReviewTarget))} />
-              <Input.TextArea aria-label="سبب القرار" placeholder="سبب القرار (إلزامي للتدقيق)"
-                maxLength={300} showCount rows={3} value={reason} disabled={loading || submitting || writeBlocked}
+                ].filter(option => reviewTargets(standing).includes(option.value as ReviewTarget))
+                  .map(option => <option key={option.value} value={option.value}>{option.label}</option>)}
+              </select>
+              <textarea className="op-textarea" aria-label="سبب القرار" placeholder="سبب القرار (إلزامي للتدقيق)"
+                maxLength={300} rows={3} value={reason} disabled={loading || submitting || writeBlocked}
                 onChange={event => {
                   if (activeStanding.current === standing && !submittingRef.current && !writeBlocked && !pending) {
                     replaceDraft({ ...activeDraft.current, reason: event.target.value });
                   }
                 }} />
-              <Popconfirm title="تأكيد قرار الكابتن" description="سيُسجل القرار لدى DSH مع المعرّف والإصدار الحالي."
-                okText="تأكيد" cancelText="تراجع" disabled={loading || submitting || writeBlocked}
-                onConfirm={() => { void updateStanding(); }}>
-                <Button type="primary" loading={submitting} disabled={loading || submitting || writeBlocked ||
-                  reason.trim().length === 0 || reason.trim().length > 300 || !reviewTargets(standing).includes(target)}>
+              <span className="op-text-secondary">{reason.length} / 300</span>
+              <div>
+                <OperatorButton variant="primary" loading={submitting} disabled={loading || submitting || writeBlocked ||
+                  reason.trim().length === 0 || reason.trim().length > 300 || !reviewTargets(standing).includes(target)}
+                  onClick={() => setConfirmOpen(true)}>
                   تطبيق القرار
-                </Button>
-              </Popconfirm>
-              {writeBlocked && <Typography.Text type="warning">توقفت إجراءات التغيير حتى التحقق من الحالة الأخيرة. أعد فتح الملف بعد المراجعة.</Typography.Text>}
-            </Space>
+                </OperatorButton>
+              </div>
+              <OperatorConfirmDialog
+                open={confirmOpen}
+                title="تأكيد قرار الكابتن"
+                description="سيُسجل القرار لدى DSH مع المعرّف والإصدار الحالي."
+                okText="تأكيد"
+                cancelText="تراجع"
+                loading={submitting}
+                onCancel={() => setConfirmOpen(false)}
+                onConfirm={() => { setConfirmOpen(false); void updateStanding(); }}
+              />
+              {writeBlocked && <p className="op-text-danger">توقفت إجراءات التغيير حتى التحقق من الحالة الأخيرة. أعد فتح الملف بعد المراجعة.</p>}
+            </div>
           )}
-        </Card>
+        </OperatorCard>
       )}
     </main>
   );

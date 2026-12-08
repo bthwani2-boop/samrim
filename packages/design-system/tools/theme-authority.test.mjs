@@ -105,12 +105,17 @@ test("both browser projections expose the same semantic variables without render
 });
 
 test("Operator and mobile renderers consume the one semantic authority", () => {
-  const layout = read("apps/control-panel/app/layout.tsx");
+  const html = read("apps/control-panel/index.html");
+  const entry = read("apps/control-panel/app/main.tsx");
   const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
-  assert.match(layout, /import "@bthwani\/design-system\/theme\.css"/);
+  assert.match(html, /<html lang="ar" dir="rtl" data-theme="light">/);
+  assert.match(entry, /import "@bthwani\/design-system\/theme\.css"/);
   assert.match(provider, /from "@bthwani\/design-system\/theme"/);
-  assert.match(provider, /direction="rtl"/);
-  assert.match(provider, /locale=\{arEG\}/);
+  assert.doesNotMatch(provider, /from "(?:antd|@ant-design\/)/);
+  assert.equal(exists("apps/control-panel/src/providers/operator-theme.ts"), false, "Retired Ant theme projection must remain absent");
+  const operatorPkg = JSON.parse(read("apps/control-panel/package.json"));
+  assert.equal(operatorPkg.dependencies.antd, undefined);
+  assert.equal(operatorPkg.dependencies.next, undefined);
   const renderer = read("packages/expo-experience/src/index.ts");
   assert.match(renderer, /from "@bthwani\/design-system\/theme"/);
   assert.doesNotMatch(renderer, /from "(?:@tamagui\/|tamagui)/);

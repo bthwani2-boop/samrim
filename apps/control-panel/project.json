@@ -3,8 +3,8 @@
   "root": "apps/control-panel",
   "projectType": "application",
   "targets": {
-    "typecheck": {
-      "outputs": ["{projectRoot}/.next/types"]
+    "build": {
+      "outputs": ["{projectRoot}/dist"]
     }
   }
 }

@@ -6,7 +6,6 @@ import {
 } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserOperatorWorkspaceAccess, identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Form from "next/form";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import StageTargetApprovalForm from "../policies/stage-target-approval-form";
@@ -68,7 +67,7 @@ async function load({ searchParams, manage }: Input, access: BrowserOperatorWork
   return (
     <main className={styles.workspace} aria-labelledby="stage-policies-heading">
       <h1 id="stage-policies-heading">سياسات توقيت مراحل الطلب</h1>
-      <Form action={manage ? "/policies/stage-targets" : "/operations/stage-targets"} key={JSON.stringify([scope, version])} prefetch={false}
+      <form method="get" action={manage ? "/policies/stage-targets" : "/operations/stage-targets"} key={JSON.stringify([scope, version])}
         aria-label="البحث في سياسات توقيت مراحل الطلب"
         style={{ display: "flex", flexWrap: "wrap", alignItems: "end", gap: "0.75rem", marginBlock: "1rem" }}>
         <label style={{ display: "grid", gap: "0.25rem" }}>
@@ -90,7 +89,7 @@ async function load({ searchParams, manage }: Input, access: BrowserOperatorWork
             defaultValue={version ?? ""} style={{ minHeight: 44 }} />
         </label>
         <button type="submit" style={{ minHeight: 44 }}>قراءة السياسة</button>
-      </Form>
+      </form>
       {notice && <p role="alert">{notice}</p>}
       {target && <section aria-labelledby="stage-policy-result">
         <h2 id="stage-policy-result">{version === undefined ? "السياسة الحالية" : "الإصدار المطلوب"}</h2>

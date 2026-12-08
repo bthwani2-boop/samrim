@@ -1,11 +1,8 @@
-"use client";
-
-
 import { type CityDeliveryPolicyState, type CityStoreOperationalPolicy, type CityStoreOperationalPolicyChange, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isPublicId, prepareCityStoreOperationalPolicyChange } from "@bthwani/dsh";
 import { type BrowserOperatorWorkspaceAccess, identityDevelopmentBrowserOrigin, operatorOperationScopesPresent } from "@bthwani/identity";
-import { Alert, Button, Card, Checkbox, Form, Input, InputNumber, Select, Space } from "antd";
-import Link from "next/link";
 import { useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorCard } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { cityPolicyRecovery, type PendingCityPolicy, reconcileCityPolicy } from "./city-policy-command";
 import CityPolicyHistory from "./city-policy-history";
@@ -14,6 +11,12 @@ import FulfillmentPolicyEditor from "./fulfillment-policy-editor";
 import styles from "./policies-workspace.module.css";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationOverview } from "./store-registration-command";
+
+function parseIntOrNull(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isInteger(n) ? n : null;
+}
 
 
 export default function PoliciesWorkspace({ access, directory }: Readonly<{
@@ -268,39 +271,42 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
         </div>
       </header>
       {access.grants.includes("operations") && access.grants.includes("platform_policies") &&
-        <Link href="/policies/stage-targets">اعتماد سياسة توقيت مراحل الطلب</Link>}
+        <Link to="/policies/stage-targets">اعتماد سياسة توقيت مراحل الطلب</Link>}
       <section id="city-availability-policy" aria-labelledby="city-policy-title" className={styles.anchor}>
-        <Card size="small" className={styles.selection ?? ""}>
+        <OperatorCard size="small" className={styles.selection ?? ""}>
           <h2 id="city-policy-title">حدد نطاق العمل</h2>
           <p className={styles.muted}>اختر المدينة ثم اقرأ سياساتها الحالية قبل تعديلها.</p>
-          <Form layout="vertical" onFinish={() => void readCurrent()}>
+          <form onSubmit={event => { event.preventDefault(); void readCurrent(); }}>
             <div className={styles.cityControls}>
-              <Form.Item label="المدينة">
-                <Select aria-label="اختيار المدينة" showSearch optionFilterProp="label"
-                  value={city || null} options={[...directory.cities]}
-                  disabled={draftLocked || directory.cities.length === 0}
-                  placeholder="اختر مدينة الخدمة" onChange={value => selectCity(value ?? "")} />
-              </Form.Item>
-              <Button type="primary" htmlType="submit" disabled={!recoveryReady || !validCity || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</Button>
+              <div className="op-field">
+                <label className="op-field__label" htmlFor="policies-city-select">المدينة</label>
+                <select id="policies-city-select" className="op-select" aria-label="اختيار المدينة"
+                  value={city} disabled={draftLocked || directory.cities.length === 0}
+                  onChange={event => selectCity(event.target.value)}>
+                  <option value="">اختر مدينة الخدمة</option>
+                  {directory.cities.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+                </select>
+              </div>
+              <OperatorButton variant="primary" type="submit" disabled={!recoveryReady || !validCity || busy || deliveryLocked} loading={busy}>قراءة سياسات المدينة الحالية</OperatorButton>
             </div>
-            {directory.status === "unavailable" && <Alert type="warning" showIcon
+            {directory.status === "unavailable" && <OperatorAlert type="warning"
               title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
-            {directory.status === "current" && directory.cities.length === 0 && <Alert type="info" showIcon
+            {directory.status === "current" && directory.cities.length === 0 && <OperatorAlert type="info"
               title="لا توجد مدن خدمة نشطة حاليًا." description="يمكنك مراجعة سياسة مدينة معروفة أو العودة بعد تفعيل المدن." />}
             <details className={styles.advanced}>
               <summary>خيارات متقدمة: قراءة مدينة معروفة أو سجل تاريخي</summary>
-              <Input aria-label="معرّف المدينة" value={city} maxLength={64}
+              <input className="op-input" aria-label="معرّف المدينة" value={city} maxLength={64}
                 disabled={draftLocked} onChange={event => selectCity(event.target.value)} />
             </details>
-          </Form>
-        </Card>
+          </form>
+        </OperatorCard>
         <div className={styles.feedback}>
-          {message && <Alert type="success" showIcon title={message} role="status" />}
-          {errorMessage && <Alert type="error" showIcon title={errorMessage} role="alert" />}
+          {message && <OperatorAlert type="success" title={message} />}
+          {errorMessage && <OperatorAlert type="error" title={errorMessage} />}
         </div>
         <div className={styles.columns}>
           <section className={styles.editorColumn} aria-label="السياسات التشغيلية للمدينة">
-            <Card size="small" title="إتاحة المتاجر ووقت التحضير">
+            <OperatorCard size="small" title="إتاحة المتاجر ووقت التحضير">
               {policy && <section aria-label="السياسة الحالية">
                 <dl className={styles.facts}>
                   <div><dt>حد الإيقاف الحالي</dt><dd>{policy.maxPauseSeconds} ثانية</dd></div>
@@ -314,62 +320,68 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
                 </details>
               </section>}
               {!policy && !pending && (unconfigured
-                ? <Alert type="info" showIcon title="لم تُهيأ سياسة إتاحة المتاجر لهذه المدينة بعد." description="لا توجد حدود نافذة. يجب اعتماد أول إصدار صراحةً." />
+                ? <OperatorAlert type="info" title="لم تُهيأ سياسة إتاحة المتاجر لهذه المدينة بعد." description="لا توجد حدود نافذة. يجب اعتماد أول إصدار صراحةً." />
                 : <p className={styles.muted}>اقرأ سياسة المدينة لعرض القيم الحالية. لا تُفترض قيم عند تعذر التحقق.</p>)}
-              <Alert type="info" showIcon title="أثر القرار"
+              <OperatorAlert type="info" title="أثر القرار"
                 description="يحدد حدود التشغيل للمدينة المحددة؛ لا يغير العقود أو الطلبات السابقة ولا ينشر المتاجر." />
               {policy && maxPause !== null && maxPreparation !== null && <section className={styles.comparison} aria-label="مقارنة القيم الحالية والمقترحة">
                 <strong>مقارنة قبل الاعتماد</strong>
                 <p>الإيقاف: {policy.maxPauseSeconds} ← {maxPause} ثانية</p>
                 <p>التحضير: {policy.maxPreparationMinutes} ← {maxPreparation} دقيقة</p>
               </section>}
-              {!canChangeOperational && <Alert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية العمليات بالإضافة إلى صلاحية السياسات." />}
+              {!canChangeOperational && <OperatorAlert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية العمليات بالإضافة إلى صلاحية السياسات." />}
               {unconfigured && !policy && !pending && <div className={styles.advanced}>
-                <Checkbox checked={provision} disabled={operationalLocked || requiresRead} onChange={event => {
-                  if (operationalLocked || active.current) return;
-                  setProvision(event.target.checked);
-                  resetCommand();
-                }}>تهيئة أول إصدار للمدينة بعد التحقق من عدم وجود سياسة.</Checkbox>
+                <label className="op-check">
+                  <input type="checkbox" checked={provision} disabled={operationalLocked || requiresRead} onChange={event => {
+                    if (operationalLocked || active.current) return;
+                    setProvision(event.target.checked);
+                    resetCommand();
+                  }} />
+                  <span>تهيئة أول إصدار للمدينة بعد التحقق من عدم وجود سياسة.</span>
+                </label>
               </div>}
-              <Form layout="vertical" className={styles.editForm} onFinish={() => void apply()}>
+              <form className={styles.editForm} onSubmit={event => { event.preventDefault(); void apply(); }}>
                 <div className={styles.fields}>
-                  <Form.Item label="الحد الأعلى لإيقاف المتجر بالثواني">
-                    <InputNumber aria-label="حد الإيقاف بالثواني" style={{ width: "100%" }}
-                      min={0} max={31536000} precision={0} value={maxPause}
+                  <div className="op-field">
+                    <label className="op-field__label" htmlFor="policies-max-pause">الحد الأعلى لإيقاف المتجر بالثواني</label>
+                    <input id="policies-max-pause" type="number" step={1} className="op-input" aria-label="حد الإيقاف بالثواني"
+                      min={0} max={31536000} value={maxPause ?? ""}
                       disabled={operationalLocked || (!policy && !provision)}
-                      onChange={value => { if (operationalLocked || active.current) return; setMaxPause(value); resetCommand(); }} />
-                  </Form.Item>
-                  <Form.Item label="الحد الأعلى لوقت التحضير بالدقائق">
-                    <InputNumber aria-label="حد التحضير بالدقائق" style={{ width: "100%" }}
-                      min={0} max={1440} precision={0} value={maxPreparation}
+                      onChange={event => { if (operationalLocked || active.current) return; setMaxPause(parseIntOrNull(event.target.value)); resetCommand(); }} />
+                  </div>
+                  <div className="op-field">
+                    <label className="op-field__label" htmlFor="policies-max-prep">الحد الأعلى لوقت التحضير بالدقائق</label>
+                    <input id="policies-max-prep" type="number" step={1} className="op-input" aria-label="حد التحضير بالدقائق"
+                      min={0} max={1440} value={maxPreparation ?? ""}
                       disabled={operationalLocked || (!policy && !provision)}
-                      onChange={value => { if (operationalLocked || active.current) return; setMaxPreparation(value); resetCommand(); }} />
-                  </Form.Item>
+                      onChange={event => { if (operationalLocked || active.current) return; setMaxPreparation(parseIntOrNull(event.target.value)); resetCommand(); }} />
+                  </div>
                 </div>
-                <Form.Item label="سبب التغيير (يُسجّل في سجل السياسة)">
-                  <Input.TextArea aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
+                <div className="op-field">
+                  <label className="op-field__label" htmlFor="policies-change-reason">سبب التغيير (يُسجّل في سجل السياسة)</label>
+                  <textarea id="policies-change-reason" className="op-textarea" aria-label="سبب تغيير السياسة" value={reason} maxLength={300}
                     disabled={operationalLocked || (!policy && !provision)} rows={3}
                     onChange={event => { if (operationalLocked || active.current) return; setReason(event.target.value); resetCommand(); }} />
-                </Form.Item>
-                <Space wrap>
-                  <Button type="primary" htmlType="submit" loading={busy}
+                </div>
+                <div className="op-row">
+                  <OperatorButton variant="primary" type="submit" loading={busy}
                     disabled={!canChangeOperational || !recoveryReady || busy || deliveryLocked || (!pending && !readyForChange)}>
                     {pending ? "إعادة إرسال نفس العملية للتحقق" : "اعتماد سياسة المدينة"}
-                  </Button>
-                  {pending && <Button disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
+                  </OperatorButton>
+                  {pending && <OperatorButton disabled={!recoveryReady || busy} onClick={() => void readCurrent()}>
                     قراءة الحالة الحالية
-                  </Button>}
-                </Space>
-              </Form>
+                  </OperatorButton>}
+                </div>
+              </form>
               {pending && <details className={styles.advanced}>
                 <summary>مرجع العملية قيد التحقق</summary>
                 <p className={styles.reference}><code>{pending.operationId}</code></p>
                 {pending && <p>لا تغير الأمر إلى أن تتضح النتيجة.</p>}
               </details>}
-            </Card>
-            {delivery && <Card size="small" title="نطاق التوصيل والتعرفة">
-              {delivery === "unavailable" ? <Alert type="warning" showIcon title="تعذر التحقق من نطاق التوصيل الفعلي." /> : <>
-                {delivery.version === 0 ? <Alert type="info" title="لم تُنشأ سياسة توصيل لهذه المدينة بعد." /> : <>
+            </OperatorCard>
+            {delivery && <OperatorCard size="small" title="نطاق التوصيل والتعرفة">
+              {delivery === "unavailable" ? <OperatorAlert type="warning" title="تعذر التحقق من نطاق التوصيل الفعلي." /> : <>
+                {delivery.version === 0 ? <OperatorAlert type="info" title="لم تُنشأ سياسة توصيل لهذه المدينة بعد." /> : <>
                   <dl className={styles.facts}>
                     <div><dt>المسافة الجغرافية القصوى</dt><dd>{delivery.radiusMetres} متر</dd></div>
                     <div><dt>الإصدار</dt><dd>{delivery.version}</dd></div>
@@ -382,7 +394,7 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
                   onDenied={() => { setDelivery(null); setAdmission(null); setPolicy(null); setUnconfigured(false); setProvision(false); setRequiresRead(true); }} />
               </>}
               <p className={styles.muted}>التعرفة هنا تقديرية في بيئة التطوير؛ لا تعني تفعيل تسعيرة الدفع.</p>
-            </Card>}
+            </OperatorCard>}
             <section id="city-fulfillment-policy" aria-labelledby="fulfillment-title" className={styles.anchor}>
               <h2 id="fulfillment-title">طرق الاستلام والتوصيل</h2>
               {recoveryReady && validCity ? <>
@@ -413,8 +425,8 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
                     </div>;
                   })}
                 </dl>}
-                <Link href="/policies/store-registration">إدارة القبول وسجله</Link>
-                <Link href="/merchants/joining">مراجعة المتاجر غير المنشورة (بصلاحية إدارة التجار)</Link>
+                <Link to="/policies/store-registration">إدارة القبول وسجله</Link>
+                <Link to="/merchants/joining">مراجعة المتاجر غير المنشورة (بصلاحية إدارة التجار)</Link>
               </li>
               <li>
                 <strong>أزمنة مراحل الطلبات</strong>
@@ -427,7 +439,7 @@ export default function PoliciesWorkspace({ access, directory }: Readonly<{
               <li>
                 <strong>نطاق الخدمة وطرق الاستلام</strong>
                 <p>يُضبط النطاق والتوصيل حسب المدينة، بصورة مستقلة عن قبول المتجر.</p>
-                <Link href="#city-fulfillment-policy">الانتقال إلى طرق الاستلام والتوصيل</Link>
+                <a href="#city-fulfillment-policy">الانتقال إلى طرق الاستلام والتوصيل</a>
               </li>
             </ul>
           </aside>

@@ -1,9 +1,6 @@
-"use client";
-
-import { Button, Drawer } from "antd";
-import Link from "next/link";
-import { usePathname } from "next/navigation";
 import { type ReactNode, useEffect, useRef, useState } from "react";
+import { Link, useLocation } from "react-router";
+import { OperatorButton, OperatorDrawer } from "../../components/operator-ui";
 import { canEnterOperatorWorkspace, findWorkspaceEntry, visibleWorkspaceEntries, workspaceGroupLabels, workspaceSubsections } from "../navigation/workspace-registry";
 import { endOperatorBrowserSession, notifyOperatorSessionChanged } from "../session/operator-browser-session";
 import { useOperatorSession } from "../session/operator-session-context";
@@ -15,7 +12,7 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
   children: ReactNode;
   appearanceControl?: ReactNode;
 }>) {
-  const pathname = usePathname();
+  const { pathname } = useLocation();
   const [signOutState, setSignOutState] = useState<"idle" | "pending" | "unconfirmed">("idle");
   const [sidebarOpen, setSidebarOpen] = useState(false);
   const menuTrigger = useRef<HTMLDivElement>(null);
@@ -62,7 +59,7 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
   const navigationLink = ({ href, label }: { href: string; label: string }, selectedHref: string | null | undefined) => (
     <li key={href}>
       {/* Internal navigation retains the document observer and shared presentation. */}
-      <Link href={href} prefetch={false} aria-current={selectedHref === href ? "page" : undefined}
+      <Link to={href} aria-current={selectedHref === href ? "page" : undefined}
         onClick={() => setSidebarOpen(false)}>
         <OperatorIcon name={workspaceEntryIcons[href] ?? "layers"} />
         <span>{label}</span>
@@ -99,7 +96,7 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
   );
   const logout = access !== null && (
     <div className={styles.sidebarFooter}>
-      <Button block className={styles.logout ?? ""} icon={<OperatorIcon name="arrow" />} onClick={signOut}>تسجيل الخروج</Button>
+      <OperatorButton block className={styles.logout ?? ""} icon={<OperatorIcon name="arrow" />} onClick={signOut}>تسجيل الخروج</OperatorButton>
     </div>
   );
 
@@ -128,20 +125,18 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
           {navigation}
           {logout}
         </aside>
-        {hasWorkspace && <Drawer title="أقسام لوحة التحكم" placement="right"
-          size="min(19rem, 100vw)" open={sidebarOpen} onClose={() => setSidebarOpen(false)}
-          destroyOnHidden focusable={{ trap: true, focusTriggerAfterClose: true }}
-          afterOpenChange={open => {
-            if (!open && !window.matchMedia("(min-width: 64rem)").matches) menuTrigger.current?.querySelector("button")?.focus();
-          }}>
+        {hasWorkspace && <OperatorDrawer title="أقسام لوحة التحكم" open={sidebarOpen} onClose={() => {
+          setSidebarOpen(false);
+          if (!window.matchMedia("(min-width: 64rem)").matches) menuTrigger.current?.querySelector("button")?.focus();
+        }}>
           <div className={styles.drawerNavigation}>{navigation}{logout}</div>
-        </Drawer>}
+        </OperatorDrawer>}
         <div className={styles.mainColumn} inert={sidebarOpen}>
           {hasWorkspace && (
             <section className={styles.topBar} aria-label="شريط أدوات لوحة التحكم">
               <div className={styles.topbarLeading}>
                 <div ref={menuTrigger} className={styles.mobileMenu}>
-                  <Button aria-label="فتح القائمة الجانبية" aria-haspopup="dialog" aria-expanded={sidebarOpen}
+                  <OperatorButton aria-label="فتح القائمة الجانبية" aria-haspopup="dialog" aria-expanded={sidebarOpen}
                     icon={<OperatorIcon name="menu" />} onClick={() => setSidebarOpen(true)} />
                 </div>
                 <div className={styles.pageContext}>
@@ -159,7 +154,7 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
                   <div className={styles.operatorMenuContent}>
                     <span className={styles.menuCaption}>مظهر لوحة التحكم</span>
                     {sessionVisible && appearanceControl && <div className={styles.appearance}>{appearanceControl}</div>}
-                    <Button block className={styles.accountLogout ?? ""} onClick={signOut}>تسجيل الخروج</Button>
+                    <OperatorButton block className={styles.accountLogout ?? ""} onClick={signOut}>تسجيل الخروج</OperatorButton>
                   </div>
                 </details>
               </div>
@@ -170,10 +165,10 @@ export default function OperatorShell({ children, appearanceControl }: Readonly<
               <header className={styles.workspaceBar}>
                 <nav aria-label="تبويبات الوظائف" className={styles.subsectionTabs}>
                   <ul>
-                    <li><Link href={activeEntry.href} prefetch={false} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</Link></li>
+                    <li><Link to={activeEntry.href} aria-current={pathname === activeEntry.href ? "page" : undefined}>نظرة عامة</Link></li>
                     {subsectionLinks.map(item => (
                       <li key={item.href}>
-                        <Link href={item.href} prefetch={false} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
+                        <Link to={item.href} aria-current={pathname === item.href || pathname?.startsWith(`${item.href}/`) ? "page" : undefined}>
                           {item.label}
                         </Link>
                       </li>

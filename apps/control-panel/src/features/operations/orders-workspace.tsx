@@ -3,7 +3,7 @@
 import { createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation, type OrderStageTarget } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -81,13 +81,13 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
       </section> : null}
       <ul className={styles.sectionGrid}>
         {canReadStageTarget && <li>
-          <Link prefetch={false} className={styles.sectionCard} href="/operations/stage-targets">
+          <Link className={styles.sectionCard} to="/operations/stage-targets">
             <strong>سياسات توقيت مراحل الطلب</strong>
             <span>قراءة السياسة الحالية أو إصدار سابق حسب نوع التنفيذ والمرحلة.</span>
           </Link>
         </li>}
         <li>
-          <Link prefetch={false} className={styles.sectionCard} href="/operations/store-availability">
+          <Link className={styles.sectionCard} to="/operations/store-availability">
             <strong>جدول وإتاحة متجر</strong>
             <span>التحقق من ساعات التشغيل والإيقاف المؤقت ووقت التجهيز عبر DSH.</span>
           </Link>

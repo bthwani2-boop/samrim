@@ -1,10 +1,7 @@
-"use client";
-
-import type { OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
-import { Alert, Button, Card, Input, Select, Space, Table, Tag, Typography } from "antd";
-import Link from "next/link";
-import { useRouter } from "next/navigation";
+import type { OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "@bthwani/dsh";
 import { useEffect, useRef, useState, useTransition } from "react";
+import { Link, useNavigate } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorCard, OperatorTag } from "../../components/operator-ui";
 import { captainInterestSearch, captainInterestHref as href } from "./captain-interest-query";
 
 type ContactResult = "confirmed" | "denied" | "rejected" | "unknown";
@@ -24,7 +21,7 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
   contact: (id: number) => Promise<ContactResult>;
   error?: string;
 }>) {
-  const router = useRouter();
+  const routeNavigate = useNavigate();
   const [city, setCity] = useState(filter.city ?? "");
   const [vehicle, setVehicle] = useState<string>(filter.vehicle ?? "");
   const [contacted, setContacted] = useState(filter.contacted === undefined ? "" : String(filter.contacted));
@@ -73,8 +70,8 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
     setHistory(nextHistory);
     setMessage("");
     startTransition(() => {
-      if (target === current) router.refresh();
-      else router.replace(target, { scroll: false });
+      if (target === current) window.location.reload();
+      else void routeNavigate(target, { replace: true });
     });
   }
 
@@ -114,63 +111,89 @@ export default function CaptainInterestWorkspace({ filter, page, contact, error 
 
   return (
     <main style={{ padding: 24, maxWidth: 1220, marginInline: "auto" }} aria-labelledby="captain-interest-heading">
-      <Typography.Title level={1} id="captain-interest-heading">تسجيلات الراغبين بالانضمام ككباتن</Typography.Title>
-      <Typography.Paragraph>
+      <h1 id="captain-interest-heading">تسجيلات الراغبين بالانضمام ككباتن</h1>
+      <p>
         بيانات اتصال داخلية فقط. لا تُنشئ حساب كابتن ولا يتلقى المتقدم تحديثات.
         اختر من تريد التواصل معه هاتفيًا.
-      </Typography.Paragraph>
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Input aria-label="المدينة" placeholder="ابحث بالمدينة" value={city} disabled={unavailable}
+      </p>
+      <div className="op-row" style={{ marginBottom: 16 }}>
+        <input className="op-input" aria-label="المدينة" placeholder="ابحث بالمدينة" value={city} disabled={unavailable}
           onChange={event => setCity(event.target.value)} style={{ width: 175 }}
-          onPressEnter={() => search(city, vehicle, contacted)} />
-        <Select aria-label="نوع الدراجة" style={{ minWidth: 170 }} value={vehicle} disabled={unavailable}
-          options={[{ value: "", label: "كل الدراجات" }, ...vehicleOptions]}
-          onChange={value => { setVehicle(value); search(city, value, contacted); }} />
-        <Select aria-label="حالة الاتصال" style={{ minWidth: 160 }} value={contacted} disabled={unavailable}
-          options={[{ value: "", label: "كل التسجيلات" }, { value: "false", label: "لم يتم الاتصال" },
-            { value: "true", label: "تم الاتصال" }]}
-          onChange={value => { setContacted(value); search(city, vehicle, value); }} />
-        <Button disabled={unavailable} onClick={() => search(city, vehicle, contacted)}>بحث</Button>
-        <Link prefetch={false} href="/captains">الكباتن المعتمدون</Link>
-      </Space>
-      {(error || message) && <Alert type="error" showIcon title={message || error} style={{ marginBottom: 16 }}
-        action={<Button disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</Button>} />}
+          onKeyDown={event => { if (event.key === "Enter") search(city, vehicle, contacted); }} />
+        <select className="op-select" aria-label="نوع الدراجة" style={{ width: "auto", minWidth: 170 }} value={vehicle} disabled={unavailable}
+          onChange={event => { setVehicle(event.target.value); search(city, event.target.value, contacted); }}>
+          <option value="">كل الدراجات</option>
+          {vehicleOptions.map(opt => <option key={opt.value} value={opt.value}>{opt.label}</option>)}
+        </select>
+        <select className="op-select" aria-label="حالة الاتصال" style={{ width: "auto", minWidth: 160 }} value={contacted} disabled={unavailable}
+          onChange={event => { setContacted(event.target.value); search(city, vehicle, event.target.value); }}>
+          <option value="">كل التسجيلات</option>
+          <option value="false">لم يتم الاتصال</option>
+          <option value="true">تم الاتصال</option>
+        </select>
+        <OperatorButton disabled={unavailable} onClick={() => search(city, vehicle, contacted)}>بحث</OperatorButton>
+        <Link to="/captains">الكباتن المعتمدون</Link>
+      </div>
+      {(error || message) && (
+        <div className="op-stack" style={{ marginBottom: 16 }}>
+          <OperatorAlert type="error" title={message || error} />
+          <div>
+            <OperatorButton disabled={pending || updating !== null} onClick={() => { if (first) window.location.replace(first); }}>إعادة المحاولة</OperatorButton>
+          </div>
+        </div>
+      )}
       {pending && <p role="status">جارٍ تحميل التسجيلات…</p>}
       {updating !== null && <p role="status">جارٍ تأكيد تحديث التسجيل…</p>}
-      {!unavailable && page && <Card title="استمارات التسجيل">
-        <Table<OperatorCaptainInterest> rowKey="id" dataSource={page.items} pagination={false} size="middle"
-          locale={{ emptyText: "لا توجد تسجيلات مطابقة." }} scroll={{ x: 960 }}
-          columns={[
-            { title: "الاسم", dataIndex: "name", key: "name" },
-            { title: "الهاتف", dataIndex: "phone", key: "phone",
-              render: (phone: string) => <Typography.Text copyable={{ text: phone }}>{phone}</Typography.Text> },
-            { title: "المدينة", dataIndex: "city", key: "city" },
-            { title: "الحي", dataIndex: "district", key: "district" },
-            { title: "الدراجة", dataIndex: "vehicleType", key: "vehicleType",
-              render: (value: string) => vehicleLabels[value] ?? value },
-            { title: "ترقيم", key: "plateRegistered",
-              render: (_, row) => row.plateRegistered === undefined ? "لا ينطبق" : row.plateRegistered ? "نعم" : "لا" },
-            { title: "الهاتف المستخدم", dataIndex: "phoneType", key: "phoneType",
-              render: (value: string) => phoneLabels[value] ?? value },
-            { title: "خبرة", key: "experienced",
-              render: (_, row) => row.experienced
-                ? <Typography.Text title={row.experienceDetails ?? ""}>نعم</Typography.Text> : "لا" },
-            { title: "الاتصال", key: "contacted",
-              render: (_, row) => row.contacted ? <Tag color="default">تم الاتصال</Tag> :
-                <Button onClick={() => { void markContacted(row.id); }}>تم الاتصال</Button> },
-          ]} />
-        {(filter.before !== undefined || page.nextCursor) && <Space wrap style={{ marginTop: 16 }}>
-          {filter.before !== undefined && <Button onClick={() => {
+      {!unavailable && page && <OperatorCard title="استمارات التسجيل">
+        {page.items.length === 0 ? <p>لا توجد تسجيلات مطابقة.</p> : (
+          <div className="op-table-wrap">
+            <table className="op-table">
+              <thead>
+                <tr>
+                  <th scope="col">الاسم</th>
+                  <th scope="col">الهاتف</th>
+                  <th scope="col">المدينة</th>
+                  <th scope="col">الحي</th>
+                  <th scope="col">الدراجة</th>
+                  <th scope="col">ترقيم</th>
+                  <th scope="col">الهاتف المستخدم</th>
+                  <th scope="col">خبرة</th>
+                  <th scope="col">الاتصال</th>
+                </tr>
+              </thead>
+              <tbody>
+                {page.items.map(row => (
+                  <tr key={row.id}>
+                    <td>{row.name}</td>
+                    <td><bdi dir="ltr">{row.phone}</bdi></td>
+                    <td>{row.city}</td>
+                    <td>{row.district}</td>
+                    <td>{vehicleLabels[row.vehicleType] ?? row.vehicleType}</td>
+                    <td>{row.plateRegistered === undefined ? "لا ينطبق" : row.plateRegistered ? "نعم" : "لا"}</td>
+                    <td>{phoneLabels[row.phoneType] ?? row.phoneType}</td>
+                    <td title={row.experienceDetails ?? ""}>{row.experienced ? "نعم" : "لا"}</td>
+                    <td>
+                      {row.contacted ? <OperatorTag>تم الاتصال</OperatorTag> :
+                        <OperatorButton size="small" onClick={() => { void markContacted(row.id); }}>تم الاتصال</OperatorButton>}
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          </div>
+        )}
+        {(filter.before !== undefined || page.nextCursor) && <div className="op-row" style={{ marginTop: 16 }}>
+          {filter.before !== undefined && <OperatorButton onClick={() => {
             const previous = history.slice(0, -1);
             navigate(href(filter, previous.at(-1)), previous);
-          }}>الصفحة السابقة</Button>}
-          {page.nextCursor && <Button onClick={() => {
+          }}>الصفحة السابقة</OperatorButton>}
+          {page.nextCursor && <OperatorButton onClick={() => {
             const next = Number(page.nextCursor);
             const previous = filter.before === undefined ? [] : history.at(-1) === filter.before ? history : [filter.before];
             navigate(href(filter, next), [...previous, next]);
-          }}>الصفحة التالية</Button>}
-        </Space>}
-      </Card>}
+          }}>الصفحة التالية</OperatorButton>}
+        </div>}
+      </OperatorCard>}
     </main>
   );
 }

@@ -1,6 +1,5 @@
-"use client";
-
-import { Alert, Button, Card, Space, Typography } from "antd";
+import { Link } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorCard } from "../../components/operator-ui";
 import styles from "./workspace-unavailable.module.css";
 
 const status = {
@@ -9,7 +8,11 @@ const status = {
   "read-unavailable": { title: "تعذّر تحميل البيانات", type: "error" },
 } as const;
 
-export default function WorkspaceUnavailable({ title, description, reason }: Readonly<{
+export default function WorkspaceUnavailable({
+  title,
+  description,
+  reason,
+}: Readonly<{
   title: string;
   description: string;
   reason: keyof typeof status;
@@ -17,16 +20,22 @@ export default function WorkspaceUnavailable({ title, description, reason }: Rea
   const state = status[reason];
   return (
     <main aria-labelledby="workspace-title" className={styles.workspace}>
-      <Typography.Title id="workspace-title" level={1}>{title}</Typography.Title>
-      <Card>
-        <Alert showIcon type={state.type} title={state.title} description={description} />
-        <Space wrap className={styles.actions ?? ""}>
-          {reason !== "not-enabled" && (
-            <Button type="primary" onClick={() => window.location.reload()}>إعادة المحاولة</Button>
-          )}
-          <Button href="/workspace">العودة إلى مساحة العمل</Button>
-        </Space>
-      </Card>
+      <h1 id="workspace-title">{title}</h1>
+      <OperatorCard>
+        <div className="op-stack">
+          <OperatorAlert type={state.type} title={state.title} description={description} />
+          <div className={`op-row ${styles.actions ?? ""}`}>
+            {reason !== "not-enabled" && (
+              <OperatorButton variant="primary" onClick={() => window.location.reload()}>
+                إعادة المحاولة
+              </OperatorButton>
+            )}
+            <Link className="op-btn" to="/workspace">
+              العودة إلى مساحة العمل
+            </Link>
+          </div>
+        </div>
+      </OperatorCard>
     </main>
   );
 }

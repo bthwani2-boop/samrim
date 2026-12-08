@@ -8,7 +8,7 @@ import {
   gitBlobIdentity, openRepositoryReader, readVerifiedFile, readVerifiedGitBlob,
 } from "../security/verify-secrets.mjs";
 
-const supportedSource = /^(?:\.[cm]?[jt]sx?|\.go|\.sql|\.mdx?|\.ya?ml|\.json|\.css|\.ps1|\.sh|\.py|\.toml)$/i;
+const supportedSource = /^(?:\.[cm]?[jt]sx?|\.go|\.sql|\.mdx?|\.ya?ml|\.json|\.css|\.html|\.ps1|\.sh|\.py|\.toml)$/i;
 const authoredRoot = /^(?:apps|services|packages|tools|infra|docs|governance|specs|tests|\.github|\.specify|\.agents)$/;
 const excludedPart = /^(?:\.git|\.ssh|\.secrets|secrets|credentials|node_modules|graphify-out|\.next|\.expo|\.nx|dist|build|coverage)$/i;
 const canonicalName = name => process.platform === "win32" ? name.toLowerCase() : name;

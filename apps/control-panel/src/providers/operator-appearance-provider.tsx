@@ -1,9 +1,6 @@
-"use client";
 import { isThemePreference, resolveThemeName, type ThemePreference, themePreferences } from "@bthwani/design-system/theme";
-import { Button, ConfigProvider, Segmented } from "antd";
-import arEG from "antd/locale/ar_EG";
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
-import { operatorTheme } from "./operator-theme";
+import { OperatorButton } from "../components/operator-ui";
 
 type StoredAppearance = {
   actorId: string;
@@ -37,25 +34,37 @@ export function OperatorAppearanceControl() {
   if (!appearance) return null;
   return (
     <>
-      <Segmented
-        aria-label="اختيار المظهر"
-        value={appearance.preference}
-        disabled={!appearance.ready}
-        onChange={appearance.onChange}
-        options={options}
-      />
-      {appearance.error === "restore" && <>
-        <div role="alert">تعذر استعادة تفضيل المظهر.</div>
-        <Button onClick={appearance.onRestore}>إعادة المحاولة</Button>
-      </>}
+      <fieldset aria-label="اختيار المظهر" className="op-segmented">
+        {options.map(option => (
+          <label key={option.value} className="op-segmented__item" data-checked={appearance.preference === option.value}>
+            <input
+              type="radio"
+              name="operator-appearance"
+              value={option.value}
+              checked={appearance.preference === option.value}
+              disabled={!appearance.ready}
+              onChange={() => appearance.onChange(option.value)}
+            />
+            <span>{option.label}</span>
+          </label>
+        ))}
+      </fieldset>
+      {appearance.error === "restore" && (
+        <>
+          <div role="alert">تعذر استعادة تفضيل المظهر.</div>
+          <OperatorButton onClick={appearance.onRestore}>إعادة المحاولة</OperatorButton>
+        </>
+      )}
       {appearance.error === "save" && <div role="alert">تعذر حفظ تفضيل المظهر. اختر المظهر المطلوب مرة أخرى.</div>}
     </>
   );
 }
 
-export function OperatorAppearanceProvider({ children, cspNonce, operatorActorId }: Readonly<{
+export function OperatorAppearanceProvider({
+  children,
+  operatorActorId,
+}: Readonly<{
   children: ReactNode;
-  cspNonce: string;
   operatorActorId: string | null;
 }>) {
   const [stored, setStored] = useState<StoredAppearance | null>(null);
@@ -75,9 +84,7 @@ export function OperatorAppearanceProvider({ children, cspNonce, operatorActorId
       setStored({ actorId: operatorActorId, value, error: null });
     } catch {
       // Keep the last confirmed selection and expose the failed save.
-      setStored(previous => previous?.actorId === operatorActorId
-        ? { ...previous, error: "save" }
-        : previous);
+      setStored(previous => (previous?.actorId === operatorActorId ? { ...previous, error: "save" } : previous));
     }
   }
 
@@ -101,15 +108,31 @@ export function OperatorAppearanceProvider({ children, cspNonce, operatorActorId
     document.documentElement.dataset.theme = themeName;
   }, [themeName]);
 
-  return <ConfigProvider direction="rtl" locale={arEG} csp={{ nonce: cspNonce }} theme={operatorTheme(themeName)}>
-    <AppearanceContext.Provider value={operatorActorId ? {
-      preference: pref, ready: current !== null, error: current?.error ?? null, onChange: selectPreference, onRestore: retryRestore,
-    } : null}>
-      <section data-theme-preference={pref} style={{
-        minHeight: "100dvh", background: "var(--surface-warm)", color: "var(--color-primary)", fontFamily: "system-ui",
-      }}>
+  return (
+    <AppearanceContext.Provider
+      value={
+        operatorActorId
+          ? {
+              preference: pref,
+              ready: current !== null,
+              error: current?.error ?? null,
+              onChange: selectPreference,
+              onRestore: retryRestore,
+            }
+          : null
+      }
+    >
+      <section
+        data-theme-preference={pref}
+        style={{
+          minHeight: "100dvh",
+          background: "var(--surface-warm)",
+          color: "var(--color-primary)",
+          fontFamily: "system-ui",
+        }}
+      >
         {children}
       </section>
     </AppearanceContext.Provider>
-  </ConfigProvider>;
+  );
 }

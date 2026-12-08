@@ -8,7 +8,7 @@
   "namedInputs": {
     "default": [
       "{projectRoot}/**/*",
-      "!{projectRoot}/.next/**",
+      "!{projectRoot}/dist/**",
       "!{projectRoot}/.expo/**",
       "!{projectRoot}/node_modules/**",
       "!{projectRoot}/coverage/**"

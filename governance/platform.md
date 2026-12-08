@@ -34,7 +34,7 @@ A role or scope rename is accepted only with all actual SQL constraints and appl
 | Customer | Expo Android/iOS/Web; compact marketplace Store view and one full public Store Web presentation under a governed link |
 | Merchant | One Expo app for Store setup and self-management, across eligible Stores and both relations |
 | Captain | Expo availability, offers, assignment, delivery and authorized financial operations under [WLT owner access](architecture.md#cross-owner-consistency-and-boundaries) |
-| Operator | Next.js/Ant Design Control Panel for bounded policy, operations, finance, security and design authoring |
+| Operator | React/Vite semantic HTML/CSS Control Panel for bounded policy, operations, finance, security and design authoring |
 | Marketing/site and technical providers | Presentation or technical adapters, never an additional actor authority or business database |
 
 Current source paths are defined by [repository structure](../REPOSITORY-STRUCTURE.md). No second Merchant Web backend, separate full-Store Customer application or duplicate actor host. Actual capability scope and acceptance remain progressive under [Product](product.md) and [engineering](engineering.md).
@@ -54,7 +54,7 @@ Exactly four actor presentation hosts are admitted. The current approved externa
 | customer | customer | com.bthwani.customer | customer | 9b97c906-0dfc-4cf7-8d2b-079593523dc7 | bthwani1 |
 | merchant | merchant | com.bthwani.merchant | merchant | c56092bf-d41b-4944-a28c-de227b3d8e8a | bthwani1 |
 | captain | app-captain | com.bthwani.captain | captain | 7efa39e1-895f-44d7-a597-d613c79297b6 | bthwani1 |
-| control-panel | Next.js Operator Web | No mobile identity | Existing web URLs | Not applicable | Not applicable |
+| control-panel | React/Vite Operator Web | No mobile identity | Existing web URLs | Not applicable | Not applicable |
 
 **2026-11-17 approved development registration:** Customer and Merchant use independent new EAS projects. The prior identities below remain protected for installed-client compatibility, recovery and audit, not alternate active apps. Registration did not authorize or prove a signed build, store release, live account entitlement, Firebase/Maps/push setup or signing continuity.
 

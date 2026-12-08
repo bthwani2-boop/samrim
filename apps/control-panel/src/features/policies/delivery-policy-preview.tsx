@@ -1,14 +1,17 @@
-"use client";
-
-
 import { type CityDeliveryPolicy, type CityDeliveryPolicyChange, type CityDeliveryPolicyPreview, type CityDeliveryPolicyState, createBrowserOperatorPolicies, dshDevelopmentBrowserOrigin, isCityDeliveryPolicyChange, isCityDeliveryPolicyPreviewInput } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { Alert, Button, Input, InputNumber, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement.ts";
 import { deliveryPolicyRecovery } from "./delivery-policy-command.ts";
 import { reconcilePolicyReceipt } from "./policy-reconciliation.ts";
+
+function parseIntOrNull(raw: string): number | null {
+  if (raw.trim() === "") return null;
+  const n = Number(raw);
+  return Number.isInteger(n) ? n : null;
+}
 
 type Band = { draftId: string; upToMeters: number | null; ratePerKmMinor: number | null };
 
@@ -131,46 +134,46 @@ export default function DeliveryPolicyPreview({ policy, session, disabled, canCh
       if (active.current === controller) { active.current = null; setBusy(false); }
     }
   }
-  if (pending) return <section aria-label="استرداد عملية سياسة التوصيل">
-    <Alert type="warning" title="عملية حفظ بانتظار التحقق من DSH" description={pending.operationId} />
-    <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion} — النطاق: {pending.radiusMetres} متر</Typography.Paragraph>
-    {pending.distanceBands.map(band => <Typography.Paragraph key={band.upToMeters ?? "open"}>
+  if (pending) return <section aria-label="استرداد عملية سياسة التوصيل" className="op-stack">
+    <OperatorAlert type="warning" title="عملية حفظ بانتظار التحقق من DSH" description={pending.operationId} />
+    <p>الإصدار السابق: {pending.expectedVersion} — النطاق: {pending.radiusMetres} متر</p>
+    {pending.distanceBands.map(band => <p key={band.upToMeters ?? "open"}>
       {band.upToMeters === null ? "المسافة المتبقية" : `حتى ${band.upToMeters} متر`}: {band.ratePerKmMinor} ريال/كم
-    </Typography.Paragraph>)}
-    <Typography.Paragraph>سبب التعديل: {pending.reason}</Typography.Paragraph>
-    {error && <Alert type="error" title={error} role="alert" />}
-    {!canChange && <Alert type="info" title="استرداد الحفظ يتطلب صلاحية العمليات والسياسات." />}
-    <Button disabled={!canChange || busy || disabled} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
+    </p>)}
+    <p>سبب التعديل: {pending.reason}</p>
+    {error && <OperatorAlert type="error" title={error} />}
+    {!canChange && <OperatorAlert type="info" title="استرداد الحفظ يتطلب صلاحية العمليات والسياسات." />}
+    <div><OperatorButton disabled={!canChange || busy || disabled} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</OperatorButton></div>
   </section>;
   return <section aria-label="معاينة سياسة رسوم التوصيل" style={{ marginBlockStart: 16 }}>
-    <Typography.Title level={4}>شرائح رسوم التوصيل</Typography.Title>
+    <h4>شرائح رسوم التوصيل</h4>
     {policy.distanceBands ? <section aria-label="الشرائح الحالية">
-      {policy.distanceBands.map(band => <Typography.Paragraph key={band.upToMeters ?? "open"}>
+      {policy.distanceBands.map(band => <p key={band.upToMeters ?? "open"}>
         {band.upToMeters === null ? "المسافة المتبقية" : "حتى " + band.upToMeters + " متر"}: {band.ratePerKmMinor} ريال/كم
-      </Typography.Paragraph>)}
-    </section> : <Alert type="info" title="لا توجد تعرفة مسافة معتمدة لهذه المدينة." />}
-    <Typography.Paragraph>معاينة تغيير النطاق والشرائح — الإصدار الحالي {policy.version}. الحساب تراكمي حسب سعر كل شريحة.</Typography.Paragraph>
-    <Space direction="vertical" style={{ width: "100%" }}>
-      <label htmlFor="delivery-policy-radius">النطاق المقترح (متر)<InputNumber id="delivery-policy-radius" aria-label="النطاق المقترح" min={1} max={2147483647} precision={0} value={radius} disabled={blocked}
-        onChange={v => { clear(); setRadius(v); }} style={{ width: "100%" }} /></label>
-      {bands.map((band, i) => <Space key={band.draftId} wrap align="end">
-        {i !== bands.length - 1 ? <label htmlFor={`delivery-bound-${band.draftId}`}>حتى متر<InputNumber id={`delivery-bound-${band.draftId}`} aria-label={"نهاية الشريحة " + (i + 1)} min={1} max={500000} precision={0}
-          value={band.upToMeters} disabled={blocked} onChange={v => updateBand(i, "upToMeters", v)} /></label> : <Typography.Text>الشريحة الأخيرة المفتوحة</Typography.Text>}
-        <label htmlFor={`delivery-rate-${band.draftId}`}>ريال لكل كيلومتر<InputNumber id={`delivery-rate-${band.draftId}`} aria-label={"سعر الشريحة " + (i + 1)} min={1} max={100000000} precision={0}
-          value={band.ratePerKmMinor} disabled={blocked} onChange={v => updateBand(i, "ratePerKmMinor", v)} /></label>
-        {i !== bands.length - 1 && <Button disabled={blocked} onClick={() => { clear(); setBands(old => old.filter((_, j) => j !== i)); }}>حذف الشريحة</Button>}
-      </Space>)}
-      <Button disabled={blocked || bands.length >= 30} onClick={() => { clear(); setBands(old => [...old.slice(0, -1), {draftId: crypto.randomUUID(), upToMeters: null, ratePerKmMinor: null}, ...old.slice(-1)]); }}>إضافة شريحة</Button>
-      <label htmlFor="delivery-policy-distance">مسافة المعاينة (متر)<InputNumber id="delivery-policy-distance" aria-label="مسافة المعاينة" min={0} max={radius ?? 2147483647} precision={0}
-        value={distance} disabled={blocked} onChange={v => { clear(); setDistance(v); }} style={{ width: "100%" }} /></label>
-      <Button type="primary" disabled={blocked || !valid} loading={busy} onClick={() => void preview()}>معاينة الحساب من DSH</Button>
-      {error && <Alert type="error" title={error} role="alert" />}
-      {result && <Alert type="info" role="status" title={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
+      </p>)}
+    </section> : <OperatorAlert type="info" title="لا توجد تعرفة مسافة معتمدة لهذه المدينة." />}
+    <p>معاينة تغيير النطاق والشرائح — الإصدار الحالي {policy.version}. الحساب تراكمي حسب سعر كل شريحة.</p>
+    <div className="op-stack">
+      <label className="op-field" htmlFor="delivery-policy-radius"><span className="op-field__label">النطاق المقترح (متر)</span><input type="number" step={1} className="op-input" id="delivery-policy-radius" aria-label="النطاق المقترح" min={1} max={2147483647} value={radius ?? ""} disabled={blocked}
+        onChange={event => { clear(); setRadius(parseIntOrNull(event.target.value)); }} /></label>
+      {bands.map((band, i) => <div key={band.draftId} className="op-row" style={{ alignItems: "flex-end" }}>
+        {i !== bands.length - 1 ? <label className="op-field" htmlFor={`delivery-bound-${band.draftId}`}><span className="op-field__label">حتى متر</span><input type="number" step={1} className="op-input" id={`delivery-bound-${band.draftId}`} aria-label={"نهاية الشريحة " + (i + 1)} min={1} max={500000}
+          value={band.upToMeters ?? ""} disabled={blocked} onChange={event => updateBand(i, "upToMeters", parseIntOrNull(event.target.value))} /></label> : <span>الشريحة الأخيرة المفتوحة</span>}
+        <label className="op-field" htmlFor={`delivery-rate-${band.draftId}`}><span className="op-field__label">ريال لكل كيلومتر</span><input type="number" step={1} className="op-input" id={`delivery-rate-${band.draftId}`} aria-label={"سعر الشريحة " + (i + 1)} min={1} max={100000000}
+          value={band.ratePerKmMinor ?? ""} disabled={blocked} onChange={event => updateBand(i, "ratePerKmMinor", parseIntOrNull(event.target.value))} /></label>
+        {i !== bands.length - 1 && <OperatorButton size="small" disabled={blocked} onClick={() => { clear(); setBands(old => old.filter((_, j) => j !== i)); }}>حذف الشريحة</OperatorButton>}
+      </div>)}
+      <div><OperatorButton disabled={blocked || bands.length >= 30} onClick={() => { clear(); setBands(old => [...old.slice(0, -1), {draftId: crypto.randomUUID(), upToMeters: null, ratePerKmMinor: null}, ...old.slice(-1)]); }}>إضافة شريحة</OperatorButton></div>
+      <label className="op-field" htmlFor="delivery-policy-distance"><span className="op-field__label">مسافة المعاينة (متر)</span><input type="number" step={1} className="op-input" id="delivery-policy-distance" aria-label="مسافة المعاينة" min={0} max={radius ?? 2147483647}
+        value={distance ?? ""} disabled={blocked} onChange={event => { clear(); setDistance(parseIntOrNull(event.target.value)); }} /></label>
+      <div><OperatorButton variant="primary" disabled={blocked || !valid} loading={busy} onClick={() => void preview()}>معاينة الحساب من DSH</OperatorButton></div>
+      {error && <OperatorAlert type="error" title={error} />}
+      {result && <OperatorAlert type="info" title={"تقدير الرسوم: " + new Intl.NumberFormat("ar-YE").format(BigInt(result.feeYer)) + " ريال يمني"}
         description="معاينة فقط — لا تحفظ السياسة ولا تسمح بالدفع أو تحصيل الأموال." />}
-      {!canChange && <Alert type="info" title="المعاينة متاحة؛ يتطلب الحفظ صلاحية العمليات والسياسات." />}
-      <label htmlFor="delivery-policy-reason">سبب تغيير السياسة<Input id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={!canChange || blocked} onChange={event => setReason(event.target.value)} /></label>
-      <Button disabled={!canChange || blocked || !readyToSave} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</Button>
-      <Typography.Paragraph type="secondary">الحفظ في بيئة التطوير فقط؛ لا يفعّل الدفع أو الإسناد ولا يعدّل الطلبات السابقة.</Typography.Paragraph>
-    </Space>
+      {!canChange && <OperatorAlert type="info" title="المعاينة متاحة؛ يتطلب الحفظ صلاحية العمليات والسياسات." />}
+      <label className="op-field" htmlFor="delivery-policy-reason"><span className="op-field__label">سبب تغيير السياسة</span><input className="op-input" id="delivery-policy-reason" aria-label="سبب تغيير سياسة التوصيل" maxLength={300} value={reason} disabled={!canChange || blocked} onChange={event => setReason(event.target.value)} /></label>
+      <div><OperatorButton disabled={!canChange || blocked || !readyToSave} loading={busy} onClick={() => void save()}>حفظ سياسة التوصيل لدى DSH</OperatorButton></div>
+      <p className="op-text-secondary">الحفظ في بيئة التطوير فقط؛ لا يفعّل الدفع أو الإسناد ولا يعدّل الطلبات السابقة.</p>
+    </div>
   </section>;
 }

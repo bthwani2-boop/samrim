@@ -2,7 +2,7 @@
 
 import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
@@ -93,7 +93,7 @@ async function load({
       {!scope?.city && !error ? <p role="status">حدد مدينة لقراءة متاجرها من DSH.</p> : null}
       {verticalsError ? <p role="status">{verticalsError}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {error && scope?.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+      {error && scope?.cursor ? <Link to={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
         العودة إلى أول صفحة
       </Link> : null}
       {page && scope ? (
@@ -104,7 +104,7 @@ async function load({
               {page.items.map(store => (
                 <li key={store.id} className={styles.sectionCard}>
                   <strong>{store.name}</strong>
-                  <Link prefetch={false} href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
+                  <Link to={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
                     عرض التفاصيل والعروض المنشورة
                   </Link>
                   <span>المدينة: {store.cityId} — القطاع: {store.verticalId}</span>
@@ -115,10 +115,10 @@ async function load({
             </ul>
           )}
           <nav aria-label="صفحات المتاجر" style={{ display: "flex", gap: "1rem", marginBlock: "1rem" }}>
-            {scope.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+            {scope.cursor ? <Link to={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
               العودة إلى أول صفحة
             </Link> : null}
-            {page.nextCursor ? <Link prefetch={false} href={publicStorePageHref({
+            {page.nextCursor ? <Link to={publicStorePageHref({
               city: scope.city, query: scope.query, vertical: scope.vertical, cursor: page.nextCursor,
             })}>عرض الصفحة التالية</Link> : null}
           </nav>

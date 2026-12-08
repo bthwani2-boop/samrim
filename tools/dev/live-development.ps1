@@ -64,22 +64,15 @@ function Get-AppDefinitions {
         $directory = Join-Path $root "apps/$folder"
         $manifest = Get-Content (Join-Path $directory 'package.json') -Raw | ConvertFrom-Json
         $mobile = $folder -ne 'control-panel'
-        $pattern = if ($mobile) { '^expo (start --dev-client --localhost --port (\d+))$' } else { '^next (dev -H 127\.0\.0\.1 -p (\d+))$' }
+        $pattern = if ($mobile) { '^expo (start --dev-client --localhost --port (\d+))$' } else { '^vite (--host 127\.0\.0\.1 --port (\d+) --strictPort)$' }
         if ($manifest.scripts.dev -cnotmatch $pattern) { throw "Unexpected native dev invocation: $folder" }
         $arguments = $Matches[1]
         $port = [int]$Matches[2]
         $appId = if ($mobile) {
             (Get-Content (Join-Path $directory 'mobile.config.json') -Raw | ConvertFrom-Json).androidPackage
         }
-        $cli = if ($mobile) { 'node_modules/expo/bin/cli' } else { 'node_modules/next/dist/bin/next' }
-        $child = if (!$mobile) {
-            $package = Join-Path $directory 'node_modules/next'
-            if (Test-Path -LiteralPath $package -PathType Container) {
-                $target = [IO.Directory]::ResolveLinkTarget($package, $true)
-                if ($target) { $package = $target.FullName }
-                Join-Path $package 'dist/server/lib/start-server.js'
-            }
-        }
+        $cli = if ($mobile) { 'node_modules/expo/bin/cli' } else { 'node_modules/vite/bin/vite.js' }
+        $child = $null
         [pscustomobject]@{
             Folder = $folder; Name = $manifest.name; Port = $port; Mobile = $mobile
             AppId = $appId; Directory = $directory; CliScript = Join-Path $directory $cli

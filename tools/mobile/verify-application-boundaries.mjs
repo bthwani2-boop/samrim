@@ -278,8 +278,8 @@ const inside = (base, target) => {
   return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel);
 };
 const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/)/;
-const retiredRenderer = /^(?:@tamagui\/|tamagui(?:\/|$))/;
-const webRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+const retiredRenderer = /^(?:@tamagui\/|tamagui(?:\/|$)|antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+const webRenderer = /^(?:vite(?:\/|$)|@vitejs\/|react-router(?:\/|$))/;
 
 export function verifyApplicationBoundaries(checkout) {
   const root = resolve(checkout);

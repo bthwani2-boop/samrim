@@ -1,7 +1,9 @@
+import { useParams } from "react-router";
 import EmployeeDetail from "../../../../../src/features/hr/employee-detail";
 
-export default async function Page({ params, searchParams }: Readonly<{ params: Promise<{ employeeId: string }>; searchParams: Promise<{ beforeVersion?: string | string[] }> }>) {
-  const { employeeId } = await params;
-
+export default function Page({
+  searchParams,
+}: Readonly<{ searchParams: Promise<{ beforeVersion?: string | string[] }> }>) {
+  const { employeeId = "" } = useParams<{ employeeId: string }>();
   return <EmployeeDetail id={employeeId} searchParams={searchParams} />;
 }

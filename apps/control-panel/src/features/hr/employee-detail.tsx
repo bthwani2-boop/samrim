@@ -4,7 +4,7 @@ import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPubli
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import shellStyles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -58,7 +58,7 @@ async function load({ id, searchParams }: Readonly<{ id: string; searchParams: P
   }
   return (
     <main className={shellStyles.workspace} aria-labelledby="employee-heading">
-      <Link prefetch={false} href="/hr/employees">موظفو بثواني</Link>
+      <Link to="/hr/employees">موظفو بثواني</Link>
       <h1 id="employee-heading">{record.displayName}</h1>
       <dl className={styles.details}>
         <dt>القسم</dt><dd>{record.department}</dd>
@@ -78,8 +78,8 @@ async function load({ id, searchParams }: Readonly<{ id: string; searchParams: P
           <p>السابق: {event.before.displayName} · {event.before.department} · {event.before.jobTitle}</p>
           <p>اللاحق: {event.after.displayName} · {event.after.department} · {event.after.jobTitle}</p>
         </article>) : <p>لا توجد تصحيحات مسجلة.</p> : <p role="status">تعذرت قراءة سجل التصحيحات.</p>}
-        {history?.nextBeforeVersion && <Link prefetch={false} href={"/hr/employees/" + record.id + "?beforeVersion=" + history.nextBeforeVersion}>التغييرات الأقدم</Link>}
-        {beforeVersion !== undefined && <Link prefetch={false} href={"/hr/employees/" + record.id}>أحدث التغييرات</Link>}
+        {history?.nextBeforeVersion && <Link to={"/hr/employees/" + record.id + "?beforeVersion=" + history.nextBeforeVersion}>التغييرات الأقدم</Link>}
+        {beforeVersion !== undefined && <Link to={"/hr/employees/" + record.id}>أحدث التغييرات</Link>}
       </section>
       <section aria-labelledby="employee-registration-heading">
         <h2 id="employee-registration-heading">سجل إنشاء الموظف</h2>
@@ -94,7 +94,7 @@ async function load({ id, searchParams }: Readonly<{ id: string; searchParams: P
 
 function UnavailableRecord({ message }: Readonly<{ message: string }>) {
   return <main className={shellStyles.workspace}><h1>ملف الموظف</h1><p role="alert">{message}</p>
-    <Link prefetch={false} href="/hr/employees">موظفو بثواني</Link></main>;
+    <Link to="/hr/employees">موظفو بثواني</Link></main>;
 }
 
 export default function EmployeeDetail(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }

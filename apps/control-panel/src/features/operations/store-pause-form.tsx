@@ -3,8 +3,8 @@
 import { createBrowserStoreAvailability, deriveStorePauseChange, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { Alert, Button, Form, Input, Space } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { storePauseRecovery } from "./store-pause-recovery";
 
@@ -109,28 +109,30 @@ export default function StorePauseForm({ snapshot, session }: Props) {
   return (
     <section aria-labelledby="store-pause-heading">
       <h2 id="store-pause-heading">التدخل التشغيلي</h2>
-      {notice ? <Alert type="warning" showIcon title={notice} /> : null}
+      {notice ? <OperatorAlert type="warning" title={notice} /> : null}
       {pending && <p role="status">الأمر المعلّق: <bdi>{pending.operationId}</bdi> — {pending.reason}</p>}
-      <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
+      <form onSubmit={event => { event.preventDefault(); void save(); }} style={{ maxWidth: 480 }}>
         {!paused ? (
-          <Form.Item label="مدة الإيقاف بالدقائق" htmlFor="store-pause-minutes">
-            <Input id="store-pause-minutes" inputMode="numeric" maxLength={6}
+          <div className="op-field">
+            <label className="op-field__label" htmlFor="store-pause-minutes">مدة الإيقاف بالدقائق</label>
+            <input className="op-input" id="store-pause-minutes" inputMode="numeric" maxLength={6}
               disabled={locked} value={minutes}
               onChange={event => setMinutes(event.target.value)} />
-          </Form.Item>
+          </div>
         ) : null}
-        <Form.Item label="سبب التدخل" htmlFor="store-pause-reason">
-          <Input.TextArea id="store-pause-reason" maxLength={300} value={reason}
+        <div className="op-field">
+          <label className="op-field__label" htmlFor="store-pause-reason">سبب التدخل</label>
+          <textarea className="op-textarea" id="store-pause-reason" maxLength={300} value={reason}
             disabled={locked}
             onChange={event => setReason(event.target.value)} />
-        </Form.Item>
-        <Space wrap>
-          <Button type="primary" htmlType="submit" loading={busy} disabled={!canSave}>
+        </div>
+        <div className="op-row">
+          <OperatorButton variant="primary" type="submit" loading={busy} disabled={!canSave}>
             {pending ? "إعادة التحقق من الحفظ" : paused ? "إنهاء الإيقاف المؤقت" : "إيقاف المتجر مؤقتًا"}
-          </Button>
-          {reviewRequired || stalePause ? <Button onClick={() => window.location.reload()}>إعادة قراءة حالة المتجر</Button> : null}
-        </Space>
-      </Form>
+          </OperatorButton>
+          {reviewRequired || stalePause ? <OperatorButton onClick={() => window.location.reload()}>إعادة قراءة حالة المتجر</OperatorButton> : null}
+        </div>
+      </form>
     </section>
   );
 }

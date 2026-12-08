@@ -212,7 +212,7 @@ test("admits exact public exports, native config and legal feature placement", t
   put("packages/design-system/theme.css", ":root {}");
   put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
   put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/expo-experience"; import "react-native";');
-  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "antd";');
+  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "react-router";');
   assert.deepEqual(check().issues, []);
 });
 

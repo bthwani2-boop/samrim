@@ -13,11 +13,10 @@ test("public shell never inherits the desktop workspace grid", () => {
   assert.match(css, /@media \(min-width: 64rem\)\s*\{\s*\.shell:not\(\.publicShell\)\s*\{\s*grid-template-columns: 15rem minmax\(0, 1fr\);/);
 });
 
-test("compact navigation uses native Drawer with modal focus and no retired scrim", () => {
+test("compact navigation uses native dialog drawer with modal focus and no retired scrim", () => {
   assert.match(css, /@media \(width < 64rem\)\s*\{\s*\.sidebar\s*\{\s*display: none;/);
-  assert.match(shell, /<Drawer[^>]*placement="right"[\s\S]*?focusable=\{\{ trap: true, focusTriggerAfterClose: true \}\}/s);
-  assert.match(shell, /destroyOnHidden/);
-  assert.match(shell, /afterOpenChange=\{open => \{[\s\S]*?menuTrigger\.current\?\.querySelector\("button"\)\?\.focus\(\)/);
+  assert.match(shell, /<OperatorDrawer title="أقسام لوحة التحكم" open=\{sidebarOpen\}/);
+  assert.match(shell, /menuTrigger\.current\?\.querySelector\("button"\)\?\.focus\(\)/);
   assert.match(shell, /<div className=\{styles\.mainColumn\} inert=\{sidebarOpen\}>/);
   assert.match(shell, /<aside[^>]*inert=\{sidebarOpen\}/);
   assert.match(shell, /matchMedia\("\(min-width: 64rem\)"\)/);
@@ -64,16 +63,16 @@ test("session provider owns the observer and retires disabled generations", () =
 test("ordinary workspace navigation preserves the document, appearance and session observer", () => {
   const search = readFileSync(new URL("./operator-navigation-search.tsx", import.meta.url), "utf8");
   const dashboard = readFileSync(new URL("../workspace/home-dashboard.tsx", import.meta.url), "utf8");
-  const config = readFileSync(new URL("../../../next.config.mjs", import.meta.url), "utf8");
-  assert.match(shell, /<Link href=\{href\} prefetch=\{false\}/);
-  assert.match(shell, /<Link href=\{activeEntry.href\}/);
-  assert.match(shell, /<Link href=\{item.href\}/);
+  const config = readFileSync(new URL("../../../vite.config.ts", import.meta.url), "utf8");
+  assert.match(shell, /<Link to=\{href\}/);
+  assert.match(shell, /<Link to=\{activeEntry.href\}/);
+  assert.match(shell, /<Link to=\{item.href\}/);
   assert.doesNotMatch(shell, /<a href=\{(?:href|activeEntry.href|item.href)\}/);
-  assert.match(search, /router.push\(matches\[0\].href\)/);
-  assert.match(search, /<Link[^>]*href=\{entry.href\}/);
+  assert.match(search, /navigate\(matches\[0\].href\)/);
+  assert.match(search, /<Link[^>]*to=\{entry.href\}/);
   assert.doesNotMatch(search, /window.location.assign/);
-  assert.match(dashboard, /<Link[^>]*href=\{entry.href\}/);
-  assert.match(config, /source: "\/:path\*"[\s\S]*?key: "Referrer-Policy", value: "no-referrer"/);
+  assert.match(dashboard, /<Link[^>]*to=\{entry.href\}/);
+  assert.match(config, /"Referrer-Policy":\s*"no-referrer"/);
   // Intentional session termination must still leave the authenticated document.
   assert.match(shell, /window.location.replace\("\/"\)/);
 });
