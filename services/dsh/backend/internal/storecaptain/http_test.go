@@ -30,15 +30,15 @@ func (v *stubVerifier) VerifyCaptain(_ context.Context, _ *http.Request, op stri
 }
 
 type stubRepo struct {
-	inviteState string
-	inviteErr   error
-	invitations []OpenInvitation
-	acceptState string
-	acceptErr   error
+	inviteState  string
+	inviteErr    error
+	invitations  []OpenInvitation
+	acceptState  string
+	acceptErr    error
 	declineState string
-	memberships []Membership
-	changeState string
-	changeErr   error
+	memberships  []Membership
+	changeState  string
+	changeErr    error
 }
 
 func (r *stubRepo) Invite(_ context.Context, _, _, _, _, _, _ string, _ time.Time) (string, error) {

@@ -12,11 +12,11 @@ import (
 )
 
 const (
-	storesPrefix                 = "/v1/stores/"
-	captainStoreInvitationsPath  = "/v1/captains/me/store-invitations"
-	captainStoreInvitationsPref  = "/v1/captains/me/store-invitations/"
-	captainStoreMembershipsPath  = "/v1/captains/me/store-memberships"
-	captainStoreMembershipsPref  = "/v1/captains/me/store-memberships/"
+	storesPrefix                = "/v1/stores/"
+	captainStoreInvitationsPath = "/v1/captains/me/store-invitations"
+	captainStoreInvitationsPref = "/v1/captains/me/store-invitations/"
+	captainStoreMembershipsPath = "/v1/captains/me/store-memberships"
+	captainStoreMembershipsPref = "/v1/captains/me/store-memberships/"
 )
 
 // AccessVerifier authenticates Merchant or Captain Identity credentials for a specific DSH operation.
