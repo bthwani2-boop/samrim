@@ -378,8 +378,9 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     },
     discovery: {
       copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-ownerbootstrap.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
-        "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+        "bin/dsh-employee-mount.test", "bin/dsh-dispatch.test", "bin/dsh-fulfillment.test", "bin/dsh-storecaptain.test",
+        dsh, "services/dsh/database/access"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/internal/dispatch", "services/dsh/backend/internal/fulfillment", "services/dsh/backend/internal/storecaptain", "services/dsh/backend/cmd/dsh"],
     },
     orderability: {
       copies: ["bin/identity", "bin/dsh-stores.test", "bin/dsh-policies.test", "bin/dsh-catalog.test", "bin/dsh-customercart.test", identity, dsh],
@@ -387,9 +388,9 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     },
     captain: {
       copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test",
-        "bin/dsh-dispatch.test", "bin/dsh-fulfillment.test", "bin/dsh-storecaptain.test", identity, dsh],
+        identity, dsh],
       directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding",
-        "services/dsh/backend/internal/dispatch", "services/dsh/backend/internal/fulfillment", "services/dsh/backend/internal/storecaptain"],
+    ],
     },
     merchant: {
       copies: ["bin/dsh-stores.test", "bin/dsh-catalog.test", dsh],
@@ -427,8 +428,14 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     ["storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
   ]) {
     assert.ok(runner.includes(`compile_owner_test dsh ./internal/${pkg} ${binary}`), `${pkg} integration binary`);
-    assert.ok(runner.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
-    assert.ok(runner.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
+    const lines = runner.split(/\r?\n/);
+    const start = lines.findIndex(line => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/internal/${pkg} `));
+    const end = lines.findIndex((line, index) => index > start && (line.startsWith("run_test ") || line === "finish_stage"));
+    const invocation = start >= 0 ? lines.slice(start, end < 0 ? undefined : end).join("\n") : "";
+    assert.ok(invocation.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
+    assert.ok(invocation.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
+    assert.ok(invocation.includes("postgres://bthwani_dsh_regression_owner:"), `${pkg} admitted regression owner`);
+    assert.ok(invocation.includes("/bthwani_dsh_regression_test?sslmode=disable"), `${pkg} admitted regression database`);
   }
   const unknown = fixture("unknown");
   assert.notEqual(unknown.status, 0);

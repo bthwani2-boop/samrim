@@ -66,8 +66,10 @@ stage_workspace() {
     discovery)
       paths=(bin/dsh bin/dsh-discovery.test bin/dsh-ownerbootstrap.test bin/dsh-customercart.test
         bin/dsh-employees.test bin/dsh-employee-mount.test
+        bin/dsh-dispatch.test bin/dsh-fulfillment.test bin/dsh-storecaptain.test
         services/dsh/database/schema services/dsh/database/access
         services/dsh/backend/internal/discovery services/dsh/backend/internal/ownerbootstrap services/dsh/backend/internal/employees
+        services/dsh/backend/internal/dispatch services/dsh/backend/internal/fulfillment services/dsh/backend/internal/storecaptain
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
@@ -77,11 +79,8 @@ stage_workspace() {
       ;;
     captain)
       paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
-        bin/dsh-dispatch.test bin/dsh-fulfillment.test bin/dsh-storecaptain.test
         services/identity/database/schema services/dsh/database/schema
-        services/identity/backend/internal/session services/dsh/backend/internal/captainstanding
-        services/dsh/backend/internal/dispatch services/dsh/backend/internal/fulfillment
-        services/dsh/backend/internal/storecaptain)
+        services/identity/backend/internal/session services/dsh/backend/internal/captainstanding)
       ;;
     merchant)
       paths=(bin/dsh-stores.test bin/dsh-catalog.test services/dsh/database/schema
@@ -900,6 +899,23 @@ run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
+# These DSH owner-backed tests call BootstrapFresh and admit only the isolated
+# regression owner/database pair, so run them in this disposable owner stage.
+run_test "$current" /agent02/services/dsh/backend/internal/dispatch \
+  /agent02/bin/dsh-dispatch.test '^TestCaptainDispatchRealPostgres$' 'TestCaptainDispatchRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
+  /agent02/bin/dsh-fulfillment.test '^TestFulfillmentCustodyAndCompletionRealPostgres$' 'TestFulfillmentCustodyAndCompletionRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
+  /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_STORECAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 finish_stage
 
 start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwani_dsh_orderability_test orderability
@@ -955,26 +971,6 @@ run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
   -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable"
-# Dispatch, custody and Store membership each bootstrap a separate fresh DSH
-# schema in this disposable PostgreSQL 18 stage. The PostGIS extension is
-# installed only into its non-networked, tmpfs-backed database.
-docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_captain_test \
-  -c 'CREATE EXTENSION IF NOT EXISTS postgis;'
-run_test "$current" /agent02/services/dsh/backend/internal/dispatch \
-  /agent02/bin/dsh-dispatch.test '^TestCaptainDispatchRealPostgres$' 'TestCaptainDispatchRealPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
-  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
-run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
-  /agent02/bin/dsh-fulfillment.test '^TestFulfillmentCustodyAndCompletionRealPostgres$' 'TestFulfillmentCustodyAndCompletionRealPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
-  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
-run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
-  /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
-  -e BTHWANI_ISOLATED_TEST_MODE=true \
-  -e BTHWANI_STORECAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
-  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 finish_stage
 
 start_stage bthwani-ci-identity-operator-pg bthwani_identity_operator_owner bthwani_identity_operator_test identity
