@@ -572,7 +572,8 @@ SQL
   for relation in captain_financial_relationship_events funding_intents wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
     customer_funding_history captain_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
-    order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
+    order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback \
+    captain_cod_holds captain_cod_releases captain_cod_collections captain_cod_coverage captain_cod_hold_readback; do
     if ! grep -Fq -- "\"relation\": \"$relation\"" "$destination"; then
       echo "WLT snapshot missing required relation: $relation" >&2
       return 1
@@ -695,21 +696,33 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" provider-journal '3:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'wallet-two:48' \
+    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'captain-cod-active:1000,wallet-two:48' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
-    wlt_expect bthwani_wlt_owner "$db" captain-journal '9:0' \
+    wlt_expect bthwani_wlt_owner "$db" captain-journal '11:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
-      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
+      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%' OR funding_id='cod-fund-0001';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-read '4:48' \
       "SELECT count(*) || ':' || sum(CASE WHEN reverses_funding_id IS NULL THEN amount_yer ELSE -amount_yer END)
        FROM wlt.captain_funding_history WHERE actor_id='wallet-two';"
     wlt_expect bthwani_wlt_runtime "$db" customer-history-excluded-from-captain '0' \
-      "SELECT count(*) FROM wlt.captain_funding_history WHERE funding_id NOT LIKE '%captain-personal-%' AND funding_id<>'sandbox-cash-in-captain-accepted-01';"
+      "SELECT count(*) FROM wlt.captain_funding_history WHERE funding_id NOT LIKE '%captain-personal-%' AND funding_id NOT IN ('sandbox-cash-in-captain-accepted-01','cod-fund-0001');"
     wlt_expect_denied bthwani_wlt_runtime "$db" captain-history-write 'DELETE FROM wlt.captain_funding_history;'
-    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'wallet-two:48' \
+    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'captain-cod-active:1000,wallet-two:48' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect bthwani_wlt_runtime "$db" captain-cod-coverage-read 'captain-cod-active:1000:0:600:400,wallet-two:48:0:0:48' \
+      "SELECT string_agg(actor_id || ':' || posted_personal_funding_yer || ':' || active_cod_hold_yer || ':' || debited_cod_yer || ':' || available_cod_cover_yer, ',' ORDER BY actor_id)
+       FROM wlt.captain_cod_coverage;"
+    wlt_expect bthwani_wlt_runtime "$db" captain-cod-runtime-scope t \
+      "SELECT has_table_privilege('wlt.captain_cod_coverage','SELECT')
+       AND has_table_privilege('wlt.captain_cod_hold_readback','SELECT')
+       AND NOT has_any_column_privilege('wlt.captain_cod_holds','SELECT,INSERT,UPDATE')
+       AND NOT has_any_column_privilege('wlt.captain_cod_releases','SELECT,INSERT,UPDATE')
+       AND NOT has_any_column_privilege('wlt.captain_cod_collections','SELECT,INSERT,UPDATE')
+       AND NOT has_function_privilege('wlt.reserve_captain_cod_coverage(text,text,text,text,bigint,bigint)','EXECUTE')
+       AND NOT has_function_privilege('wlt.release_captain_cod_hold(text,text,text,text)','EXECUTE')
+       AND NOT has_function_privilege('wlt.debit_captain_cod_collection(text,text,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" captain-relationship-history '8:END_FINANCE:3' \
       "SELECT count(*) || ':' || (SELECT action FROM wlt.captain_financial_relationship_events WHERE actor_id='wallet-two' ORDER BY revision DESC LIMIT 1) || ':' ||
        (SELECT relationship_revision FROM wlt.funding_intents WHERE provider_reference='cash-in-captain-accepted-01')
