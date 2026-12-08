@@ -1,0 +1,241 @@
+paths:
+  /v1/stores/{storeID}/orders/{orderID}/handoff-confirmations:
+    post:
+      operationId: confirmMerchantStoreOrderHandoff
+      summary: Confirm Store-side handoff of an assigned delivery order
+      description: DSH independently verifies the current Identity Merchant bearer or operation-bound browser grant and Store authority, then records an immutable Store handoff confirmation before Captain pickup. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: orderID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/FulfillmentOrderId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ConfirmStoreHandoffRequest' }
+      responses:
+        '200':
+          description: Store handoff confirmed or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ConfirmStoreHandoffReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/FulfillmentConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/assignments/{assignmentID}/pickup:
+    post:
+      operationId: completeCurrentCaptainOrderPickup
+      summary: Complete Captain pickup and transfer custody for an active delivery assignment
+      description: DSH verifies the current Identity Captain and records immutable custody transfer after Store handoff confirmation. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: assignmentID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompleteCaptainPickupRequest' }
+      responses:
+        '200':
+          description: Captain pickup completed or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompleteCaptainPickupReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/FulfillmentConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/assignments/{assignmentID}/delivery-outcome:
+    post:
+      operationId: recordCurrentCaptainDeliveryOutcome
+      summary: Record terminal final-mile delivery outcome for an active Captain custody assignment
+      description: DSH verifies the current Identity Captain and records DELIVERED or FAILED_RETURNED_TO_STORE with proof digest and notes after custody transfer. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: assignmentID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/RecordDeliveryOutcomeRequest' }
+      responses:
+        '200':
+          description: Delivery outcome recorded or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/RecordDeliveryOutcomeReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/FulfillmentConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/stores/{storeID}/orders/{orderID}/customer-pickup:
+    post:
+      operationId: completeMerchantStoreCustomerPickup
+      summary: Complete direct Customer in-store pickup for a CUSTOMER_PICKUP order
+      description: DSH verifies the current Identity Merchant and Store authority and records terminal Customer pickup without any Captain assignment. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: orderID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/FulfillmentOrderId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/CompleteCustomerPickupRequest' }
+      responses:
+        '200':
+          description: Customer pickup completed or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CompleteCustomerPickupReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/FulfillmentConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+components:
+  responses:
+    MethodNotAllowed:
+      description: Unsupported HTTP method for this fulfillment resource
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: METHOD_NOT_ALLOWED }
+    FulfillmentConflict:
+      description: Fulfillment state precondition, custody sequence, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [FULFILLMENT_CONFLICT] }
+  schemas:
+    FulfillmentIdentifier:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{8,128}$'
+    FulfillmentOrderId:
+      type: string
+      pattern: '^order-[A-Za-z0-9._-]{1,122}$'
+    ProofDigestSha256:
+      type: string
+      pattern: '^[0-9a-f]{64}$'
+    DeliveryOutcomeCode:
+      type: string
+      enum: [DELIVERED, FAILED_RETURNED_TO_STORE]
+    ConfirmStoreHandoffRequest:
+      type: object
+      additionalProperties: false
+      required: [assignmentId, operationId, itemCount]
+      properties:
+        assignmentId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        operationId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        itemCount: { type: integer, minimum: 1, maximum: 10000 }
+    ConfirmStoreHandoffReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, orderId, assignmentId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        orderId: { $ref: '#/components/schemas/FulfillmentOrderId' }
+        assignmentId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        state: { type: string, enum: [HANDOFF_CONFIRMED, REPLAYED] }
+    CompleteCaptainPickupRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId, proofDigest]
+      properties:
+        operationId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        proofDigest: { $ref: '#/components/schemas/ProofDigestSha256' }
+    CompleteCaptainPickupReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, assignmentId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignmentId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        state: { type: string, enum: [PICKED_UP, REPLAYED] }
+    RecordDeliveryOutcomeRequest:
+      type: object
+      additionalProperties: false
+      required: [outcome, operationId, proofDigest, notes]
+      properties:
+        outcome: { $ref: '#/components/schemas/DeliveryOutcomeCode' }
+        operationId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        proofDigest: { $ref: '#/components/schemas/ProofDigestSha256' }
+        notes: { type: string, maxLength: 300 }
+    RecordDeliveryOutcomeReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, assignmentId, outcome, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignmentId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        outcome: { $ref: '#/components/schemas/DeliveryOutcomeCode' }
+        state: { type: string, enum: [DELIVERED, FAILED_RETURNED_TO_STORE, REPLAYED] }
+    CompleteCustomerPickupRequest:
+      type: object
+      additionalProperties: false
+      required: [customerActorId, operationId, proofDigest]
+      properties:
+        customerActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        operationId: { $ref: '#/components/schemas/FulfillmentIdentifier' }
+        proofDigest: { $ref: '#/components/schemas/ProofDigestSha256' }
+    CompleteCustomerPickupReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, orderId, customerActorId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        orderId: { $ref: '#/components/schemas/FulfillmentOrderId' }
+        customerActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        state: { type: string, enum: [PICKED_UP_BY_CUSTOMER, REPLAYED] }

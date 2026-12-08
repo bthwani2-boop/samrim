@@ -7,6 +7,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 	switch operation {
 	case "acceptCurrentCaptainDispatchOffer":
 		return false, true, false, false
+	case "acceptCurrentCaptainStoreInvitation":
+		return false, true, false, false
 	case "advanceMerchantCatalogImport":
 		return false, false, true, false
 	case "approveOrderStageTarget":
@@ -19,6 +21,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "changeMerchantEmployeeProfile":
 		return false, false, true, false
+	case "changeMerchantStoreCaptainMembership":
+		return false, false, true, false
 	case "changeMerchantStoreProfile":
 		return false, false, true, false
 	case "changeOperatorCatalogCategory":
@@ -27,11 +31,19 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "changeOperatorStoreRegistrationPolicy":
 		return false, false, false, true
+	case "completeCurrentCaptainOrderPickup":
+		return false, true, false, false
+	case "completeMerchantStoreCustomerPickup":
+		return false, false, true, false
+	case "confirmMerchantStoreOrderHandoff":
+		return false, false, true, false
 	case "createCurrentMerchantCatalogDraft":
 		return false, false, true, false
 	case "createOperatorSharedCatalogDraft":
 		return false, false, false, true
 	case "declineCurrentCaptainDispatchOffer":
+		return false, true, false, false
+	case "declineCurrentCaptainStoreInvitation":
 		return false, true, false, false
 	case "estimateCurrentCustomerCartMerchandise":
 		return true, false, false, false
@@ -73,6 +85,10 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "getStoreOperationalAvailability":
 		return false, false, true, true
+	case "inviteMerchantStoreCaptain":
+		return false, false, true, false
+	case "leaveCurrentCaptainStoreMembership":
+		return false, true, false, false
 	case "listCityStoreOperationalPolicyHistory":
 		return false, false, false, true
 	case "listCompanyEmployeeProfileChanges":
@@ -82,6 +98,10 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 	case "listCurrentActorNotifications":
 		return true, true, false, false
 	case "listCurrentCaptainDispatchOffers":
+		return false, true, false, false
+	case "listCurrentCaptainStoreInvitations":
+		return false, true, false, false
+	case "listCurrentCaptainStoreMemberships":
 		return false, true, false, false
 	case "listCurrentCustomerAddresses":
 		return true, false, false, false
@@ -137,6 +157,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return true, false, false, true
 	case "readOrderStageTarget":
 		return false, false, false, true
+	case "recordCurrentCaptainDeliveryOutcome":
+		return false, true, false, false
 	case "recordCurrentCustomerCheckoutComposition":
 		return true, false, false, false
 	case "recordCurrentCustomerCheckoutIntent":

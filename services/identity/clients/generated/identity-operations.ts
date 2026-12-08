@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: afd86aa9a79d52491da4fc6861506ec2ce762c73ff0701bf35e03416f56f32c9
+// Normalized OpenAPI SHA-256: 355f07d2d5f8a64b943e58fe394c2cc7cde8cae586a35907f91977bf6da274fc
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -44,19 +44,25 @@ export const identityOperations = {
 
 export const browserOwnerOperations = {
   acceptCurrentCaptainDispatchOffer: {"destination":"dsh","roles":["captain"],"permissions":[]},
+  acceptCurrentCaptainStoreInvitation: {"destination":"dsh","roles":["captain"],"permissions":[]},
   advanceMerchantCatalogImport: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   approveOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
   attachCurrentMerchantSharedVariant: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   changeCaptainStandingByAuthorizedOperator: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   changeCompanyEmployeeProfile: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   changeMerchantEmployeeProfile: {"destination":"dsh","roles":["merchant"],"permissions":[]},
+  changeMerchantStoreCaptainMembership: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   changeMerchantStoreProfile: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   changeOperatorCatalogCategory: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
   changeOperatorCatalogVertical: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
   changeOperatorStoreRegistrationPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","merchant"]},
+  completeCurrentCaptainOrderPickup: {"destination":"dsh","roles":["captain"],"permissions":[]},
+  completeMerchantStoreCustomerPickup: {"destination":"dsh","roles":["merchant"],"permissions":[]},
+  confirmMerchantStoreOrderHandoff: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   createCurrentMerchantCatalogDraft: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   createOperatorSharedCatalogDraft: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
   declineCurrentCaptainDispatchOffer: {"destination":"dsh","roles":["captain"],"permissions":[]},
+  declineCurrentCaptainStoreInvitation: {"destination":"dsh","roles":["captain"],"permissions":[]},
   estimateCurrentCustomerCartMerchandise: {"destination":"dsh","roles":["customer"],"permissions":[]},
   evaluateCurrentCustomerDeliveryAddress: {"destination":"dsh","roles":["customer"],"permissions":[]},
   getCityDeliveryPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
@@ -84,12 +90,16 @@ export const browserOwnerOperations = {
   getOperatorStoreRegistrationPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
   getOwnedMerchantCommercialAgreementReview: {"destination":"wlt","roles":["merchant"],"permissions":[]},
   getStoreOperationalAvailability: {"destination":"dsh","roles":["merchant","operator"],"permissions":["operations"]},
+  inviteMerchantStoreCaptain: {"destination":"dsh","roles":["merchant"],"permissions":[]},
+  leaveCurrentCaptainStoreMembership: {"destination":"dsh","roles":["captain"],"permissions":[]},
   listCityStoreOperationalPolicyHistory: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
   listCompanyEmployeeProfileChanges: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   listCompanyEmployees: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   listCurrentActorNotifications: {"destination":"dsh","roles":["customer","captain"],"permissions":[]},
   listCurrentCaptainDispatchOffers: {"destination":"dsh","roles":["captain"],"permissions":[]},
   listCurrentCaptainPersonalFundingTransactions: {"destination":"wlt","roles":["captain"],"permissions":[]},
+  listCurrentCaptainStoreInvitations: {"destination":"dsh","roles":["captain"],"permissions":[]},
+  listCurrentCaptainStoreMemberships: {"destination":"dsh","roles":["captain"],"permissions":[]},
   listCurrentCustomerAddresses: {"destination":"dsh","roles":["customer"],"permissions":[]},
   listCurrentCustomerCarts: {"destination":"dsh","roles":["customer"],"permissions":[]},
   listCurrentCustomerCheckoutIntents: {"destination":"dsh","roles":["customer"],"permissions":[]},
@@ -118,6 +128,7 @@ export const browserOwnerOperations = {
   readMerchantCatalogImport: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   readOrderPreparation: {"destination":"dsh","roles":["customer","operator"],"permissions":["operations"]},
   readOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
+  recordCurrentCaptainDeliveryOutcome: {"destination":"dsh","roles":["captain"],"permissions":[]},
   recordCurrentCustomerCheckoutComposition: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordCurrentCustomerCheckoutIntent: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordIsolatedFinanceAgreementDecision: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},

@@ -7,6 +7,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 	switch operation {
 	case "acceptCurrentCaptainDispatchOffer":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "acceptCurrentCaptainStoreInvitation":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "advanceMerchantCatalogImport":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "approveOrderStageTarget":
@@ -19,6 +21,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "changeMerchantEmployeeProfile":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "changeMerchantStoreCaptainMembership":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeMerchantStoreProfile":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeOperatorCatalogCategory":
@@ -27,11 +31,19 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "changeOperatorStoreRegistrationPolicy":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "merchant"}}, true
+	case "completeCurrentCaptainOrderPickup":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "completeMerchantStoreCustomerPickup":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "confirmMerchantStoreOrderHandoff":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "createCurrentMerchantCatalogDraft":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "createOperatorSharedCatalogDraft":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "declineCurrentCaptainDispatchOffer":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "declineCurrentCaptainStoreInvitation":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "estimateCurrentCustomerCartMerchandise":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
@@ -87,6 +99,10 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getStoreOperationalAvailability":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permissions: []string{"operations"}}, true
+	case "inviteMerchantStoreCaptain":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "leaveCurrentCaptainStoreMembership":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCityStoreOperationalPolicyHistory":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "listCompanyEmployeeProfileChanges":
@@ -99,6 +115,10 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCaptainPersonalFundingTransactions":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainStoreInvitations":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainStoreMemberships":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCustomerAddresses":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerCarts":
@@ -155,6 +175,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "operator"}, permissions: []string{"operations"}}, true
 	case "readOrderStageTarget":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
+	case "recordCurrentCaptainDeliveryOutcome":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutComposition":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutIntent":

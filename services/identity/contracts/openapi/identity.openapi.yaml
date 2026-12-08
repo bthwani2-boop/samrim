@@ -163,6 +163,10 @@ components:
               - changeMerchantEmployeeProfile
               - listMerchantEmployeeProfileChanges
               - getMerchantEmployeeRegistrationAudit
+              - confirmMerchantStoreOrderHandoff
+              - completeMerchantStoreCustomerPickup
+              - inviteMerchantStoreCaptain
+              - changeMerchantStoreCaptainMembership
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - merchant
@@ -287,6 +291,13 @@ components:
               - listCurrentCaptainDispatchOffers
               - acceptCurrentCaptainDispatchOffer
               - declineCurrentCaptainDispatchOffer
+              - completeCurrentCaptainOrderPickup
+              - recordCurrentCaptainDeliveryOutcome
+              - listCurrentCaptainStoreInvitations
+              - acceptCurrentCaptainStoreInvitation
+              - declineCurrentCaptainStoreInvitation
+              - listCurrentCaptainStoreMemberships
+              - leaveCurrentCaptainStoreMembership
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - captain

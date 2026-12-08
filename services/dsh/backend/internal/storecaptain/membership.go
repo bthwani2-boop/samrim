@@ -28,6 +28,15 @@ type Membership struct {
 	UpdatedAt          time.Time `json:"updatedAt"`
 }
 
+type OpenInvitation struct {
+	InvitationID     string    `json:"invitationId"`
+	StoreID          string    `json:"storeId"`
+	InvitedByActorID string    `json:"invitedByActorId"`
+	LabelName        string    `json:"labelName"`
+	InvitedAt        time.Time `json:"invitedAt"`
+	ExpiresAt        time.Time `json:"expiresAt"`
+}
+
 func validActorID(raw string) bool {
 	if len(raw) == 0 || len(raw) > 128 {
 		return false
@@ -107,6 +116,28 @@ func (s *Store) ChangeMembership(ctx context.Context, storeID, captainActorID st
 	}
 	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)", s.schema),
 		storeID, captainActorID, expectedVersion, newStatus, actingActorID, operationID, reason)
+}
+
+func (s *Store) ListOpenInvitationsForCaptain(ctx context.Context, captainActorID string) ([]OpenInvitation, error) {
+	if !validActorID(captainActorID) {
+		return nil, errors.New("invalid captain actor id")
+	}
+	q := fmt.Sprintf(`SELECT invitation_id, store_id, invited_by_actor_id, label_name, invited_at, expires_at
+		FROM %s.open_store_captain_invitations WHERE captain_actor_id=$1 ORDER BY invited_at DESC LIMIT 50`, s.schema)
+	rows, err := s.db.QueryContext(ctx, q, captainActorID)
+	if err != nil {
+		return nil, err
+	}
+	defer rows.Close()
+	out := []OpenInvitation{}
+	for rows.Next() {
+		var inv OpenInvitation
+		if err := rows.Scan(&inv.InvitationID, &inv.StoreID, &inv.InvitedByActorID, &inv.LabelName, &inv.InvitedAt, &inv.ExpiresAt); err != nil {
+			return nil, err
+		}
+		out = append(out, inv)
+	}
+	return out, rows.Err()
 }
 
 func (s *Store) ListActiveMembershipsForCaptain(ctx context.Context, captainActorID string) ([]Membership, error) {
