@@ -29,6 +29,9 @@ $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 $cartBinary = "$binary-cart"
 $identityBinary = "$binary-identity"
 $dshServingBinary = "$binary-dsh-serving"
+$dispatchBinary = "$binary-dispatch"
+$fulfillmentBinary = "$binary-fulfillment"
+$storeCaptainBinary = "$binary-storecaptain"
 $wltBinary = "$binary-wlt"
 $nativePassed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
@@ -99,6 +102,23 @@ function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) 
         }
     }
     if (!$rootPass) { throw "Missing native owner test: $Test" }
+}
+function Invoke-DshPostgresTest([string]$Binary,[string]$Package,[string]$DatabaseEnv,[string]$Test) {
+    if ($DatabaseEnv -cnotin @('BTHWANI_DISPATCH_TEST_DATABASE_URL','BTHWANI_FULFILLMENT_TEST_DATABASE_URL','BTHWANI_STORECAPTAIN_TEST_DATABASE_URL') -or
+        $Test -cnotmatch '^Test(CaptainDispatchRealPostgres|FulfillmentCustodyAndCompletionRealPostgres|StoreCaptainMembershipRealPostgres)$') {
+        throw 'Unadmitted DSH PostgreSQL owner test'
+    }
+    if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing DSH test binary: $Test" }
+    $name = [IO.Path]::GetFileName($Binary)
+    $null = Invoke-Docker @('cp',$Binary,($container + ':/tmp/' + $name))
+    $null = Invoke-Docker @('exec',$container,'chmod','755',('/tmp/' + $name))
+    $listed = Invoke-Docker @('exec',$container,('/tmp/' + $name),'-test.list',('^' + $Test + '$'))
+    if ($listed -cne $Test) { throw "Native DSH test missing: $Test" }
+    $command = 'export BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema; export ' + $DatabaseEnv + '="host=127.0.0.1 dbname=' + $dshDb + ' user=bthwani_dsh_owner password=$PGPASSWORD sslmode=disable"; exec /tmp/' +
+        $name + ' -test.v -test.run "^' + $Test + '$" -test.count=1 -test.timeout=120s'
+    $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',$container,'sh','-ec',$command)
+    $proof | Write-Output
+    Add-NativePassEvidence $Package $Test $proof
 }
 function Assert-WltRuntimeAdmission([string]$Expected) {
     $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
@@ -350,6 +370,17 @@ try {
             if ($DockerContext -eq 'bthwani-lenovo') {
                 & $goExecutable test -mod=readonly -c -o $cartBinary ./internal/customercart
                 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cartBinary -PathType Leaf)) { throw 'Customer Cart proof compilation failed' }
+                foreach ($entry in @(
+                    @{Package='./internal/dispatch'; PackageVariable='dispatchPackage'; Binary=$dispatchBinary},
+                    @{Package='./internal/fulfillment'; PackageVariable='fulfillmentPackage'; Binary=$fulfillmentBinary},
+                    @{Package='./internal/storecaptain'; PackageVariable='storeCaptainPackage'; Binary=$storeCaptainBinary}
+                )) {
+                    $packageName = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' $entry.Package
+                    if ($LASTEXITCODE -ne 0 -or @($packageName).Count -ne 1 -or !$packageName -or $packageName -match '\s') { throw "Missing DSH test package identity: $($entry.Package)" }
+                    Set-Variable -Name $entry.PackageVariable -Value $packageName
+                    & $goExecutable test -mod=readonly -c -o $entry.Binary $entry.Package
+                    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $entry.Binary -PathType Leaf)) { throw "DSH PostgreSQL test compilation failed: $($entry.Package)" }
+                }
             }
         } finally { Pop-Location }
         Push-Location services/wlt/backend
@@ -536,6 +567,11 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     # In hosted CI the measured integration runner owns that same test;
     # the baseline, ACL, restore and connection matrix below are identical.
     if ($DockerContext -eq 'bthwani-lenovo') {
+        $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
+        $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
+        Invoke-DshPostgresTest $dispatchBinary $dispatchPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestCaptainDispatchRealPostgres'
+        Invoke-DshPostgresTest $fulfillmentBinary $fulfillmentPackage 'BTHWANI_FULFILLMENT_TEST_DATABASE_URL' 'TestFulfillmentCustodyAndCompletionRealPostgres'
+        Invoke-DshPostgresTest $storeCaptainBinary $storeCaptainPackage 'BTHWANI_STORECAPTAIN_TEST_DATABASE_URL' 'TestStoreCaptainMembershipRealPostgres'
         # Reuse the existing Customer Cart owner test and its two disposable CI
         # databases; no permanent serving connection, no additional container.
         $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_regression_owner LOGIN NOINHERIT PASSWORD '$fixturePassword';"
@@ -543,8 +579,6 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         New-Database 'bthwani_dsh_boundary_fixture' 'bthwani_dsh_regression_owner' @('bthwani_dsh_regression_owner')
         $null = Invoke-Pg 'bthwani_dsh_regression_test' $admin 'CREATE EXTENSION postgis; GRANT USAGE ON SCHEMA public TO bthwani_dsh_regression_owner;'
         Install-Baseline 'bthwani_dsh_boundary_fixture' 'dsh' 'bthwani_dsh_regression_owner' 'dsh_test_seed_boundary'
-        $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
-        $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
         $null = Invoke-Docker @('cp',$cartBinary,($container + ':/tmp/dsh-cart-proof'))
         $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-cart-proof')
         $cartTest = 'TestRealCustomerCartPostgres'
@@ -662,6 +696,9 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
         if ([IO.File]::Exists($identityBinary)) { [IO.File]::Delete($identityBinary) }
         if ([IO.File]::Exists($dshServingBinary)) { [IO.File]::Delete($dshServingBinary) }
+        if ([IO.File]::Exists($dispatchBinary)) { [IO.File]::Delete($dispatchBinary) }
+        if ([IO.File]::Exists($fulfillmentBinary)) { [IO.File]::Delete($fulfillmentBinary) }
+        if ([IO.File]::Exists($storeCaptainBinary)) { [IO.File]::Delete($storeCaptainBinary) }
         if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }

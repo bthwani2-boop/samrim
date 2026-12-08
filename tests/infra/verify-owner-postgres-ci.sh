@@ -77,8 +77,11 @@ stage_workspace() {
       ;;
     captain)
       paths=(bin/identity bin/dsh bin/identity-session.test bin/dsh-captainstanding.test
+        bin/dsh-dispatch.test bin/dsh-fulfillment.test bin/dsh-storecaptain.test
         services/identity/database/schema services/dsh/database/schema
-        services/identity/backend/internal/session services/dsh/backend/internal/captainstanding)
+        services/identity/backend/internal/session services/dsh/backend/internal/captainstanding
+        services/dsh/backend/internal/dispatch services/dsh/backend/internal/fulfillment
+        services/dsh/backend/internal/storecaptain)
       ;;
     merchant)
       paths=(bin/dsh-stores.test bin/dsh-catalog.test services/dsh/database/schema
@@ -816,6 +819,9 @@ compile_owner_test dsh ./internal/stores dsh-stores.test
 compile_owner_test dsh ./internal/policies dsh-policies.test
 compile_owner_test dsh ./internal/catalog dsh-catalog.test
 compile_owner_test dsh ./internal/captainstanding dsh-captainstanding.test
+compile_owner_test dsh ./internal/dispatch dsh-dispatch.test
+compile_owner_test dsh ./internal/fulfillment dsh-fulfillment.test
+compile_owner_test dsh ./internal/storecaptain dsh-storecaptain.test
 compile_owner_test dsh ./internal/customercart dsh-customercart.test
 compile_owner_test dsh ./internal/employees dsh-employees.test
 compile_owner_test dsh ./cmd/dsh dsh-employee-mount.test -cover
@@ -823,7 +829,7 @@ compile_owner_test wlt ./cmd/wlt wlt-wallet.test
 (cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
 (cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
 [[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
+for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-dispatch.test dsh-fulfillment.test dsh-storecaptain.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
 done
 
@@ -949,6 +955,26 @@ run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
   -e BTHWANI_CAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable"
+# Dispatch, custody and Store membership each bootstrap a separate fresh DSH
+# schema in this disposable PostgreSQL 18 stage. The PostGIS extension is
+# installed only into its non-networked, tmpfs-backed database.
+docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_dsh_captain_test \
+  -c 'CREATE EXTENSION IF NOT EXISTS postgis;'
+run_test "$current" /agent02/services/dsh/backend/internal/dispatch \
+  /agent02/bin/dsh-dispatch.test '^TestCaptainDispatchRealPostgres$' 'TestCaptainDispatchRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
+  /agent02/bin/dsh-fulfillment.test '^TestFulfillmentCustodyAndCompletionRealPostgres$' 'TestFulfillmentCustodyAndCompletionRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
+  /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_STORECAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_captain_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_captain_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 finish_stage
 
 start_stage bthwani-ci-identity-operator-pg bthwani_identity_operator_owner bthwani_identity_operator_test identity

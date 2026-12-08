@@ -386,8 +386,10 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       directories: ["services/dsh/backend/internal/stores", "services/dsh/backend/internal/policies", "services/dsh/backend/internal/catalog", "services/dsh/backend/internal/customercart"],
     },
     captain: {
-      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
-      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding"],
+      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test",
+        "bin/dsh-dispatch.test", "bin/dsh-fulfillment.test", "bin/dsh-storecaptain.test", identity, dsh],
+      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding",
+        "services/dsh/backend/internal/dispatch", "services/dsh/backend/internal/fulfillment", "services/dsh/backend/internal/storecaptain"],
     },
     merchant: {
       copies: ["bin/dsh-stores.test", "bin/dsh-catalog.test", dsh],
@@ -418,6 +420,15 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       assert.notEqual(failure.status, 0, kind + ":" + commands[index]);
       assert.deepEqual(failure.output.trim().split("\n"), commands.slice(0, index + 1), kind);
     }
+  }
+  for (const [pkg, binary, testName, databaseEnv] of [
+    ["dispatch", "dsh-dispatch.test", "TestCaptainDispatchRealPostgres", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
+    ["fulfillment", "dsh-fulfillment.test", "TestFulfillmentCustodyAndCompletionRealPostgres", "BTHWANI_FULFILLMENT_TEST_DATABASE_URL"],
+    ["storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
+  ]) {
+    assert.ok(runner.includes(`compile_owner_test dsh ./internal/${pkg} ${binary}`), `${pkg} integration binary`);
+    assert.ok(runner.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
+    assert.ok(runner.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
   }
   const unknown = fixture("unknown");
   assert.notEqual(unknown.status, 0);
