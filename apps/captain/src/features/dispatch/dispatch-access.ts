@@ -58,10 +58,13 @@ function randomOperationId(prefix: string): string {
  * offers across visits, expiry, or denial; DSH remains the sole dispatch authority. */
 export function createCaptainDispatchAccess(standing: CaptainStanding, client: CaptainDispatchClient, now?: () => number) {
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
+  const readNow = now ?? Date.now;
   let snapshot: CaptainDispatchView = checking;
   const listeners = new Set<() => void>();
+  const pendingAttempts = new Map<string, Readonly<{ operationId: string; assignmentId: string }>>();
   const lifetime = createCaptainAccessLifetime(
     () => {
+      pendingAttempts.clear();
       publish(checking);
     },
     visit => {
@@ -70,7 +73,7 @@ export function createCaptainDispatchAccess(standing: CaptainStanding, client: C
     visit => {
       void load(visit);
     },
-    now,
+    readNow,
   );
 
   function publish(next: CaptainDispatchView) {
@@ -147,8 +150,31 @@ export function createCaptainDispatchAccess(standing: CaptainStanding, client: C
     const visit = lifetime.capture();
     const prior = getSnapshot();
     if (!visit || prior.kind !== "ready" || prior.actingOfferId !== null || lifetime.busy()) return;
-    const operationId = randomOperationId(kind === "accept" ? "op-acc" : "op-dec");
-    const assignmentId = randomOperationId("assign");
+    const target = prior.offers.find(o => o.offerId === offerId);
+    if (!target) return;
+    const offerExpiry = Date.parse(target.expiresAt);
+    if (!Number.isFinite(offerExpiry) || offerExpiry <= readNow()) {
+      pendingAttempts.delete(`${kind}:${offerId}`);
+      publishReady(
+        visit,
+        Object.freeze({
+          ...prior,
+          offers: prior.offers.filter(o => o.offerId !== offerId),
+          actingOfferId: null,
+          actionFeedback: null,
+          actionError: "انتهت صلاحية هذا العرض ولم يعد قابلًا للتنفيذ.",
+        }),
+      );
+      return;
+    }
+    const attemptKey = `${kind}:${offerId}`;
+    const attempt =
+      pendingAttempts.get(attemptKey) ??
+      Object.freeze({
+        operationId: randomOperationId(kind === "accept" ? "op-acc" : "op-dec"),
+        assignmentId: randomOperationId("assign"),
+      });
+    pendingAttempts.set(attemptKey, attempt);
     void lifetime.run(visit, {
       timeout: 20_000,
       start() {
@@ -156,15 +182,16 @@ export function createCaptainDispatchAccess(standing: CaptainStanding, client: C
       },
       async task(signal) {
         if (kind === "accept") {
-          const res = await client.acceptOffer(expected, offerId, assignmentId, operationId, signal);
+          const res = await client.acceptOffer(expected, offerId, attempt.assignmentId, attempt.operationId, signal);
           if (!currentExpiry(res.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_ACCEPT_RECEIPT");
           return { expiresAt: res.expiresAt, feedback: "تم قبول العرض وإسناد المهمة بنجاح." };
         }
-        const res = await client.declineOffer(expected, offerId, operationId, signal);
+        const res = await client.declineOffer(expected, offerId, attempt.operationId, signal);
         if (!currentExpiry(res.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_DECLINE_RECEIPT");
         return { expiresAt: res.expiresAt, feedback: "تم رفض العرض." };
       },
       success(result) {
+        pendingAttempts.delete(attemptKey);
         const remaining = prior.offers.filter(o => o.offerId !== offerId);
         publishReady(
           visit,
@@ -180,6 +207,8 @@ export function createCaptainDispatchAccess(standing: CaptainStanding, client: C
         );
       },
       failure(error) {
+        const definitive = error instanceof DshPublicError && (error.status === 400 || error.status === 403 || error.status === 409);
+        if (definitive) pendingAttempts.delete(attemptKey);
         const conflict = error instanceof DshPublicError && error.status === 409;
         publishReady(
           visit,
