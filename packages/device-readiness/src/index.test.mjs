@@ -694,3 +694,73 @@ test("both device permission readers reject clock regression at receipt settleme
     }
   }
 });
+
+
+test("retired permission read cannot publish during the final clock observation", async t => {
+  let onSample = () => {};
+  t.mock.method(performance, "now", () => { onSample(); return 100; });
+  for (const make of [harness, notificationHarness]) {
+    for (const reject of [false, true]) {
+      for (const replace of [false, true]) {
+        const h = make();
+        const old = deferred();
+        const fresh = deferred();
+        const setRead = read => {
+          if (h.calls.permission === undefined) h.port.read = read;
+          else h.port.getPermission = read;
+        };
+        setRead(() => old.promise);
+        let focus = h.owner.focus(true, () => true);
+        try {
+          setRead(() => fresh.promise);
+          onSample = () => {
+            onSample = () => {};
+            focus.setActive(false);
+            if (replace) {
+              focus.dispose();
+              focus = h.owner.focus(true, () => true);
+            } else focus.setActive(true);
+          };
+          if (reject) old.reject(Error("retired native failure"));
+          else old.resolve({ granted: true, canAskAgain: true });
+          await settle();
+          assert.equal(h.calls.permission ?? h.calls.reads, 2);
+          assert.equal(h.owner.getSnapshot().kind, "checking");
+          fresh.resolve({ granted: false, canAskAgain: true });
+          await settle();
+          const next = h.owner.getSnapshot();
+          assert.equal(next.kind, "ready");
+          assert.equal(next.granted ?? next.permission, h.calls.permission === undefined ? "denied" : false);
+        } finally { onSample = () => {}; focus.dispose(); }
+      }
+    }
+  }
+});
+
+test("retired permission dispatch cannot start after its clock sample admits a successor", async t => {
+  let onSample = () => {};
+  t.mock.method(performance, "now", () => { onSample(); return 100; });
+  for (const make of [harness, notificationHarness]) {
+    const h = make();
+    const focus = h.owner.focus(true, () => true);
+    try {
+      await settle();
+      const pending = deferred();
+      if (h.calls.permission === undefined) h.port.read = () => pending.promise;
+      else h.port.getPermission = () => pending.promise;
+      // The refresh's initial clock acquisition is a native call as well:
+      // reserve its generation before it, and never dispatch the retired read.
+      onSample = () => {
+        onSample = () => {};
+        focus.setActive(false);
+        focus.setActive(true);
+      };
+      await h.owner.refresh(h.owner.getSnapshot());
+      assert.equal(h.calls.permission ?? h.calls.reads, 2);
+      assert.equal(h.owner.getSnapshot().kind, "checking");
+      pending.resolve({ granted: true, canAskAgain: true });
+      await settle();
+      assert.equal(h.owner.getSnapshot().kind, "ready");
+    } finally { onSample = () => {}; focus.dispose(); }
+  }
+});
