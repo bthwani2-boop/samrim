@@ -2197,6 +2197,35 @@ test("phone challenge preserves only a bounded Retry-After header", async () => 
   }
 });
 
+test("Identity releases irrelevant refusal bodies without reading or retrying", async () => {
+  const read = () => readVerifiedIdentitySession(origin, bearer);
+  const phone = () => issueCustomerPhoneChallenge(origin, "+967770000001");
+  const mutate = () => establishPersistentIdentitySession(origin, bearer);
+  for (const [call, status, expectedStatus, code] of [
+    [read, 418, 502, "OWNER_RESPONSE_INVALID"],
+    [read, 404, 502, "OWNER_RESPONSE_INVALID"],
+    [read, 409, 502, "OWNER_RESPONSE_INVALID"],
+    [read, 429, 502, "OWNER_RESPONSE_INVALID"],
+    [read, 500, 503, "OWNER_REQUEST_FAILED"],
+    [phone, 401, 502, "OPERATION_RESULT_UNKNOWN"],
+    [mutate, 500, 500, "OPERATION_RESULT_UNKNOWN"],
+    [mutate, 503, 503, "OPERATION_RESULT_UNKNOWN"],
+  ]) {
+    let reads = 0, cancellations = 0, calls = 0;
+    const body = new ReadableStream({
+      pull(controller) { reads++; controller.close(); },
+      cancel() { cancellations++; },
+    }, { highWaterMark: 0 });
+    await withFetch(async () => {
+      calls++;
+      return new Response(body, { status, headers: {
+        "Content-Type": "application/json", "Cache-Control": "no-store",
+      } });
+    }, () => rejectsAs(call, expectedStatus, code));
+    assert.deepEqual([reads, cancellations, calls], [0, 1, 1], String(status));
+  }
+});
+
 test("Identity preserves only rejection codes admitted by the dispatched operation", async () => {
   const read = () => readVerifiedIdentitySession(origin,bearer);
   const review = () => reviewOriginalOperatorPermissions(origin,bearer,"operator-a");

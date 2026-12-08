@@ -4,7 +4,7 @@ import type { IdentityRole } from "./identity-evidence.ts";
 import { isIdentityCredential, isOperatorActorId } from "./identity-evidence.ts";
 import { type IdentityOperatorPermission, identityOperatorPermissions } from "./operator-permission-evidence.ts";
 import { type BrowserOwnerOperation, browserOwnerOperationAdmits, browserRoleOrigin, endpoint } from "./owner-endpoint.ts";
-import { confirmedOwnerError, IdentityClientError, type Method } from "./owner-response.ts";
+import { IdentityClientError, type Method, ownerRefusal } from "./owner-response.ts";
 
 type Payload = Record<string, string | number>;
 type BrowserPayload = Payload | { ceremonyId: string; credential: Record<string, unknown>; proof?: string };
@@ -132,16 +132,19 @@ async function admit(reply: Response, expectedStatus: number, scope: RequestScop
     assertCurrent(scope);
     throw invalidReply(scope);
   }
+  // A mutation may already have committed after a server failure, and an
+  // uncontracted refusal cannot establish an outcome. Neither needs a body.
+  const refusal = scope.mutation && status >= 500 ? undefined : ownerRefusal(path, method, status, contextBound);
   let code: string | undefined;
-  try {
-    code = confirmedOwnerError(path, method, status, await receive(reply, "json", scope, authenticated && status === 401), contextBound);
-  } catch { /* An unavailable representation cannot establish a refusal. */ }
-  assertCurrent(scope);
-  // A failed owner command may already have committed. No error payload can
-  // turn a server failure into confirmed rejection or authorize replay.
-  if (scope.mutation && status >= 500) {
-    throw new IdentityClientError(status, "OPERATION_RESULT_UNKNOWN");
+  if (refusal) {
+    try {
+      code = refusal(await receive(reply, "json", scope, authenticated && status === 401));
+    } catch { /* An unavailable representation cannot establish a refusal. */ }
+  } else {
+    discardResponse(reply);
   }
+  assertCurrent(scope);
+  if (scope.mutation && status >= 500) throw new IdentityClientError(status, "OPERATION_RESULT_UNKNOWN");
   if (code !== undefined) throw new IdentityClientError(status, code, reply.headers.get("Retry-After"));
   if (status >= 500) throw new IdentityClientError(503, "OWNER_REQUEST_FAILED");
   throw invalidReply(scope);
