@@ -69,30 +69,29 @@ func mountCaptainFulfillmentRoutes(routes *http.ServeMux, db *sql.DB, schema str
 		return err
 	}
 	dispatchHandler := dispatch.NewHTTPHandler(verifier, dispatchStore)
-	routes.Handle(dispatch.CaptainActiveAssignmentPath, dispatchHandler)
-	routes.Handle(dispatch.CaptainDispatchOffersPath, dispatchHandler)
-	routes.Handle(dispatch.CaptainDispatchOffersPath+"/", dispatchHandler)
+	routes.Handle("GET "+dispatch.CaptainActiveAssignmentPath, dispatchHandler)
+	routes.Handle("GET "+dispatch.CaptainDispatchOffersPath, dispatchHandler)
+	routes.Handle("POST "+dispatch.CaptainDispatchOffersPath+"/{offerID}/accept", dispatchHandler)
+	routes.Handle("POST "+dispatch.CaptainDispatchOffersPath+"/{offerID}/decline", dispatchHandler)
 
 	fulfillmentStore, err := fulfillment.NewStore(db, schema)
 	if err != nil {
 		return err
 	}
 	fulfillmentHandler := fulfillment.NewHTTPHandler(verifier, fulfillmentStore)
-	routes.Handle("/v1/captains/me/assignments/", fulfillmentHandler)
+	routes.Handle("POST /v1/captains/me/assignments/{assignmentID}/pickup", fulfillmentHandler)
+	routes.Handle("POST /v1/captains/me/assignments/{assignmentID}/delivery-outcome", fulfillmentHandler)
 
 	membershipStore, err := storecaptain.NewStore(db, schema)
 	if err != nil {
 		return err
 	}
 	membershipHandler := storecaptain.NewHTTPHandler(verifier, membershipStore)
-	for _, path := range []string{
-		"/v1/captains/me/store-invitations",
-		"/v1/captains/me/store-invitations/",
-		"/v1/captains/me/store-memberships",
-		"/v1/captains/me/store-memberships/",
-	} {
-		routes.Handle(path, membershipHandler)
-	}
+	routes.Handle("GET /v1/captains/me/store-invitations", membershipHandler)
+	routes.Handle("POST /v1/captains/me/store-invitations/{invitationID}/accept", membershipHandler)
+	routes.Handle("POST /v1/captains/me/store-invitations/{invitationID}/decline", membershipHandler)
+	routes.Handle("GET /v1/captains/me/store-memberships", membershipHandler)
+	routes.Handle("POST /v1/captains/me/store-memberships/{storeID}/leave", membershipHandler)
 	return nil
 }
 
@@ -103,13 +102,8 @@ func mountMerchantFulfillmentRoutes(routes *http.ServeMux, db *sql.DB, schema st
 		return err
 	}
 	fulfillmentHandler := fulfillment.NewHTTPHandler(verifier, fulfillmentStore)
-	for _, path := range []string{
-		"/v1/stores/{storeID}/orders/{orderID}/handoff-confirmations",
-		"/v1/stores/{storeID}/orders/{orderID}/customer-pickup",
-	} {
-		routes.Handle("POST "+path, fulfillmentHandler)
-		routes.Handle(path, fulfillmentHandler)
-	}
+	routes.Handle("POST /v1/stores/{storeID}/orders/{orderID}/handoff-confirmations", fulfillmentHandler)
+	routes.Handle("POST /v1/stores/{storeID}/orders/{orderID}/customer-pickup", fulfillmentHandler)
 
 	membershipStore, err := storecaptain.NewStore(db, schema)
 	if err != nil {
@@ -117,8 +111,6 @@ func mountMerchantFulfillmentRoutes(routes *http.ServeMux, db *sql.DB, schema st
 	}
 	membershipHandler := storecaptain.NewHTTPHandler(verifier, membershipStore)
 	routes.Handle("POST /v1/stores/{storeID}/captain-invitations", membershipHandler)
-	routes.Handle("/v1/stores/{storeID}/captain-invitations", membershipHandler)
 	routes.Handle("PATCH /v1/stores/{storeID}/captain-memberships/{captainActorId}", membershipHandler)
-	routes.Handle("/v1/stores/{storeID}/captain-memberships/{captainActorId}", membershipHandler)
 	return nil
 }
