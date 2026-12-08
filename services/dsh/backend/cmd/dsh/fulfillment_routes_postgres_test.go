@@ -18,25 +18,15 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dispatch"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	_ "github.com/lib/pq"
 )
 
-type postgresFulfillmentIdentity struct{}
-
-func (postgresFulfillmentIdentity) actor(token string) identityaccess.VerifiedActor {
-	switch token {
-	case "captain-token":
-		return identityaccess.VerifiedActor{Subject: "captain-http", Role: identityaccess.CaptainRole}
-	case "merchant-token":
-		return identityaccess.VerifiedActor{Subject: "merchant-http", Role: identityaccess.MerchantRole}
-	default:
-		return identityaccess.VerifiedActor{}
-	}
-}
+type postgresFulfillmentIdentity map[string]identityaccess.VerifiedActor
 
 func (i postgresFulfillmentIdentity) ResolveCurrentSession(_ context.Context, token string) (identityaccess.VerifiedActor, error) {
-	actor := i.actor(token)
-	if actor.Subject == "" {
+	actor, ok := i[token]
+	if !ok {
 		return actor, identityaccess.ErrUnauthorized
 	}
 	return actor, nil
@@ -106,11 +96,17 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 		       ($1,3,'merchant-http','operation-http-prepare','START_PREPARATION','PREPARING'),
 		       ($1,4,'merchant-http','operation-http-ready','MARK_READY','READY_FOR_DISPATCH')`, orderID)
 
+	captainToken := testfixture.Bearer("fulfillment-captain")
+	merchantToken := testfixture.Bearer("fulfillment-merchant")
+	identity := postgresFulfillmentIdentity{
+		captainToken:  {Subject: "captain-http", Role: identityaccess.CaptainRole},
+		merchantToken: {Subject: "merchant-http", Role: identityaccess.MerchantRole},
+	}
 	mux := http.NewServeMux()
-	if err := mountCaptainFulfillmentRoutes(mux, db, schema, postgresFulfillmentIdentity{}); err != nil {
+	if err := mountCaptainFulfillmentRoutes(mux, db, schema, identity); err != nil {
 		t.Fatal(err)
 	}
-	if err := mountMerchantFulfillmentRoutes(mux, db, schema, postgresFulfillmentIdentity{}); err != nil {
+	if err := mountMerchantFulfillmentRoutes(mux, db, schema, identity); err != nil {
 		t.Fatal(err)
 	}
 	server := httptest.NewServer(mux)
@@ -153,17 +149,17 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 	if state, err := dispatchStore.IssueOffer(ctx, "offer-http-fulfillment", orderID, "captain-http", "batch-http", "Sana'a - Hadda", time.Now().Add(5*time.Minute).UTC()); err != nil || state != "OFFERED" {
 		t.Fatalf("seed canonical offer: state=%s err=%v", state, err)
 	}
-	listed := call(http.MethodGet, "/v1/captains/me/dispatch-offers", "captain-token", "", http.StatusOK)
+	listed := call(http.MethodGet, "/v1/captains/me/dispatch-offers", captainToken, "", http.StatusOK)
 	if !strings.Contains(fmt.Sprint(listed["items"]), "offer-http-fulfillment") || strings.Contains(fmt.Sprint(listed["items"]), "fullAddress") {
 		t.Fatalf("offer list missing expected coarse offer or exposed forbidden address: %v", listed)
 	}
-	call(http.MethodPost, "/v1/captains/me/dispatch-offers/offer-http-fulfillment/accept", "captain-token",
+	call(http.MethodPost, "/v1/captains/me/dispatch-offers/offer-http-fulfillment/accept", captainToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-accept"}`, http.StatusOK)
-	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", "merchant-token",
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusOK)
-	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", "captain-token",
+	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
 		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusOK)
-	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", "captain-token",
+	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", captainToken,
 		`{"outcome":"DELIVERED","operationId":"operation-http-delivery","proofDigest":"2222222222222222222222222222222222222222222222222222222222222222","notes":"تم التسليم"}`, http.StatusOK)
 	var outcome string
 	var assignmentCount, pickupCount int
