@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { DshPublicError } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { IdentityClientError, identitySessionClock } from "@bthwani/identity";
 import { session } from "../../../tests/operator-browser-fixture.mjs";
 import { dshCommandLifetime } from "./dsh-command-settlement.ts";
 
@@ -40,16 +40,17 @@ test("store and policy refusals admit only exact owner outcomes", () => {
 });
 
 test("operator command families never interpret a foreign owner or resource refusal as a terminal result", () => {
-  const scopes = ["store-policy", "catalog-category", "catalog-vertical", "captain-standing"];
+  const scopes = ["store-policy", "catalog-category", "catalog-vertical", "captain-standing", "stage-target"];
   const cases = [
-    [409, "OPERATIONAL_POLICY_VERSION_CONFLICT", ["conflict","unknown","unknown","unknown"]],
-    [409, "CATALOG_CATEGORY_CONFLICT", ["unknown","conflict","unknown","unknown"]],
-    [409, "CATALOG_VERTICAL_CONFLICT", ["unknown","unknown","conflict","unknown"]],
-    [409, "CAPTAIN_STANDING_VERSION_CONFLICT", ["unknown","unknown","unknown","conflict"]],
-    [404, "STORE_NOT_FOUND", ["conflict","rejected","unknown","unknown"]],
-    [400, "INVALID_REQUEST", ["unknown","rejected","rejected","rejected"]],
-    [400, "INVALID_STORE_REGISTRATION", ["rejected","unknown","unknown","unknown"]],
-    [409, "IDEMPOTENCY_KEY_REUSED", ["unknown","unknown","unknown","unknown"]],
+    [409, "OPERATIONAL_POLICY_VERSION_CONFLICT", ["conflict","unknown","unknown","unknown","unknown"]],
+    [409, "CATALOG_CATEGORY_CONFLICT", ["unknown","conflict","unknown","unknown","unknown"]],
+    [409, "CATALOG_VERTICAL_CONFLICT", ["unknown","unknown","conflict","unknown","unknown"]],
+    [409, "CAPTAIN_STANDING_VERSION_CONFLICT", ["unknown","unknown","unknown","conflict","unknown"]],
+    [404, "STORE_NOT_FOUND", ["conflict","rejected","unknown","unknown","unknown"]],
+    [400, "INVALID_REQUEST", ["unknown","rejected","rejected","rejected","rejected"]],
+    [400, "INVALID_STORE_REGISTRATION", ["rejected","unknown","unknown","unknown","unknown"]],
+    [409, "VERSION_CONFLICT", ["unknown","unknown","unknown","unknown","conflict"]],
+    [409, "IDEMPOTENCY_KEY_REUSED", ["unknown","unknown","unknown","unknown","unknown"]],
   ];
   for (const [status, code, outcomes] of cases) {
     for (const [index, scope] of scopes.entries()) {
@@ -71,7 +72,7 @@ test("all command scopes preserve the original receipt clock and earliest settle
   let mono=100;
   t.mock.timers.enable({apis:["Date"],now:start});
   t.mock.method(performance,"now",()=>mono);
-  for(const [scope,code] of [["store-policy","OPERATIONAL_POLICY_VERSION_CONFLICT"],["catalog-category","CATALOG_CATEGORY_CONFLICT"],["catalog-vertical","CATALOG_VERTICAL_CONFLICT"],["captain-standing","CAPTAIN_STANDING_VERSION_CONFLICT"]]){
+  for(const [scope,code] of [["store-policy","OPERATIONAL_POLICY_VERSION_CONFLICT"],["catalog-category","CATALOG_CATEGORY_CONFLICT"],["catalog-vertical","CATALOG_VERTICAL_CONFLICT"],["captain-standing","CAPTAIN_STANDING_VERSION_CONFLICT"],["stage-target","VERSION_CONFLICT"]]){
     mono=100;t.mock.timers.setTime(start);
     const original=session("operator-a",new Date(start+60000).toISOString());
     const lifetime=dshCommandLifetime(scope,original);
@@ -80,5 +81,71 @@ test("all command scopes preserve the original receipt clock and earliest settle
     assert.deepEqual(lifetime.refusal(new DshPublicError(409,code,start+60000)),{status:"unknown"});
     assert.equal(lifetime.current(),false);
     assert.throws(()=>lifetime.admit(start+60000),/DSH_OPERATION_EXPIRED/);
+  }
+});
+
+test("every command scope retires when the elapsed budget ends inside the Identity observation", async t => {
+  const scopes = [
+    ["store-policy", "OPERATIONAL_POLICY_VERSION_CONFLICT"],
+    ["catalog-category", "CATALOG_CATEGORY_CONFLICT"],
+    ["catalog-vertical", "CATALOG_VERTICAL_CONFLICT"],
+    ["captain-standing", "CAPTAIN_STANDING_VERSION_CONFLICT"],
+    ["stage-target", "VERSION_CONFLICT"],
+  ];
+  for (const [scope, code] of scopes) {
+    for (const phase of ["current", "dispatch", "receipt", "refusal"]) {
+      await t.test(scope + ":" + phase, child => {
+        const start = Date.now();
+        let mono = 100;
+        let wall = start;
+        let advance = false;
+        child.mock.method(performance, "now", () => mono);
+        const bound = session("operator-a", new Date(start + 60000).toISOString());
+        identitySessionClock(bound, () => {
+          if (advance) mono = 10101;
+          return wall;
+        });
+        const lifetime = dshCommandLifetime(scope, bound);
+        assert.equal(lifetime.current(), true);
+        advance = true;
+        if (phase === "current") assert.equal(lifetime.current(), false);
+        else if (phase === "dispatch") assert.throws(() => lifetime.requireCurrent(), /DSH_OPERATION_EXPIRED/);
+        else if (phase === "receipt") assert.throws(() => lifetime.admit(start + 30000), /DSH_OPERATION_EXPIRED/);
+        else assert.deepEqual(lifetime.refusal(new DshPublicError(409, code, start + 30000)), { status: "unknown" });
+        advance = false;
+        wall = start + 1;
+        assert.equal(lifetime.current(), false);
+      });
+    }
+  }
+});
+
+test("Identity observation crossing the earliest receipt bound, cancellation or reentry cannot revive a command", async t => {
+  for (const mode of ["expiry", "cancel", "reentry", "invalid-clock"]) {
+    await t.test(mode, child => {
+      const start = Date.now();
+      let mono = 100;
+      let effect = false;
+      const parent = new AbortController();
+      child.mock.method(performance, "now", () => mono);
+      const bound = session("operator-a", new Date(start + 60000).toISOString());
+      let lifetime;
+      identitySessionClock(bound, () => {
+        if (effect) {
+          effect = false;
+          if (mode === "expiry") mono += 1001;
+          if (mode === "cancel") parent.abort();
+          if (mode === "reentry") lifetime.current();
+          if (mode === "invalid-clock") return NaN;
+        }
+        return start;
+      });
+      lifetime = dshCommandLifetime("stage-target", bound, parent.signal);
+      lifetime.admit(start + 1000);
+      effect = true;
+      assert.equal(lifetime.current(), false);
+      assert.equal(lifetime.current(), false);
+      assert.deepEqual(lifetime.refusal(new DshPublicError(409, "VERSION_CONFLICT")), { status: "unknown" });
+    });
   }
 });
