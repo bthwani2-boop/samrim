@@ -111,6 +111,7 @@ disposable integration fixture applies the following baseline in order:
 | 20_permissions.sql | Restricted read projections |
 | 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
 | 40_order_wallet_reservations.sql | Allocation, release, availability and reservation-aware reversal |
+| 50_captain_cod_coverage.sql | Captain physical COD coverage, atomic hold, pre-collection release, once-only debit and reversal guard |
 
 The baseline requires the bthwani_wlt_owner identity on the isolated
 bthwani_wlt_dev database and pre-existing non-owning runtime role.

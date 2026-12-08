@@ -113,6 +113,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	apply("schema", "20_permissions.sql")
 	apply("schema", "30_commercial_agreements.sql")
 	apply("schema", "40_order_wallet_reservations.sql")
+	apply("schema", "50_captain_cod_coverage.sql")
 	t.Run("commercial agreement proposals", func(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
@@ -359,6 +360,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	prepare("funding-0002", "wallet-two", "synthetic-b", 41)
 	postPrepared("funding-0002", "wallet-two", "synthetic-b", 41)
 	t.Run("order wallet reservations", func(t *testing.T) { verifyOrderFundingReservations(t, ctx, owner, reader) })
+	t.Run("captain COD coverage", func(t *testing.T) { verifyCaptainCodCoverage(t, ctx, owner, reader) })
 	prepare("funding-0003", "wallet-one", "synthetic-c", 57)
 	const attempts = 8
 	results := make(chan error, attempts)
