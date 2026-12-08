@@ -304,34 +304,47 @@ test("actionable private rejection receipts retain bounded reading, exact refusa
   }
 });
 
-test("real loopback HTTP rejection closes the abandoned owner stream and permits a fresh request", { timeout: 5000 }, async () => {
+test("real loopback HTTP releases irrelevant or inadmissible bodies and retains actionable rejection evidence", { timeout: 5000 }, async () => {
   const { createServer } = await import("node:http");
   const { once } = await import("node:events");
   const { privateOwnerRequest } = await import("./private-owner-request.ts");
-  let closed;
-  const disconnected = new Promise(resolve => { closed = resolve; });
-  let requests = 0;
-  const server = createServer((_request, response) => {
-    requests++;
-    if (requests === 1) {
-      response.on("close", closed);
-      response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      response.write("rejected media, intentionally unfinished");
+  const abandoned = [
+    { method: "GET", status: 200, media: "text/plain", expectedStatus: 502, code: "OWNER_RESPONSE_INVALID" },
+    { method: "GET", status: 418, media: "application/json", expectedStatus: 502, code: "OWNER_RESPONSE_INVALID" },
+    { method: "PATCH", status: 503, media: "application/json", expectedStatus: 503, code: "OPERATION_RESULT_UNKNOWN" },
+  ].map(entry => ({ ...entry, disconnected: Promise.withResolvers() }));
+  const requests = [];
+  const server = createServer((request, response) => {
+    const position = requests.length;
+    requests.push(request.method);
+    const entry = abandoned[position];
+    request.resume();
+    if (entry) {
+      response.once("close", entry.disconnected.resolve);
+      response.writeHead(entry.status, { "Content-Type": entry.media, "Cache-Control": "no-store" });
+      response.write("intentionally unfinished owner body");
       return;
     }
-    response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    response.end('{"recovered":true}');
+    const conflict = position === abandoned.length;
+    response.writeHead(conflict ? 409 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end(conflict ? '{"code":"STORE_AVAILABILITY_VERSION_CONFLICT"}' : '{"recovered":true}');
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    await assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
-    const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
-    assert.notEqual(await Promise.race([disconnected, timeout]), false, "socket remained open after rejected body");
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
-    assert.equal(requests, 2);
+    const invoke = method => privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, method,
+      method === "PATCH" ? {} : undefined);
+    for (const entry of abandoned) {
+      await assert.rejects(invoke(entry.method), { status: entry.expectedStatus, code: entry.code });
+      const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
+      assert.notEqual(await Promise.race([entry.disconnected.promise, timeout]), false, "socket remained open after rejected body");
+      clearTimeout(watchdog);
+    }
+    await assert.rejects(invoke("PATCH"), { status: 409, code: "STORE_AVAILABILITY_VERSION_CONFLICT" });
+    assert.deepEqual(await invoke("GET"), { recovered: true });
+    assert.deepEqual(requests, ["GET", "GET", "PATCH", "PATCH", "GET"]);
   } finally {
     clearTimeout(watchdog);
     server.closeAllConnections();
