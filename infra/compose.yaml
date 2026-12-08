@@ -9,7 +9,8 @@ x-logging: &logging
     max-file: "3"
 
 x-owner: &owner
-  restart: unless-stopped
+  # A failed owner admission is not a transient restart signal.
+  restart: "no"
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]
@@ -47,10 +48,6 @@ services:
       context: ../services/identity
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/identity
     depends_on:
       postgres:
         condition: service_healthy
@@ -102,10 +99,6 @@ services:
       context: ../services/dsh
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/dsh
     depends_on:
       postgres:
         condition: service_healthy
@@ -154,10 +147,6 @@ services:
       context: ../services/wlt
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/wlt
     depends_on:
       postgres:
         condition: service_healthy
