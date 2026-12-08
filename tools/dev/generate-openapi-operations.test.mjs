@@ -102,7 +102,7 @@ test("Identity access, refresh and owner-grant expiry share the producer's exact
     };
     visit(doc);
   }
-  assert.equal(count, 8);
+  assert.equal(count, 9);
 });
 
 test("DSH employee Store paths use the canonical PublicId schema", () => {
@@ -245,6 +245,8 @@ const retainedOperations = {
     ["updateStoreOperationalAvailability", "PATCH", "/v1/stores/{storeID}/availability"],
   ],
   wlt: [
+    ["getCurrentCaptainCodCoverage", "GET", "/v1/captains/me/cod-coverage"],
+    ["getCurrentCaptainCodHold", "GET", "/v1/captains/me/cod-holds/{assignmentID}"],
     ["getCurrentCustomerOrderPaymentAllocation", "GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}"],
     ["getCurrentCustomerWalletBalance", "GET", "/v1/wallets/me"],
     ["getCurrentCaptainPersonalFundingBalance", "GET", "/v1/captains/me/personal-funding"],

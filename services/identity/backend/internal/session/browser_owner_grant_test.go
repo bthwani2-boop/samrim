@@ -63,6 +63,8 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"getCurrentCustomerOrderPaymentAllocation", []string{"customer"}},
 		{"getCurrentCaptainPersonalFundingBalance", []string{"captain"}},
 		{"listCurrentCaptainPersonalFundingTransactions", []string{"captain"}},
+		{"getCurrentCaptainCodCoverage", []string{"captain"}},
+		{"getCurrentCaptainCodHold", []string{"captain"}},
 		{"getCityStoreOperationalPolicy", []string{"operator"}},
 		{"replaceCityStoreOperationalPolicy", []string{"operator"}},
 		{"listCityStoreOperationalPolicyHistory", []string{"operator"}},

@@ -36,7 +36,7 @@ function operationPolicy(method: FinancialMethod, path: string): OperationPolicy
     if (expected.every((part, index) => {
       const value = segments[index];
       if (part === "{storeID}") return isPublicId(value);
-      if (part === "{checkoutID}") return fundingIdValid(value);
+      if (part === "{checkoutID}" || part === "{assignmentID}") return fundingIdValid(value);
       return part === value;
     })) return { role: wltBrowserGrantRoles[operation][0],
       ...(operation === "listCurrentCaptainPersonalFundingTransactions" || operation === "listCurrentCustomerWalletTransactions" ? {cursor:true} : {}) };

@@ -133,6 +133,8 @@ components:
             enum:
               - getCurrentCaptainPersonalFundingBalance
               - listCurrentCaptainPersonalFundingTransactions
+              - getCurrentCaptainCodCoverage
+              - getCurrentCaptainCodHold
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - captain

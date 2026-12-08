@@ -1,11 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"strings"
 	"sync"
 	"testing"
+	"time"
+
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
 )
 
 // Isolated WLT owner proof for Captain physical COD coverage, atomic hold,
@@ -248,5 +257,59 @@ func verifyCaptainCodCoverage(t *testing.T, ctx context.Context, owner, reader *
 		t.Fatal("funding reversal succeeded after COD debit")
 	} else {
 		assertSQLState(t, err, "23514")
+	}
+
+	// Prove real HTTP readback via wallet.NewHandler against live PostgreSQL 18 views
+	// (debited state, released state, cross-actor non-disclosure, and zero-funding Captain).
+	tokenA := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{7}, 32))
+	tokenB := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{8}, 32))
+	identityStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		actor := captain
+		if r.Header.Get("Authorization") == "Bearer "+tokenB {
+			actor = inactiveCaptain
+		}
+		fmt.Fprintf(w, `{"actorId":%q,"role":"captain","sessionExpiresAt":%q}`, actor, time.Now().Add(time.Minute).UTC().Format(time.RFC3339Nano))
+	}))
+	defer identityStub.Close()
+	dshStub := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(200) }))
+	defer dshStub.Close()
+	handler, err := wallet.NewHandler(reader, identityStub.URL, dshStub.URL, false, "", "")
+	if err != nil {
+		t.Fatalf("NewHandler: %v", err)
+	}
+	getJSON := func(bearer, path string) map[string]any {
+		t.Helper()
+		req := httptest.NewRequest(http.MethodGet, path, nil)
+		req.Header.Set("Authorization", "Bearer "+bearer)
+		rec := httptest.NewRecorder()
+		handler.ServeHTTP(rec, req)
+		if rec.Code != 200 {
+			t.Fatalf("GET %s: status=%d body=%s", path, rec.Code, rec.Body.String())
+		}
+		var out map[string]any
+		if err := json.Unmarshal(rec.Body.Bytes(), &out); err != nil {
+			t.Fatalf("GET %s json: %v", path, err)
+		}
+		return out
+	}
+	covA := getJSON(tokenA, "/v1/captains/me/cod-coverage")
+	if covA["postedPersonalFundingYer"] != "1000" || covA["activeCodHoldYer"] != "0" ||
+		covA["debitedCodYer"] != "600" || covA["availableCodCoverYer"] != "400" {
+		t.Fatalf("unexpected HTTP COD coverage for active captain: %+v", covA)
+	}
+	covB := getJSON(tokenB, "/v1/captains/me/cod-coverage")
+	if covB["postedPersonalFundingYer"] != "0" || covB["availableCodCoverYer"] != "0" {
+		t.Fatalf("unexpected HTTP COD coverage for zero-funding captain: %+v", covB)
+	}
+	holdA := getJSON(tokenA, "/v1/captains/me/cod-holds/"+winner)
+	holdObj, ok := holdA["hold"].(map[string]any)
+	if !ok || holdObj["state"] != "DEBITED" || holdObj["cashYer"] != "600" {
+		t.Fatalf("unexpected HTTP COD hold readback for owner: %+v", holdA)
+	}
+	holdForeign := getJSON(tokenB, "/v1/captains/me/cod-holds/"+winner)
+	if holdForeign["hold"] != nil {
+		t.Fatalf("foreign captain observed another captain's COD hold: %+v", holdForeign)
 	}
 }

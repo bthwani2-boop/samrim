@@ -13,10 +13,10 @@ export function createCaptainWalletReaders(session: CaptainSessionView, familyId
     read(expected: CaptainStanding, signal: AbortSignal) {
       return withCurrentBrowserCaptain(signal, expected, original, familyId, false, async initiating => {
         const wallet = createBrowserWallet(identityOrigin, wltOrigin, initiating);
-        const [balance, history] = await Promise.all([wallet.captainFunding(signal), wallet.history(signal)]);
+        const [coverage, history] = await Promise.all([wallet.captainCodCoverage(signal), wallet.history(signal)]);
         return {
-          value: { actorId: initiating.actorId, balance: balance.value, history: history.value },
-          expiresAt: Math.min(balance.expiresAt, history.expiresAt),
+          value: { actorId: initiating.actorId, coverage: coverage.value, history: history.value },
+          expiresAt: Math.min(coverage.expiresAt, history.expiresAt),
         };
       });
     },

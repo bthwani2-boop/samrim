@@ -147,6 +147,8 @@ const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}", "getCurrentCustomerOrderPaymentAllocation"],
   ["GET", "/v1/captains/me/personal-funding", "getCurrentCaptainPersonalFundingBalance"],
   ["GET", "/v1/captains/me/personal-funding/transactions", "listCurrentCaptainPersonalFundingTransactions"],
+  ["GET", "/v1/captains/me/cod-coverage", "getCurrentCaptainCodCoverage"],
+  ["GET", "/v1/captains/me/cod-holds/{assignmentID}", "getCurrentCaptainCodHold"],
 ].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
   [JSON.stringify(["GET", "/v1/browser/operators/{actorId}/permissions", "reviewBrowserOriginalOperatorPermissions"]), [{ BrowserOperatorAccess: [] }]],

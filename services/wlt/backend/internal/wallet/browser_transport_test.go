@@ -137,6 +137,8 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 		{customer, "/v1/wallets/me/order-payment-allocations/checkout-0001", "customer", "getCurrentCustomerOrderPaymentAllocation"},
 		{captain, "/v1/captains/me/personal-funding", "captain", "getCurrentCaptainPersonalFundingBalance"},
 		{captain, "/v1/captains/me/personal-funding/transactions", "captain", "listCurrentCaptainPersonalFundingTransactions"},
+		{captain, "/v1/captains/me/cod-coverage", "captain", "getCurrentCaptainCodCoverage"},
+		{captain, "/v1/captains/me/cod-holds/assign-0001", "captain", "getCurrentCaptainCodHold"},
 	} {
 		for _, mode := range []string{"valid", "wrong-operation", "wrong-role", "revoked", "foreign-origin", "native", "preflight"} {
 			t.Run(tc.operation+"/"+mode, func(t *testing.T) {
@@ -195,6 +197,28 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 							t.Fatal("foreign funding")
 						}
 						return "7", nil
+					})
+				mountCaptainCodReadRoutes(mux, fixtureOwnerPeers(t, peer.URL).identity,
+					func(_ context.Context, a string) (captainCodCoverage, error) {
+						reads++
+						if a != "actor-a" {
+							t.Fatal("foreign COD coverage")
+						}
+						return captainCodCoverage{
+							ActorID:                  a,
+							Currency:                 "YER",
+							PostedPersonalFundingYER: "1000",
+							ActiveCodHoldYER:         "300",
+							DebitedCodYER:            "200",
+							AvailableCodCoverYER:     "500",
+						}, nil
+					},
+					func(_ context.Context, a, assignment string) (captainCodHoldReadback, error) {
+						reads++
+						if a != "actor-a" || assignment != "assign-0001" {
+							t.Fatal("foreign COD hold")
+						}
+						return captainCodHoldReadback{ActorID: a, AssignmentID: assignment}, nil
 					})
 				origins, err := parseBrowserOrigins(customer + "," + captain)
 				if err != nil {

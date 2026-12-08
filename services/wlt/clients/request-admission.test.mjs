@@ -16,6 +16,8 @@ const cases = [
   ["getCurrentCustomerOrderPaymentAllocation", "customer", "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001", false],
   ["getCurrentCaptainPersonalFundingBalance", "captain", "GET", "/v1/captains/me/personal-funding", false],
   ["listCurrentCaptainPersonalFundingTransactions", "captain", "GET", "/v1/captains/me/personal-funding/transactions", true],
+  ["getCurrentCaptainCodCoverage", "captain", "GET", "/v1/captains/me/cod-coverage", false],
+  ["getCurrentCaptainCodHold", "captain", "GET", "/v1/captains/me/cod-holds/assign-0001", false],
   ["getOwnedMerchantCommercialAgreementReview", "merchant", "GET", "/v1/merchants/stores/store-a/commercial-agreement", false],
   ["getOperatorCommercialAgreementReview", "operator", "GET", "/v1/operators/stores/store-a/commercial-agreement", false],
   ["recordIsolatedMerchantAgreementDecision", "merchant", "POST", "/v1/merchants/stores/store-a/commercial-agreement/decisions", false],

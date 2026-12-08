@@ -1,18 +1,18 @@
 import { type CaptainStanding, captainStandingFrom } from "@bthwani/dsh";
 import {
-  type CaptainPersonalFundingBalance, type FundingHistory,
-  mergeFundingHistory, parseCaptainPersonalFundingBalance, parseFundingHistory,
+  type CaptainCodCoverage, type FundingHistory,
+  mergeFundingHistory, parseCaptainCodCoverage, parseFundingHistory,
   reconcileFundingHistory, WltReadError,
 } from "@bthwani/wlt";
 import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
 
-type WalletReadback = Readonly<{ actorId: string; balance: CaptainPersonalFundingBalance; history: FundingHistory }>;
+type WalletReadback = Readonly<{ actorId: string; coverage: CaptainCodCoverage; history: FundingHistory }>;
 type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
 type Reader = (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<WalletReadback>>;
 type PageReader = (expected: CaptainStanding, cursor: string, signal: AbortSignal) => Promise<Receipt<FundingHistory>>;
 type Ready = Readonly<{
   kind: "ready";
-  balance: CaptainPersonalFundingBalance;
+  coverage: CaptainCodCoverage;
   history: FundingHistory;
   expiresAt: number;
   refreshing: boolean;
@@ -70,15 +70,15 @@ export function createCaptainWalletAccess(standing: CaptainStanding, read: Reade
       async task(signal) {
         const result = await read(expected, signal);
         signal.throwIfAborted();
-        const balance = parseCaptainPersonalFundingBalance(result.value.balance);
+        const coverage = parseCaptainCodCoverage(result.value.coverage);
         const history = parseFundingHistory(result.value.history);
-        if (result.value.actorId !== expected.actorId || balance.actorId !== expected.actorId ||
+        if (result.value.actorId !== expected.actorId || coverage.actorId !== expected.actorId ||
             history.actorId !== expected.actorId || !currentExpiry(result.expiresAt)) throw new WltReadError(502);
         const reconciled = previous.kind === "ready"
           ? reconcileFundingHistory(previous.history, history, currentExpiry(previous.expiresAt))
           : { history, retained: false };
         return {
-          balance, history: reconciled.history,
+          coverage, history: reconciled.history,
           expiresAt: reconciled.retained && previous.kind === "ready"
             ? Math.min(previous.expiresAt, result.expiresAt) : result.expiresAt,
         };

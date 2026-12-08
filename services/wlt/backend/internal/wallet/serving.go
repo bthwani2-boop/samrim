@@ -62,6 +62,18 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			return posted, err
 		})
 	})
+	mountCaptainCodReadRoutes(mux, peers.identity,
+		func(ctx context.Context, actorID string) (captainCodCoverage, error) {
+			return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (captainCodCoverage, error) {
+				return readCaptainCodCoverage(ctx, tx, actorID)
+			})
+		},
+		func(ctx context.Context, actorID, assignmentID string) (captainCodHoldReadback, error) {
+			return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (captainCodHoldReadback, error) {
+				return readCaptainCodHold(ctx, tx, actorID, assignmentID)
+			})
+		},
+	)
 	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)

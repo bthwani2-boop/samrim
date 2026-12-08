@@ -164,6 +164,7 @@ const (
 	walletTargetHistory
 	walletTargetStore
 	walletTargetCheckout
+	walletTargetAssignment
 )
 
 func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
@@ -181,6 +182,10 @@ func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
 		}
 	case walletTargetCheckout:
 		if !financialIDPattern.MatchString(r.PathValue("checkoutID")) {
+			return nil, false
+		}
+	case walletTargetAssignment:
+		if !financialIDPattern.MatchString(r.PathValue("assignmentID")) {
 			return nil, false
 		}
 	default:

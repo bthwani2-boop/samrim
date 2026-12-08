@@ -58,18 +58,31 @@ for (const role of ["customer", "captain"]) {
       if (mode === "denied") return json({ error: "UNAUTHORIZED" }, 401, { "WWW-Authenticate": 'Bearer realm="wlt"' });
       if (address === wallet + path + "/transactions") return json(page);
       if (address === wallet + "/v1/wallets/me/order-payment-allocations/" + checkoutId) return json(allocation);
+      if (address === wallet + "/v1/captains/me/cod-coverage") return json(codCoverage);
+      if (address === wallet + "/v1/captains/me/cod-holds/assign-0001") return json(codHold);
       assert.equal(address, wallet + path);
       return json(mode === "foreign" ? { ...balance, actorId: "actor-b" } : balance);
     });
     const owner = createBrowserWallet(identity, wallet, session);
+    const codCoverage = { actorId: "actor-a", currency: "YER", postedPersonalFundingYer: "1000", activeCodHoldYer: "300", debitedCodYer: "200", availableCodCoverYer: "500" };
+    const codHold = { actorId: "actor-a", assignmentId: "assign-0001", hold: { orderId: "order-0001", storeId: "store-a", relationshipRevision: 2, orderTotalYer: "999", cashYer: "300", currency: "YER", state: "HELD" } };
     const read = () => role === "customer" ? owner.customerBalance(signal()) : owner.captainFunding(signal());
     assert.deepEqual((await read()).value, balance);
     assert.deepEqual((await owner.history(signal())).value, page);
-    if (role === "customer") assert.deepEqual((await owner.customerAllocation(signal(), checkoutId)).value, allocation);
-    else assert.throws(() => owner.customerAllocation(signal(), checkoutId), { status: 403 });
+    if (role === "customer") {
+      assert.deepEqual((await owner.customerAllocation(signal(), checkoutId)).value, allocation);
+      assert.throws(() => owner.captainCodCoverage(signal()), { status: 403 });
+      assert.throws(() => owner.captainCodHold(signal(), "assign-0001"), { status: 403 });
+    } else {
+      assert.throws(() => owner.customerAllocation(signal(), checkoutId), { status: 403 });
+      assert.deepEqual((await owner.captainCodCoverage(signal())).value, codCoverage);
+      assert.deepEqual((await owner.captainCodHold(signal(), "assign-0001")).value, codHold);
+    }
     assert.throws(() => owner.history(signal(), "bad"), { status: 400 });
     assert.throws(() => role === "customer" ? owner.captainFunding(signal()) : owner.customerBalance(signal()), { status: 403 });
-    assert.deepEqual(operations, role === "customer" ? ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"] : ["getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions"]);
+    assert.deepEqual(operations, role === "customer"
+      ? ["getCurrentCustomerWalletBalance", "listCurrentCustomerWalletTransactions", "getCurrentCustomerOrderPaymentAllocation"]
+      : ["getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions", "getCurrentCaptainCodCoverage", "getCurrentCaptainCodHold"]);
     mode = "disabled";
     await assert.rejects(read(), { name: "IdentityClientError", status: 503, code: "OWNER_UNAVAILABLE" });
     enabled = true;
@@ -187,6 +200,20 @@ test("Native and Web wallet reads share the five exact actor and resource-bound 
         local: () => sdk.readCurrentCustomerOrderPaymentAllocation(host,native,actorId,checkoutId,signal()),
         web: () => browser.customerAllocation(signal(),checkoutId),
       });
+      else cases.push(
+        {
+          operation: "getCurrentCaptainCodCoverage", path: "/v1/captains/me/cod-coverage",
+          value: { actorId, currency: "YER", postedPersonalFundingYer: "9007199254740993", activeCodHoldYer: "1", debitedCodYer: "2", availableCodCoverYer: "9007199254740990" },
+          local: () => sdk.readCurrentCaptainCodCoverage(host, native, actorId, signal()),
+          web: () => browser.captainCodCoverage(signal()),
+        },
+        {
+          operation: "getCurrentCaptainCodHold", path: "/v1/captains/me/cod-holds/assign-0001",
+          value: { actorId, assignmentId: "assign-0001", hold: { orderId: "order-0001", storeId: "store-a", relationshipRevision: 3, orderTotalYer: "9007199254740993", cashYer: "1", currency: "YER", state: "HELD" } },
+          local: () => sdk.readCurrentCaptainCodHold(host, native, actorId, "assign-0001", signal()),
+          web: () => browser.captainCodHold(signal(), "assign-0001"),
+        },
+      );
       let active, value, calls = 0, grants = 0;
       t.mock.method(globalThis, "fetch", async (raw, init) => {
         const address = String(raw);

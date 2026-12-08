@@ -85,6 +85,7 @@ func TestAllContainerGrantOperationsUsePrivateTLSWithoutFallback(t *testing.T) {
 	operations := []struct{ role, operation string }{
 		{"customer", "getCurrentCustomerWalletBalance"}, {"customer", "listCurrentCustomerWalletTransactions"}, {"customer", "getCurrentCustomerOrderPaymentAllocation"},
 		{"captain", "getCurrentCaptainPersonalFundingBalance"}, {"captain", "listCurrentCaptainPersonalFundingTransactions"},
+		{"captain", "getCurrentCaptainCodCoverage"}, {"captain", "getCurrentCaptainCodHold"},
 		{"merchant", string(merchantReview)}, {"merchant", string(merchantDecision)},
 		{"operator", string(financeReview)}, {"operator", string(financeProposal)}, {"operator", string(financeDecision)},
 	}

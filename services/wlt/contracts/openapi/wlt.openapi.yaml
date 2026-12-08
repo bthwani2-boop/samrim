@@ -12,6 +12,10 @@ paths:
     $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding'
   /v1/captains/me/personal-funding/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding~1transactions'
+  /v1/captains/me/cod-coverage:
+    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1cod-coverage'
+  /v1/captains/me/cod-holds/{assignmentID}:
+    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1cod-holds~1{assignmentID}'
   /v1/wallets/me/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me~1transactions'
   /v1/wallets/me/order-payment-allocations/{checkoutID}:
@@ -89,6 +93,46 @@ components:
         postedPersonalFundingYer:
           $ref: '#/components/schemas/NonnegativeAggregateYer'
           description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
+    CaptainCodCoverage:
+      type: object
+      additionalProperties: false
+      required: [actorId, currency, postedPersonalFundingYer, activeCodHoldYer, debitedCodYer, availableCodCoverYer]
+      description: Exact whole-YER Captain physical COD coverage snapshot derived by WLT. Posted personal funding equals active COD holds plus debited COD collections plus available COD cover; distinct from earnings, settlement, and withdrawal entitlement.
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        postedPersonalFundingYer:
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
+        activeCodHoldYer:
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
+        debitedCodYer:
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
+        availableCodCoverYer:
+          $ref: '#/components/schemas/NonnegativeAggregateYer'
+    CaptainCodHoldReadback:
+      type: object
+      additionalProperties: false
+      required: [actorId, assignmentId, hold]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        assignmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        hold:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/CaptainCodHold' }
+    CaptainCodHold:
+      type: object
+      additionalProperties: false
+      required: [orderId, storeId, relationshipRevision, orderTotalYer, cashYer, currency, state]
+      description: Exact actor-scoped Captain physical COD hold, release, or once-only collection debit evidence. Cash is positive and never exceeds the confirmed order total.
+      properties:
+        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        storeId: { $ref: '#/components/schemas/StoreId' }
+        relationshipRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        orderTotalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        cashYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [HELD, RELEASED, DEBITED] }
     FinancialUtcInstant:
       type: string
       format: date-time

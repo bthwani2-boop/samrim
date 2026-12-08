@@ -43,6 +43,10 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "getCompanyEmployeeRegistrationAudit":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
+	case "getCurrentCaptainCodCoverage":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "getCurrentCaptainCodHold":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainPersonalFundingBalance":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainStanding":

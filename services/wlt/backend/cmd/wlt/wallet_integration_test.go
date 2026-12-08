@@ -360,7 +360,6 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	prepare("funding-0002", "wallet-two", "synthetic-b", 41)
 	postPrepared("funding-0002", "wallet-two", "synthetic-b", 41)
 	t.Run("order wallet reservations", func(t *testing.T) { verifyOrderFundingReservations(t, ctx, owner, reader) })
-	t.Run("captain COD coverage", func(t *testing.T) { verifyCaptainCodCoverage(t, ctx, owner, reader) })
 	prepare("funding-0003", "wallet-one", "synthetic-c", 57)
 	const attempts = 8
 	results := make(chan error, attempts)
@@ -956,6 +955,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	t.Run("historical funding status FR8", func(t *testing.T) {
 		verifyHistoricalFundingStatus(t, ctx, owner, reader, identity, sandboxDSN, origin, two, captain, session)
 	})
+	t.Run("captain COD coverage", func(t *testing.T) { verifyCaptainCodCoverage(t, ctx, owner, reader) })
 	if !t.Failed() {
 		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 	}

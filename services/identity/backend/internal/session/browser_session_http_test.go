@@ -289,7 +289,7 @@ func testBrowserOwnerPostgres(t *testing.T) {
 		h.ServeHTTP(w, r)
 		return w
 	}
-	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions"} {
+	for _, operation := range []string{"listCurrentActorNotifications", "markCurrentActorNotificationRead", "getCurrentCaptainPersonalFundingBalance", "listCurrentCaptainPersonalFundingTransactions", "getCurrentCaptainCodCoverage", "getCurrentCaptainCodHold"} {
 		var receipt struct{ Grant string }
 		w := captainRead("POST", BrowserOwnerGrantPath, captainContext, operation, captainCookies)
 		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &receipt) != nil || receipt.Grant == "" || len(w.Result().Cookies()) != 0 {
