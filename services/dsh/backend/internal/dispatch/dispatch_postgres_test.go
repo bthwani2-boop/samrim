@@ -204,6 +204,54 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 		}
 	})
 
+	// Derived outcomes must not share the caller's command namespace. A
+	// valid decline can otherwise reserve the synthetic ID of a later
+	// unrelated acceptance; long commands can also share a truncated prefix.
+	t.Run("automatic outcomes have independent causal identities", func(t *testing.T) {
+		exec(`INSERT INTO __SCHEMA__.captain_standing(actor_id,status,version,changed_by_actor,change_reason)
+			VALUES ('captain-c','APPROVED',2,'operator-1','approved'),('captain-d','APPROVED',2,'operator-1','approved')`)
+		poisonOrder := seedOrder("55555555555555555555555555555555", "BTHWANI_CAPTAIN", true)
+		firstOrder := seedOrder("66666666666666666666666666666666", "BTHWANI_CAPTAIN", true)
+		secondOrder := seedOrder("77777777777777777777777777777777", "BTHWANI_CAPTAIN", true)
+		prefix := strings.Repeat("x", 100)
+		poisonID := "sup-" + prefix + "-1"
+		issue := func(id, order, actor, batch string) {
+			t.Helper()
+			if state, err := store.IssueOffer(ctx, id, order, actor, batch, "Sana'a - Hadda", future); err != nil || state != "OFFERED" {
+				t.Fatalf("issue %s: %s %v", id, state, err)
+			}
+		}
+		issue("offer-poison-01", poisonOrder, "captain-d", "batch-poison")
+		if state, err := store.DeclineOffer(ctx, "offer-poison-01", "captain-d", poisonID); err != nil || state != "DECLINED" {
+			t.Fatalf("valid caller operation: %s %v", state, err)
+		}
+		for _, scenario := range []struct{ order, suffix string }{
+			{firstOrder, "first"}, {secondOrder, "second"},
+		} {
+			win, lose := "offer-winner-"+scenario.suffix, "offer-loser-"+scenario.suffix
+			assignment, operation := "assign-"+scenario.suffix, prefix+"-"+scenario.suffix
+			issue(win, scenario.order, "captain-c", "batch-"+scenario.suffix)
+			issue(lose, scenario.order, "captain-d", "batch-"+scenario.suffix)
+			if state, err := store.AcceptOffer(ctx, win, "captain-c", assignment, operation); err != nil || state != "ASSIGNED" {
+				t.Fatalf("valid acceptance collided with an unrelated command: %s %v", state, err)
+			}
+			if state, err := store.AcceptOffer(ctx, win, "captain-c", assignment, operation); err != nil || state != "REPLAYED" {
+				t.Fatalf("accept replay: %s %v", state, err)
+			}
+			var kind, causedBy string
+			var commandID sql.NullString
+			if err := db.QueryRowContext(ctx, "SELECT outcome,operation_id,caused_by_assignment_id FROM "+schema+".dispatch_offer_outcomes WHERE offer_id=$1", lose).Scan(&kind, &commandID, &causedBy); err != nil || kind != "SUPERSEDED" || commandID.Valid || causedBy != assignment {
+				t.Fatalf("derived outcome not bound solely to winning assignment: kind=%s command=%+v cause=%s err=%v", kind, commandID, causedBy, err)
+			}
+			if state, err := store.ReleaseAssignment(ctx, assignment, "operator-1", "release-"+scenario.suffix, "test recovery"); err != nil || state != "RELEASED" {
+				t.Fatalf("release: %s %v", state, err)
+			}
+		}
+		if state, err := store.DeclineOffer(ctx, "offer-poison-01", "captain-d", poisonID); err != nil || state != "REPLAYED" {
+			t.Fatalf("original caller operation changed: %s %v", state, err)
+		}
+	})
+
 	// 1. Mode, readiness, and standing gates.
 	if _, err := store.IssueOffer(ctx, "offer-not-ready", orderNotReady, "captain-a", "batch-0001", "Sana'a - Al-Sabeen", future); err == nil {
 		t.Fatal("non-ready order admitted offer")

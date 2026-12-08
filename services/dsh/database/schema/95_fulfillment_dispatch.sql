@@ -21,9 +21,16 @@ CREATE INDEX idx_dispatch_offers_captain ON __SCHEMA__.dispatch_offers(captain_a
 CREATE TABLE __SCHEMA__.dispatch_offer_outcomes (
     offer_id text PRIMARY KEY REFERENCES __SCHEMA__.dispatch_offers(offer_id) ON DELETE RESTRICT,
     outcome text NOT NULL CHECK (outcome IN ('ACCEPTED', 'DECLINED', 'EXPIRED', 'SUPERSEDED')),
-    operation_id text NOT NULL UNIQUE CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    -- A caller command and an automatic consequence have different identities.
+    -- The latter is identified by this offer's PK and its actual winning assignment.
+    operation_id text UNIQUE CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    caused_by_assignment_id text,
     acting_actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(acting_actor_id)),
-    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at))
+    recorded_at timestamptz NOT NULL DEFAULT clock_timestamp() CHECK (isfinite(recorded_at)),
+    CHECK (
+        (outcome IN ('ACCEPTED','DECLINED') AND operation_id IS NOT NULL AND caused_by_assignment_id IS NULL)
+        OR (outcome IN ('EXPIRED','SUPERSEDED') AND operation_id IS NULL AND caused_by_assignment_id IS NOT NULL)
+    )
 );
 
 CREATE TABLE __SCHEMA__.delivery_assignments (
@@ -37,6 +44,10 @@ CREATE TABLE __SCHEMA__.delivery_assignments (
 );
 CREATE INDEX idx_delivery_assignments_order ON __SCHEMA__.delivery_assignments(order_id);
 CREATE INDEX idx_delivery_assignments_captain ON __SCHEMA__.delivery_assignments(captain_actor_id);
+
+ALTER TABLE __SCHEMA__.dispatch_offer_outcomes
+    ADD CONSTRAINT dispatch_outcome_cause_assignment
+    FOREIGN KEY (caused_by_assignment_id) REFERENCES __SCHEMA__.delivery_assignments(assignment_id) ON DELETE RESTRICT;
 
 CREATE TABLE __SCHEMA__.delivery_assignment_releases (
     assignment_id text PRIMARY KEY REFERENCES __SCHEMA__.delivery_assignments(assignment_id) ON DELETE RESTRICT,
@@ -175,8 +186,6 @@ DECLARE
     prior_assign __SCHEMA__.delivery_assignments%ROWTYPE;
     captain_status text;
     decision_at timestamptz;
-    losing record;
-    sup_idx integer := 0;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'dispatch accept requires read committed' USING ERRCODE = '25000';
@@ -232,20 +241,18 @@ BEGIN
     ) VALUES (
         p_assignment_id, offer_row.order_id, p_offer_id, p_captain_actor_id, p_operation_id, p_captain_actor_id, decision_at
     );
-    -- Resolve other offers at the same decision time; already expired offers
-    -- cannot become live losing offers retrospectively.
-    FOR losing IN
-        SELECT o.offer_id, o.expires_at FROM __SCHEMA__.dispatch_offers o
-        WHERE o.order_id = offer_row.order_id
-          AND o.offer_id <> p_offer_id
-          AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.dispatch_offer_outcomes oc WHERE oc.offer_id = o.offer_id)
-        ORDER BY o.offer_id
-    LOOP
-        sup_idx := sup_idx + 1;
-        INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id, recorded_at)
-        VALUES (losing.offer_id, CASE WHEN losing.expires_at <= decision_at THEN 'EXPIRED' ELSE 'SUPERSEDED' END,
-            'sup-' || left(p_operation_id, 100) || '-' || sup_idx::text, p_captain_actor_id, decision_at);
-    END LOOP;
+    -- Resolve siblings in one set operation at the same decision time.
+    -- The immutable winning assignment is their causal identity, not a
+    -- fabricated caller command ID or a truncation of another command.
+    INSERT INTO __SCHEMA__.dispatch_offer_outcomes(
+        offer_id, outcome, caused_by_assignment_id, acting_actor_id, recorded_at
+    )
+    SELECT o.offer_id, CASE WHEN o.expires_at <= decision_at THEN 'EXPIRED' ELSE 'SUPERSEDED' END,
+        p_assignment_id, p_captain_actor_id, decision_at
+    FROM __SCHEMA__.dispatch_offers o
+    WHERE o.order_id = offer_row.order_id
+      AND o.offer_id <> p_offer_id
+      AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.dispatch_offer_outcomes oc WHERE oc.offer_id = o.offer_id);
     RETURN 'ASSIGNED';
 END;
 $accept$;
