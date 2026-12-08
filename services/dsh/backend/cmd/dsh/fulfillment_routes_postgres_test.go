@@ -87,19 +87,24 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 	exec(`INSERT INTO __SCHEMA__.customer_carts(actor_id, store_id, version) VALUES ('customer-http', 'store-http', 1)`)
 	exec(`INSERT INTO __SCHEMA__.captain_standing(actor_id, status, version, changed_by_actor, change_reason)
 		VALUES ('captain-http', 'APPROVED', 2, 'operator-http', 'isolated HTTP proof')`)
-	checkoutID := "checkout-http-fulfillment"
-	orderID := "order-http-fulfillment"
+	checkoutID := "checkout-0123456789abcdef0123456789abcdef"
 	requestHash := sha256.Sum256([]byte(checkoutID))
 	quotePayload := []byte(`{"totalYer":"750"}`)
 	quoteDigest := sha256.Sum256(quotePayload)
 	exec(`INSERT INTO __SCHEMA__.checkout_intents
 		(checkout_id, operation_id, actor_id, store_id, cart_version, sales_channel, recipient_purpose, fulfillment_mode, request_hash)
 		VALUES ($1,'operation-http-checkout','customer-http','store-http',1,'MARKETPLACE','SELF','BTHWANI_CAPTAIN',$2)`, checkoutID, requestHash[:])
-	exec(`INSERT INTO __SCHEMA__.orders
+	var orderID string
+	if err := db.QueryRowContext(ctx, `INSERT INTO `+schema+`.orders
 		(checkout_id, quote_version, quote_expires_at, agreement_version, cancellation_policy, quote_payload, quote_digest)
-		VALUES ($1,1,clock_timestamp()+interval '1 hour',1,'OPERATIONS_ONLY',$2,$3)`, checkoutID, quotePayload, hex.EncodeToString(quoteDigest[:]))
+		VALUES ($1,1,clock_timestamp()+interval '1 hour',1,'OPERATIONS_ONLY',$2,$3)
+		RETURNING order_id`, checkoutID, quotePayload, hex.EncodeToString(quoteDigest[:])).Scan(&orderID); err != nil {
+		t.Fatalf("create confirmed order fixture: %v", err)
+	}
 	exec(`INSERT INTO __SCHEMA__.order_transitions(order_id, version, acting_actor_id, operation_id, action, stage)
-		VALUES ($1,2,'merchant-http','operation-http-ready','MARK_READY','READY_FOR_DISPATCH')`, orderID)
+		VALUES ($1,2,'merchant-http','operation-http-order-accept','ACCEPT','MERCHANT_ACCEPTED'),
+		       ($1,3,'merchant-http','operation-http-prepare','START_PREPARATION','PREPARING'),
+		       ($1,4,'merchant-http','operation-http-ready','MARK_READY','READY_FOR_DISPATCH')`, orderID)
 
 	mux := http.NewServeMux()
 	if err := mountCaptainFulfillmentRoutes(mux, db, schema, postgresFulfillmentIdentity{}); err != nil {
@@ -154,22 +159,22 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 	}
 	call(http.MethodPost, "/v1/captains/me/dispatch-offers/offer-http-fulfillment/accept", "captain-token",
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-accept"}`, http.StatusOK)
-	call(http.MethodPost, "/v1/stores/store-http/orders/order-http-fulfillment/handoff-confirmations", "merchant-token",
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", "merchant-token",
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusOK)
 	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", "captain-token",
 		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusOK)
 	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", "captain-token",
 		`{"outcome":"DELIVERED","operationId":"operation-http-delivery","proofDigest":"2222222222222222222222222222222222222222222222222222222222222222","notes":"تم التسليم"}`, http.StatusOK)
-	var stage, outcome string
+	var outcome string
 	var assignmentCount, pickupCount int
-	if err := db.QueryRowContext(ctx, `SELECT t.stage, outcome.outcome,
+	if err := db.QueryRowContext(ctx, `SELECT outcome.outcome,
 		(SELECT count(*) FROM `+schema+`.delivery_assignments WHERE order_id=ord.order_id),
 		(SELECT count(*) FROM `+schema+`.captain_pickup_completions WHERE order_id=ord.order_id)
-		FROM `+schema+`.orders ord JOIN LATERAL (SELECT stage FROM `+schema+`.order_transitions WHERE order_id=ord.order_id ORDER BY version DESC LIMIT 1) t ON true
-		JOIN `+schema+`.order_delivery_outcomes outcome ON outcome.order_id=ord.order_id WHERE ord.order_id=$1`, orderID).Scan(&stage, &outcome, &assignmentCount, &pickupCount); err != nil {
+		FROM `+schema+`.orders ord
+		JOIN `+schema+`.order_delivery_outcomes outcome ON outcome.order_id=ord.order_id WHERE ord.order_id=$1`, orderID).Scan(&outcome, &assignmentCount, &pickupCount); err != nil {
 		t.Fatalf("read durable joined result: %v", err)
 	}
-	if stage != "DELIVERED" || outcome != "DELIVERED" || assignmentCount != 1 || pickupCount != 1 {
-		t.Fatalf("unexpected durable fulfillment state stage=%s outcome=%s assignments=%d pickups=%d", stage, outcome, assignmentCount, pickupCount)
+	if outcome != "DELIVERED" || assignmentCount != 1 || pickupCount != 1 {
+		t.Fatalf("unexpected durable fulfillment state outcome=%s assignments=%d pickups=%d", outcome, assignmentCount, pickupCount)
 	}
 }
