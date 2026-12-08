@@ -521,3 +521,92 @@ test("order expiry conceals without automatic reread until explicit refresh", as
   assert.equal(h.calls.length, 2);
   assert.deepEqual(h.state().content.page.orders, [row(1)]);
 });
+
+
+test("an abort observer reopening the view is not concealed by retired cleanup", async t => {
+  const pending = deferred(), signals = [];
+  const h = harness(t, { read: async (_target, signal) => {
+    signals.push(signal);
+    if (signals.length === 1) {
+      signal.addEventListener("abort", () => h.view.refresh(), { once: true });
+      return pending.promise;
+    }
+    return receipt([row(3)], undefined, "customer-b");
+  } });
+  h.focus(true);
+  h.view.hide();
+  await settle();
+  const successor = h.state();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
+  assert.equal(successor.kind, "ready");
+  assert.equal(successor.actorId, "customer-b");
+  pending.resolve(receipt([row(2)]));
+  await settle();
+  assert.equal(h.state(), successor);
+});
+
+test("retirement during initial loading publication prevents any obsolete dispatch", async t => {
+  const h = harness(t);
+  h.observe(next => {
+    if (next.kind === "loading") {
+      h.observe(undefined);
+      h.view.hide();
+      h.view.sync();
+    }
+  });
+  h.focus(true);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.state().kind, "ready");
+  assert.equal(h.calls[0].signal.aborted, false);
+});
+
+test("an expiry cleanup abort observer can establish a fresh successor without old expiry overwriting it", async t => {
+  const pending = deferred(), signals = [];
+  const h = harness(t, { read: async (_target, signal) => {
+    signals.push(signal);
+    if (signals.length === 1) return receipt([row(2)], id(2), actor, now + 500);
+    if (signals.length === 2) {
+      signal.addEventListener("abort", () => h.view.refresh(), { once: true });
+      return pending.promise;
+    }
+    return receipt([row(3)], undefined, "customer-b", now + 60000);
+  } });
+  h.focus(true);
+  await settle();
+  h.view.more(h.state());
+  h.tick(500);
+  await settle();
+  assert.equal(signals.length, 3);
+  assert.equal(signals[1].aborted, true);
+  assert.equal(signals[2].aborted, false);
+  assert.equal(h.state().kind, "ready");
+  assert.equal(h.state().actorId, "customer-b");
+  const successor = h.state();
+  pending.resolve(receipt([row(1)]));
+  await settle();
+  assert.equal(h.state(), successor);
+});
+
+test("a settled verification cannot resume an obsolete queued page after a publication observer refreshes", async t => {
+  const pending = deferred();
+  const h = harness(t, { verify: () => pending.promise });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  h.view.more(h.state());
+  h.queue.push(receipt([row(4)], undefined, "customer-b"));
+  h.observe(next => {
+    if (next.kind === "ready" && !next.busy) {
+      h.observe(undefined);
+      h.view.refresh();
+    }
+  });
+  pending.resolve(session());
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].after, undefined);
+  assert.equal(h.state().actorId, "customer-b");
+});
