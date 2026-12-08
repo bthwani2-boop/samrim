@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"regexp"
 )
@@ -16,7 +17,7 @@ type sandboxRelationshipDecision struct {
 }
 
 func (c sandboxRelationshipDecision) valid() bool {
-	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !financialIDPattern.MatchString(c.operation) || c.revision < 0 || c.revision > maxFinancialVersion-1 {
+	if !validActorID(c.actor) || !relationshipTerms.MatchString(c.terms) || !financialdomain.ValidID(c.operation) || c.revision < 0 || c.revision > financialdomain.MaxVersion-1 {
 		return false
 	}
 	switch c.action {

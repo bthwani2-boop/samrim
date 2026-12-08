@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json/v2"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"io"
 	"net/http"
 	"net/url"
@@ -177,15 +178,15 @@ func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
 		return cursor, err == nil
 	case walletTargetPlain:
 	case walletTargetStore:
-		if !storeIDRule.MatchString(r.PathValue("storeID")) {
+		if !financialdomain.ValidStoreID(r.PathValue("storeID")) {
 			return nil, false
 		}
 	case walletTargetCheckout:
-		if !financialIDPattern.MatchString(r.PathValue("checkoutID")) {
+		if !financialdomain.ValidID(r.PathValue("checkoutID")) {
 			return nil, false
 		}
 	case walletTargetAssignment:
-		if !financialIDPattern.MatchString(r.PathValue("assignmentID")) {
+		if !financialdomain.ValidID(r.PathValue("assignmentID")) {
 			return nil, false
 		}
 	default:

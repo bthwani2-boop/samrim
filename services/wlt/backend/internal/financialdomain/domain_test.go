@@ -1,4 +1,4 @@
-package wallet
+package financialdomain
 
 import (
 	"strings"
@@ -14,8 +14,19 @@ func TestFinancialScalarContractBoundaries(t *testing.T) {
 		{"abcdefg", false}, {"aB_-.012", true}, {strings.Repeat("a", 128), true}, {strings.Repeat("a", 129), false},
 		{"abc defg", false}, {"abcdefgh\n", false}, {"abcdefgh/", false}, {"abcdefgé", false},
 	} {
-		if financialIDPattern.MatchString(v.raw) != v.valid {
+		if ValidID(v.raw) != v.valid {
 			t.Errorf("unexpected ID admission %q", v.raw)
+		}
+	}
+	for _, v := range []struct {
+		raw   string
+		valid bool
+	}{
+		{"", false}, {"a", true}, {"store-01", true}, {strings.Repeat("a", 64), true}, {strings.Repeat("a", 65), false},
+		{"Store-01", false}, {"store_01", false}, {"store 01", false},
+	} {
+		if ValidStoreID(v.raw) != v.valid {
+			t.Errorf("unexpected StoreID admission %q", v.raw)
 		}
 	}
 	for _, v := range []struct {
@@ -26,8 +37,8 @@ func TestFinancialScalarContractBoundaries(t *testing.T) {
 		{strings.Repeat("9", 38), true, false}, {strings.Repeat("9", 39), false, false},
 		{"-1", false, false}, {"+1", false, false}, {"01", false, false}, {"1.0", false, false}, {"1\n", false, false},
 	} {
-		_, ok := parseInt64YER(v.raw)
-		if ok != v.individual || decimalYER.MatchString(v.raw) != v.aggregate {
+		_, ok := ParseInt64YER(v.raw)
+		if ok != v.individual || ValidDecimalYER(v.raw) != v.aggregate {
 			t.Errorf("unexpected amount admission %q", v.raw)
 		}
 	}
@@ -39,7 +50,7 @@ func TestFinancialScalarContractBoundaries(t *testing.T) {
 		{"0001-01-01T01:00:00+01:00", ""}, {"9999-12-31T23:59:59-01:00", ""},
 		{"2027-01-01T00:00:00+02:60", ""},
 	} {
-		at, ok := parseAgreementInstant(v.raw)
+		at, ok := ParseAgreementInstant(v.raw)
 		if ok != (v.utc != "") || (ok && (at.Location() != time.UTC || at.Format(time.RFC3339Nano) != v.utc)) {
 			t.Errorf("unexpected instant admission %q: %s %v", v.raw, at, ok)
 		}

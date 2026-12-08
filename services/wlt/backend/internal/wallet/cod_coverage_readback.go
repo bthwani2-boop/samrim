@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"math/big"
 	"net/http"
 )
@@ -49,10 +50,10 @@ const captainCodCoverageSQL = `SELECT
 // large aggregate totals never overflow int64.
 func (c captainCodCoverage) validFor(actor string) bool {
 	if !validActorID(actor) || c.ActorID != actor || c.Currency != "YER" ||
-		!decimalYER.MatchString(c.PostedPersonalFundingYER) ||
-		!decimalYER.MatchString(c.ActiveCodHoldYER) ||
-		!decimalYER.MatchString(c.DebitedCodYER) ||
-		!decimalYER.MatchString(c.AvailableCodCoverYER) {
+		!financialdomain.ValidDecimalYER(c.PostedPersonalFundingYER) ||
+		!financialdomain.ValidDecimalYER(c.ActiveCodHoldYER) ||
+		!financialdomain.ValidDecimalYER(c.DebitedCodYER) ||
+		!financialdomain.ValidDecimalYER(c.AvailableCodCoverYER) {
 		return false
 	}
 	posted, ok1 := new(big.Int).SetString(c.PostedPersonalFundingYER, 10)
@@ -71,7 +72,7 @@ func (c captainCodCoverage) validFor(actor string) bool {
 // assign a delivery. Check the complete owner projection against the verified
 // request and exact bigint domain before returning it to any consumer.
 func (r captainCodHoldReadback) validFor(actor, assignment string) bool {
-	if !validActorID(actor) || !financialIDPattern.MatchString(assignment) ||
+	if !validActorID(actor) || !financialdomain.ValidID(assignment) ||
 		r.ActorID != actor || r.AssignmentID != assignment {
 		return false
 	}
@@ -79,15 +80,15 @@ func (r captainCodHoldReadback) validFor(actor, assignment string) bool {
 	if h == nil {
 		return true
 	}
-	if !financialIDPattern.MatchString(h.OrderID) ||
-		!storeIDRule.MatchString(h.StoreID) ||
-		h.RelationshipRevision < 1 || h.RelationshipRevision > maxFinancialVersion ||
+	if !financialdomain.ValidID(h.OrderID) ||
+		!financialdomain.ValidStoreID(h.StoreID) ||
+		h.RelationshipRevision < 1 || h.RelationshipRevision > financialdomain.MaxVersion ||
 		h.Currency != "YER" ||
 		(h.State != "HELD" && h.State != "RELEASED" && h.State != "DEBITED") {
 		return false
 	}
-	total, totalOK := parseInt64YER(h.OrderTotalYER)
-	cash, cashOK := parseInt64YER(h.CashYER)
+	total, totalOK := financialdomain.ParseInt64YER(h.OrderTotalYER)
+	cash, cashOK := financialdomain.ParseInt64YER(h.CashYER)
 	return totalOK && cashOK && total > 0 && cash > 0 && cash <= total
 }
 

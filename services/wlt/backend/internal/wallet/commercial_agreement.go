@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"time"
 
@@ -34,7 +35,7 @@ type agreementProposal struct {
 // Both proposal commands and review projections use the same terms domain.
 func validAgreementTerms(feeModel, collector string, points *int32, amount *int64, days *int32, modes []string, effective time.Time) bool {
 	if (collector != "PLATFORM_MANAGED" && collector != "STORE_MANAGED") ||
-		len(modes) < 1 || len(modes) > 3 || !validFinancialInstant(effective) {
+		len(modes) < 1 || len(modes) > 3 || !financialdomain.ValidInstant(effective) {
 		return false
 	}
 	seen := make(map[string]bool, len(modes))
@@ -55,14 +56,14 @@ func validAgreementTerms(feeModel, collector string, points *int32, amount *int6
 }
 
 func (r agreementResult) validFor(store string) bool {
-	if !storeIDRule.MatchString(store) || r.StoreID != store {
+	if !financialdomain.ValidStoreID(store) || r.StoreID != store {
 		return false
 	}
 	p := r.Proposal
 	if p == nil {
 		return true
 	}
-	if p.Version < 1 || p.Version > maxFinancialVersion || !financialIDPattern.MatchString(p.OperationID) ||
+	if p.Version < 1 || p.Version > financialdomain.MaxVersion || !financialdomain.ValidID(p.OperationID) ||
 		(p.Relation != "DIRECT" && p.Relation != "MARKETPLACE") || p.Currency != "YER" ||
 		p.ProposedEffectiveAt.Location() != time.UTC {
 		return false
@@ -74,7 +75,7 @@ func (r agreementResult) validFor(store string) bool {
 	}
 	var amount *int64
 	if p.SubscriptionAmountYER != nil {
-		n, ok := parseInt64YER(*p.SubscriptionAmountYER)
+		n, ok := financialdomain.ParseInt64YER(*p.SubscriptionAmountYER)
 		if !ok {
 			return false
 		}

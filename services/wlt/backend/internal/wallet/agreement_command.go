@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"strings"
 	"time"
@@ -42,8 +43,8 @@ const (
 func validAgreementDecision(d AgreementDecision, stage decisionStage) bool {
 	validMode := (stage == merchantStage && (d.Decision == "ACCEPTED" || d.Decision == "DECLINED")) ||
 		(stage == financeStage && (d.Decision == "FINANCE_APPROVED" || d.Decision == "FINANCE_REJECTED"))
-	return validMode && storeIDRule.MatchString(d.StoreID) && d.Version >= 1 && d.Version <= maxFinancialVersion &&
-		financialIDPattern.MatchString(d.ProposalOperationID) && financialIDPattern.MatchString(d.OperationID) &&
+	return validMode && financialdomain.ValidStoreID(d.StoreID) && d.Version >= 1 && d.Version <= financialdomain.MaxVersion &&
+		financialdomain.ValidID(d.ProposalOperationID) && financialdomain.ValidID(d.OperationID) &&
 		validAgreementReason(d.Reason)
 }
 

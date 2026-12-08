@@ -3,6 +3,7 @@ package wallet
 import (
 	"context"
 	"database/sql"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"slices"
 	"time"
 
@@ -31,8 +32,8 @@ type AgreementProposalReceipt struct {
 }
 
 func freezeAgreementProposal(input AgreementProposal) (AgreementProposal, bool) {
-	if !storeIDRule.MatchString(input.StoreID) || !financialIDPattern.MatchString(input.OperationID) ||
-		input.ExpectedVersion < 0 || input.ExpectedVersion >= maxFinancialVersion ||
+	if !financialdomain.ValidStoreID(input.StoreID) || !financialdomain.ValidID(input.OperationID) ||
+		input.ExpectedVersion < 0 || input.ExpectedVersion >= financialdomain.MaxVersion ||
 		!validAgreementReason(input.Reason) || len(input.FulfillmentModes) < 1 || len(input.FulfillmentModes) > 3 {
 		return AgreementProposal{}, false
 	}

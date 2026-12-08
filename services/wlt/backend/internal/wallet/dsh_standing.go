@@ -3,6 +3,7 @@ package wallet
 import (
 	"context"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"strings"
 	"unicode"
@@ -68,7 +69,7 @@ func (standing merchantStanding) relationFor(actorID, storeID string) (string, i
 	seen := make(map[string]struct{}, len(standing.Stores))
 	relation := ""
 	for _, store := range standing.Stores {
-		if !storeIDRule.MatchString(store.ID) || !utf8.ValidString(store.Name) ||
+		if !financialdomain.ValidStoreID(store.ID) || !utf8.ValidString(store.Name) ||
 			strings.TrimSpace(store.Name) == "" || utf8.RuneCountInString(store.Name) > 120 ||
 			strings.ContainsFunc(store.Name, unicode.IsControl) ||
 			(store.Relation != "DIRECT" && store.Relation != "MARKETPLACE") || store.Published == nil {
@@ -89,7 +90,7 @@ func (standing merchantStanding) relationFor(actorID, storeID string) (string, i
 }
 
 func ownedStoreRelation(ctx context.Context, client *http.Client, origin, auth, actorID, storeID string, containerMode bool) (string, int) {
-	if err := validateDSHOrigin(origin, containerMode); err != nil || !storeIDRule.MatchString(storeID) || !validActorID(actorID) {
+	if err := validateDSHOrigin(origin, containerMode); err != nil || !financialdomain.ValidStoreID(storeID) || !validActorID(actorID) {
 		return "", http.StatusServiceUnavailable
 	}
 	var standing merchantStanding
@@ -111,7 +112,7 @@ type financialStanding struct {
 // An unpublished Store is eligible for review but conveys no checkout rights.
 func financeStoreStanding(ctx context.Context, client *http.Client, origin, auth, actorID, storeID string, containerMode bool) (financialStanding, int) {
 	var standing financialStanding
-	if err := validateDSHOrigin(origin, containerMode); err != nil || !storeIDRule.MatchString(storeID) {
+	if err := validateDSHOrigin(origin, containerMode); err != nil || !financialdomain.ValidStoreID(storeID) {
 		return standing, http.StatusServiceUnavailable
 	}
 	endpoint := origin + "/v1/operators/stores/" + storeID + "/financial-standing"
