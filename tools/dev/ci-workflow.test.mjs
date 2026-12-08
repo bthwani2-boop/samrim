@@ -687,8 +687,15 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
   assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name") + expression("github.event_name == 'workflow_dispatch' && inputs.check == 'affected' && format(' / base:{0}', inputs.comparison_base || 'merge-base-main') || ''"));
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  const setupGo = workflow.jobs.backend.steps.find(item => item.name === "Set up pinned Go");
+  assert.equal(setupGo.with.cache, true);
+  assert.deepEqual(setupGo.with["cache-dependency-path"].trim().split(/\r?\n/), [
+    "services/identity/backend/go.sum",
+    "services/dsh/backend/go.sum",
+    "services/wlt/backend/go.sum",
+  ]);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
     expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.ref == 'refs/heads/main')"));
@@ -727,6 +734,8 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   const race = workflow.jobs.race_diagnostic;
   assert.equal(race.if, expression("github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-')"));
   assert.equal(race["runs-on"], "ubuntu-24.04");
+  assert.equal(race.strategy["fail-fast"], false);
+  assert.equal(race.strategy.matrix.module, expression("fromJSON(inputs.check == 'race-all' && '[\"race-identity\",\"race-dsh\",\"race-wlt\"]' || format('[\"{0}\"]', inputs.check))"));
   assert.deepEqual(race.env, { GOTOOLCHAIN: "local", GOWORK: "off", CGO_ENABLED: "1", CC: "gcc" });
   assert.equal(race.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
   assert.equal(race.steps[0].with["persist-credentials"], false);
@@ -776,35 +785,48 @@ test("development push stays dependency-free and lints workflow inputs only when
   }
 });
 
-test("manual affected scope uses native Nx without merge acceptance", () => {
+test("development push and manual affected scope use native Nx without merge acceptance", () => {
   const affected = workflow.jobs.affected;
-  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests')"));
+  assert.equal(affected.if, expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests'))"));
   assert.equal(affected.needs, "workspace");
   assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
-  assert.equal(affected.steps[0].with["fetch-depth"], expression("inputs.check == 'shared-tests' && 1 || 0"));
+  assert.equal(affected.steps[0].with["fetch-depth"], expression("github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests' && 1 || 0"));
   assert.equal(affected.steps[0].with["persist-credentials"], false);
   assert.equal(affected.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
   assert.ok(!workflow.jobs.required_ci.needs.includes("affected"));
+  assert.ok(!workflow.jobs.sonar.needs.includes("affected"));
   assert.ok(affected.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
-  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("inputs.check == 'affected'"));
+  const nxCache = affected.steps.find(item => item.name === "Cache Nx deterministic task results");
+  assert.ok(nxCache.uses.startsWith("actions/cache@"));
+  assert.equal(nxCache.with.path, ".nx/cache");
+  const nxConfig = JSON.parse(readFileSync(new URL("../../nx.json", import.meta.url), "utf8"));
+  assert.equal(nxConfig.targetDefaults.test.cache, false);
+  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("github.event_name == 'push' || inputs.check == 'affected'"));
   const shared = affected.steps.find(item => item.name === "Run shared source tests");
-  assert.equal(shared.if, expression("inputs.check == 'shared-tests'"));
+  assert.equal(shared.if, expression("github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests'"));
   assert.equal(shared.run, "node tools/dev/run-coverage.mjs --shared");
   const command = step("affected", "Run native affected project checks");
   assert.match(command, /git merge-base refs\/remotes\/origin\/main "\$CI_SOURCE_SHA"/);
-  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache/);
-  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "") => run(
+  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=4/);
+  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "", before = "") => run(
     'git() { case "$1" in merge-base) if [ "$2" = "--is-ancestor" ]; then return "$BASE_EXIT"; fi; printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
     'pnpm() { printf "nx %s\\n" "$*"; return "$NX_EXIT"; }\n' +
     'node() { printf "tests %s\\n" "$*"; return "$TEST_EXIT"; }',
-    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
+    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BEFORE: before, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
       DIFF_EXIT: String(diffExit), TEST_EXIT: String(testExit) } });
   assert.equal(fixture(0, 0, 0, 0).status, 0);
   assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
   assert.match(fixture(0, 0, 1, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
   assert.equal(fixture(0, 0, 1, 0).status, 0);
   const base = "a".repeat(40);
-  const explicit = fixture(0, 0, 0, 0, base);
+  const before = "c".repeat(40);
+  const pushIncremental = fixture(0, 0, 0, 0, "", before);
+  assert.equal(pushIncremental.status, 0);
+  assert.match(pushIncremental.output, new RegExp("--base=" + before));
+  const pushZeroBefore = fixture(0, 0, 0, 0, "", "0".repeat(40));
+  assert.equal(pushZeroBefore.status, 0);
+  assert.match(pushZeroBefore.output, /--base=base/);
+  const explicit = fixture(0, 0, 0, 0, base, before);
   assert.equal(explicit.status, 0);
   assert.match(explicit.output, new RegExp("--base=" + base));
   assert.notEqual(fixture(1, 0, 0, 0, base).status, 0);
