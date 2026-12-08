@@ -1,8 +1,9 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: f53a83802f1868b327cfd83d1e934a4555b5b5b733955e09567d05772cc7c551
+// Normalized OpenAPI SHA-256: 9217bb82957a9567fc4385067e20023afb4d8ac55a8c82e1f5ccc185da87fe2e
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
+  acceptCurrentCaptainDispatchOffer: { method: "POST", path: "/v1/captains/me/dispatch-offers/{offerID}/accept" },
   advanceMerchantCatalogImport: { method: "PATCH", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },
   applyCurrentCustomerForCaptainStanding: { method: "POST", path: "/v1/actors/me/captain-application" },
   approveOrderStageTarget: { method: "PATCH", path: "/v1/operators/order-stage-targets/{mode}/{stage}" },
@@ -16,6 +17,7 @@ export const dshOperations = {
   changeOperatorStoreRegistrationPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-registration-policy/{relation}" },
   createCurrentMerchantCatalogDraft: { method: "POST", path: "/v1/stores/{storeID}/catalog" },
   createOperatorSharedCatalogDraft: { method: "POST", path: "/v1/operators/verticals/{verticalID}/shared-products" },
+  declineCurrentCaptainDispatchOffer: { method: "POST", path: "/v1/captains/me/dispatch-offers/{offerID}/decline" },
   dshHealth: { method: "GET", path: "/health" },
   estimateCurrentCustomerCartMerchandise: { method: "GET", path: "/v1/carts/{storeID}/merchandise-estimate" },
   estimatePublicOffer: { method: "GET", path: "/v1/public/stores/{id}/offers/{offerId}/estimate" },
@@ -46,6 +48,7 @@ export const dshOperations = {
   listCompanyEmployeeProfileChanges: { method: "GET", path: "/v1/operators/employees/{id}/profile-changes" },
   listCompanyEmployees: { method: "GET", path: "/v1/operators/employees" },
   listCurrentActorNotifications: { method: "GET", path: "/v1/actors/me/notifications" },
+  listCurrentCaptainDispatchOffers: { method: "GET", path: "/v1/captains/me/dispatch-offers" },
   listCurrentCustomerAddresses: { method: "GET", path: "/v1/addresses" },
   listCurrentCustomerCarts: { method: "GET", path: "/v1/carts" },
   listCurrentCustomerCheckoutIntents: { method: "GET", path: "/v1/carts/{storeID}/checkout-intents" },
@@ -98,6 +101,7 @@ export const dshOperations = {
 } as const;
 
 export const dshBrowserGrantRoles = {
+  acceptCurrentCaptainDispatchOffer: ["captain"],
   advanceMerchantCatalogImport: ["merchant"],
   approveOrderStageTarget: ["operator"],
   attachCurrentMerchantSharedVariant: ["merchant"],
@@ -110,6 +114,7 @@ export const dshBrowserGrantRoles = {
   changeOperatorStoreRegistrationPolicy: ["operator"],
   createCurrentMerchantCatalogDraft: ["merchant"],
   createOperatorSharedCatalogDraft: ["operator"],
+  declineCurrentCaptainDispatchOffer: ["captain"],
   estimateCurrentCustomerCartMerchandise: ["customer"],
   evaluateCurrentCustomerDeliveryAddress: ["customer"],
   getCityDeliveryPolicy: ["operator"],
@@ -134,6 +139,7 @@ export const dshBrowserGrantRoles = {
   listCompanyEmployeeProfileChanges: ["operator"],
   listCompanyEmployees: ["operator"],
   listCurrentActorNotifications: ["customer","captain"],
+  listCurrentCaptainDispatchOffers: ["captain"],
   listCurrentCustomerAddresses: ["customer"],
   listCurrentCustomerCarts: ["customer"],
   listCurrentCustomerCheckoutIntents: ["customer"],
@@ -179,6 +185,7 @@ export const dshBrowserGrantRoles = {
 } as const;
 
 export const dshBrowserRequestShapes = {
+  acceptCurrentCaptainDispatchOffer: {"body":true,"query":[],"requiredQuery":[]},
   advanceMerchantCatalogImport: {"body":false,"query":[],"requiredQuery":[]},
   approveOrderStageTarget: {"body":true,"query":[],"requiredQuery":[]},
   attachCurrentMerchantSharedVariant: {"body":true,"query":[],"requiredQuery":[]},
@@ -191,6 +198,7 @@ export const dshBrowserRequestShapes = {
   changeOperatorStoreRegistrationPolicy: {"body":true,"query":[],"requiredQuery":[]},
   createCurrentMerchantCatalogDraft: {"body":true,"query":[],"requiredQuery":[]},
   createOperatorSharedCatalogDraft: {"body":true,"query":[],"requiredQuery":[]},
+  declineCurrentCaptainDispatchOffer: {"body":true,"query":[],"requiredQuery":[]},
   estimateCurrentCustomerCartMerchandise: {"body":false,"query":["expectedVersion"],"requiredQuery":["expectedVersion"]},
   evaluateCurrentCustomerDeliveryAddress: {"body":false,"query":["addressId"],"requiredQuery":["addressId"]},
   getCityDeliveryPolicy: {"body":false,"query":[],"requiredQuery":[]},
@@ -215,6 +223,7 @@ export const dshBrowserRequestShapes = {
   listCompanyEmployeeProfileChanges: {"body":false,"query":["beforeVersion"],"requiredQuery":[]},
   listCompanyEmployees: {"body":false,"query":["cursor","endState"],"requiredQuery":[]},
   listCurrentActorNotifications: {"body":false,"query":["after","includeOrderReadiness"],"requiredQuery":[]},
+  listCurrentCaptainDispatchOffers: {"body":false,"query":[],"requiredQuery":[]},
   listCurrentCustomerAddresses: {"body":false,"query":["after"],"requiredQuery":[]},
   listCurrentCustomerCarts: {"body":false,"query":["after"],"requiredQuery":[]},
   listCurrentCustomerCheckoutIntents: {"body":false,"query":["after"],"requiredQuery":[]},

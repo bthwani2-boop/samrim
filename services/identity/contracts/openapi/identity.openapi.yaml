@@ -284,6 +284,9 @@ components:
           - type: string
             enum:
               - getCurrentCaptainStanding
+              - listCurrentCaptainDispatchOffers
+              - acceptCurrentCaptainDispatchOffer
+              - declineCurrentCaptainDispatchOffer
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - captain

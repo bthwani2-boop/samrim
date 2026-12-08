@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 2ab8783ca737f80e9c01faeea4b1cce296b00e2721a19ac3dc04f176c3d942af
+// Normalized OpenAPI SHA-256: afd86aa9a79d52491da4fc6861506ec2ce762c73ff0701bf35e03416f56f32c9
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -43,6 +43,7 @@ export const identityOperations = {
 } as const;
 
 export const browserOwnerOperations = {
+  acceptCurrentCaptainDispatchOffer: {"destination":"dsh","roles":["captain"],"permissions":[]},
   advanceMerchantCatalogImport: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   approveOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
   attachCurrentMerchantSharedVariant: {"destination":"dsh","roles":["merchant"],"permissions":[]},
@@ -55,6 +56,7 @@ export const browserOwnerOperations = {
   changeOperatorStoreRegistrationPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","merchant"]},
   createCurrentMerchantCatalogDraft: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   createOperatorSharedCatalogDraft: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
+  declineCurrentCaptainDispatchOffer: {"destination":"dsh","roles":["captain"],"permissions":[]},
   estimateCurrentCustomerCartMerchandise: {"destination":"dsh","roles":["customer"],"permissions":[]},
   evaluateCurrentCustomerDeliveryAddress: {"destination":"dsh","roles":["customer"],"permissions":[]},
   getCityDeliveryPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
@@ -86,6 +88,7 @@ export const browserOwnerOperations = {
   listCompanyEmployeeProfileChanges: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   listCompanyEmployees: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   listCurrentActorNotifications: {"destination":"dsh","roles":["customer","captain"],"permissions":[]},
+  listCurrentCaptainDispatchOffers: {"destination":"dsh","roles":["captain"],"permissions":[]},
   listCurrentCaptainPersonalFundingTransactions: {"destination":"wlt","roles":["captain"],"permissions":[]},
   listCurrentCustomerAddresses: {"destination":"dsh","roles":["customer"],"permissions":[]},
   listCurrentCustomerCarts: {"destination":"dsh","roles":["customer"],"permissions":[]},

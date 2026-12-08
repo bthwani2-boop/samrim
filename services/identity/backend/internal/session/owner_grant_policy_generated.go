@@ -5,6 +5,8 @@ package session
 
 func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 	switch operation {
+	case "acceptCurrentCaptainDispatchOffer":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "advanceMerchantCatalogImport":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "approveOrderStageTarget":
@@ -29,6 +31,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "createOperatorSharedCatalogDraft":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
+	case "declineCurrentCaptainDispatchOffer":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "estimateCurrentCustomerCartMerchandise":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "evaluateCurrentCustomerDeliveryAddress":
@@ -91,6 +95,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "listCurrentActorNotifications":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainDispatchOffers":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCaptainPersonalFundingTransactions":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCustomerAddresses":

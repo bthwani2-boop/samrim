@@ -5,6 +5,8 @@ package identityaccess
 
 func browserGrantRoles(operation string) (customer, captain, merchant, operator bool) {
 	switch operation {
+	case "acceptCurrentCaptainDispatchOffer":
+		return false, true, false, false
 	case "advanceMerchantCatalogImport":
 		return false, false, true, false
 	case "approveOrderStageTarget":
@@ -29,6 +31,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, true, false
 	case "createOperatorSharedCatalogDraft":
 		return false, false, false, true
+	case "declineCurrentCaptainDispatchOffer":
+		return false, true, false, false
 	case "estimateCurrentCustomerCartMerchandise":
 		return true, false, false, false
 	case "evaluateCurrentCustomerDeliveryAddress":
@@ -77,6 +81,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "listCurrentActorNotifications":
 		return true, true, false, false
+	case "listCurrentCaptainDispatchOffers":
+		return false, true, false, false
 	case "listCurrentCustomerAddresses":
 		return true, false, false, false
 	case "listCurrentCustomerCarts":
