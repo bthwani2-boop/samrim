@@ -2,8 +2,8 @@
 
 
 export { createBrowserCustomerCommerce } from "./browser-customer-commerce.ts";
-export type { AcceptDispatchOfferReceipt, CaptainDispatchOffer, CaptainDispatchOfferList, DeclineDispatchOfferReceipt } from "./captain-dispatch.ts";
-export { acceptCurrentCaptainDispatchOffer, createBrowserCaptainDispatch, declineCurrentCaptainDispatchOffer, listCurrentCaptainDispatchOffers, parseAcceptDispatchOfferReceipt, parseCaptainDispatchOfferList, parseDeclineDispatchOfferReceipt } from "./captain-dispatch.ts";
+export type { AcceptDispatchOfferReceipt, CaptainActiveAssignment, CaptainActiveAssignmentView, CaptainDispatchOffer, CaptainDispatchOfferList, DeclineDispatchOfferReceipt } from "./captain-dispatch.ts";
+export { acceptCurrentCaptainDispatchOffer, createBrowserCaptainDispatch, declineCurrentCaptainDispatchOffer, getCurrentCaptainActiveAssignment, listCurrentCaptainDispatchOffers, parseAcceptDispatchOfferReceipt, parseCaptainActiveAssignmentView, parseCaptainDispatchOfferList, parseDeclineDispatchOfferReceipt } from "./captain-dispatch.ts";
 export type { CaptainInterestInput, CaptainPhoneType, CaptainVehicleType, OperatorCaptainInterest, OperatorCaptainInterestFilter, OperatorCaptainInterestPage } from "./captain-interest.ts";
 export { captainInterestFilterQuery, captainInterestRequiresPlate, captainPhoneTypes, captainVehicleTypes, createBrowserCaptainInterest, isOperatorCaptainInterest, listOperatorCaptainInterest, markOperatorCaptainInterestContacted, submitCaptainInterest, validCaptainInterest } from "./captain-interest.ts";
 export type { CaptainApplicationStatus, CaptainStanding } from "./captain-standing.ts";

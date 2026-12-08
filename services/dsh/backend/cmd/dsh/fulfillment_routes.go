@@ -69,6 +69,7 @@ func mountCaptainFulfillmentRoutes(routes *http.ServeMux, db *sql.DB, schema str
 		return err
 	}
 	dispatchHandler := dispatch.NewHTTPHandler(verifier, dispatchStore)
+	routes.Handle(dispatch.CaptainActiveAssignmentPath, dispatchHandler)
 	routes.Handle(dispatch.CaptainDispatchOffersPath, dispatchHandler)
 	routes.Handle(dispatch.CaptainDispatchOffersPath+"/", dispatchHandler)
 

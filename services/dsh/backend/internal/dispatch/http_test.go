@@ -23,12 +23,16 @@ func (v *stubVerifier) VerifyCaptain(_ context.Context, _ *http.Request, op stri
 }
 
 type stubRepo struct {
+	active  *ActiveAssignment
 	offers  []OpenOffer
 	accept  string
 	decline string
 	err     error
 }
 
+func (r *stubRepo) ReadActiveAssignmentForCaptain(_ context.Context, _ string) (*ActiveAssignment, error) {
+	return r.active, r.err
+}
 func (r *stubRepo) ListOpenOffersForCaptain(_ context.Context, _ string) ([]OpenOffer, error) {
 	return r.offers, r.err
 }
@@ -52,8 +56,27 @@ func TestDispatchHTTPHandler(t *testing.T) {
 	}
 	h := NewHTTPHandler(verifier, repo)
 
-	// 1. GET open offers returns coarse area only and verifies exact operation.
+	// 0. GET active assignment returns null when unassigned and exact wire shape when assigned.
 	rec := httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CaptainActiveAssignmentPath, nil))
+	if rec.Code != 200 || verifier.lastOp != "getCurrentCaptainActiveAssignment" ||
+		!strings.Contains(rec.Body.String(), `"assignment":null`) {
+		t.Fatalf("GET active assignment (nil): code=%d op=%s body=%s", rec.Code, verifier.lastOp, rec.Body.String())
+	}
+	offerRef := "offer-0001"
+	repo.active = &ActiveAssignment{
+		AssignmentID: "assign-0001", OrderID: "order-0001", OfferID: &offerRef,
+		CaptainActorID: "captain-1", AssignedByActorID: "captain-1", AssignedAt: now,
+	}
+	rec = httptest.NewRecorder()
+	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CaptainActiveAssignmentPath, nil))
+	if rec.Code != 200 || !strings.Contains(rec.Body.String(), `"assignmentId":"assign-0001"`) {
+		t.Fatalf("GET active assignment (active): code=%d body=%s", rec.Code, rec.Body.String())
+	}
+	repo.active = nil
+
+	// 1. GET open offers returns coarse area only and verifies exact operation.
+	rec = httptest.NewRecorder()
 	h.ServeHTTP(rec, httptest.NewRequest(http.MethodGet, CaptainDispatchOffersPath, nil))
 	if rec.Code != 200 || verifier.lastOp != "listCurrentCaptainDispatchOffers" ||
 		!strings.Contains(rec.Body.String(), `"coarseDeliveryArea":"Sana'a - Hadda"`) {

@@ -144,6 +144,7 @@ const failurePolicies = {
   listCurrentActorNotifications: captainRead,
   markCurrentActorNotificationRead: { field: "error", statuses: { ...captainDetail.statuses, 503: ["OWNER_UNAVAILABLE", "OPERATION_RESULT_UNKNOWN"] } },
   getCurrentCaptainStanding: captainSelfStanding,
+  getCurrentCaptainActiveAssignment: captainRead,
   listCurrentCaptainDispatchOffers: captainRead,
   acceptCurrentCaptainDispatchOffer: { field: "error", statuses: { ...captainRead.statuses, 405: ["METHOD_NOT_ALLOWED"], 409: ["DISPATCH_CONFLICT"] } },
   declineCurrentCaptainDispatchOffer: { field: "error", statuses: { ...captainRead.statuses, 405: ["METHOD_NOT_ALLOWED"], 409: ["DISPATCH_CONFLICT"] } },

@@ -2,6 +2,7 @@ import {
   acceptCurrentCaptainDispatchOffer,
   type CaptainStanding,
   declineCurrentCaptainDispatchOffer,
+  getCurrentCaptainActiveAssignment,
   listCurrentCaptainDispatchOffers,
 } from "@bthwani/dsh";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
@@ -16,6 +17,11 @@ export function createNativeCaptainDispatchClient(
 ): CaptainDispatchClient {
   const initiating = captureCaptainSession(session)?.session ?? null;
   return {
+    getActiveAssignment(expected: CaptainStanding, signal: AbortSignal) {
+      return withOwner(signal, expected, initiating, familyId, false, (dshOrigin, bearer, actor, lifetime) =>
+        getCurrentCaptainActiveAssignment(dshOrigin, bearer, actor, lifetime),
+      );
+    },
     listOffers(expected: CaptainStanding, signal: AbortSignal) {
       return withOwner(signal, expected, initiating, familyId, false, (dshOrigin, bearer, actor, lifetime) =>
         listCurrentCaptainDispatchOffers(dshOrigin, bearer, actor, lifetime),

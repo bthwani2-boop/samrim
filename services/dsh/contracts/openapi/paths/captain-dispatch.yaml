@@ -1,4 +1,25 @@
 paths:
+  /v1/captains/me/active-assignment:
+    get:
+      operationId: getCurrentCaptainActiveAssignment
+      summary: Read the current active delivery assignment for the verified Captain
+      description: DSH independently verifies the current Identity Captain bearer or operation-bound browser grant and returns either the single active unreleased, non-terminal delivery assignment for that Captain or null when unassigned. Enables authoritative recovery and active-mission offer suppression.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Current active delivery assignment or null when unassigned
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaptainActiveAssignmentView' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
   /v1/captains/me/dispatch-offers:
     get:
       operationId: listCurrentCaptainDispatchOffers
@@ -160,3 +181,26 @@ components:
         actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         offerId: { $ref: '#/components/schemas/DispatchIdentifier' }
         state: { type: string, enum: [DECLINED, REPLAYED] }
+    CaptainActiveAssignment:
+      type: object
+      additionalProperties: false
+      required: [assignmentId, orderId, offerId, assignedByActorId, assignedAt]
+      properties:
+        assignmentId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        orderId: { type: string, pattern: '^order-[A-Za-z0-9._-]{1,122}$' }
+        offerId:
+          oneOf:
+            - { $ref: '#/components/schemas/DispatchIdentifier' }
+            - { type: 'null' }
+        assignedByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignedAt: { type: string, format: date-time }
+    CaptainActiveAssignmentView:
+      type: object
+      additionalProperties: false
+      required: [actorId, assignment]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignment:
+          oneOf:
+            - { $ref: '#/components/schemas/CaptainActiveAssignment' }
+            - { type: 'null' }

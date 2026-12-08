@@ -115,6 +115,7 @@ const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/operators/order-stage-targets/{mode}/{stage}", "readOrderStageTarget"],
   ["PATCH", "/v1/operators/order-stage-targets/{mode}/{stage}", "approveOrderStageTarget"],
   ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
+  ["GET", "/v1/captains/me/active-assignment", "getCurrentCaptainActiveAssignment"],
   ["GET", "/v1/captains/me/dispatch-offers", "listCurrentCaptainDispatchOffers"],
   ["POST", "/v1/captains/me/dispatch-offers/{offerID}/accept", "acceptCurrentCaptainDispatchOffer"],
   ["POST", "/v1/captains/me/dispatch-offers/{offerID}/decline", "declineCurrentCaptainDispatchOffer"],

@@ -208,6 +208,13 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 	if err != nil || active == nil || active.AssignmentID != winner.assign || active.CaptainActorID != winner.cap {
 		t.Fatalf("active assignment mismatch: %+v %v", active, err)
 	}
+	captainActive, err := store.ReadActiveAssignmentForCaptain(ctx, winner.cap)
+	if err != nil || captainActive == nil || captainActive.AssignmentID != winner.assign || captainActive.OrderID != orderReady1 {
+		t.Fatalf("active assignment for winner captain mismatch: %+v %v", captainActive, err)
+	}
+	if loserActive, err := store.ReadActiveAssignmentForCaptain(ctx, loser.cap); err != nil || loserActive != nil {
+		t.Fatalf("loser captain unexpectedly has active assignment: %+v %v", loserActive, err)
+	}
 
 	// Winning Captain cannot be offered or assigned a second Order while active.
 	if _, err := store.IssueOffer(ctx, "offer-o2-busy1", orderReady2, winner.cap, "batch-0002", "Sana'a - Hadda", future); err == nil {
@@ -241,6 +248,9 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 	}
 	if activeAfter, err := store.ReadActiveAssignmentForOrder(ctx, orderReady1); err != nil || activeAfter != nil {
 		t.Fatalf("released order still active: %+v %v", activeAfter, err)
+	}
+	if captainAfter, err := store.ReadActiveAssignmentForCaptain(ctx, winner.cap); err != nil || captainAfter != nil {
+		t.Fatalf("released captain still has active assignment: %+v %v", captainAfter, err)
 	}
 	// Now orderReady1 can be re-offered and accepted by loser.cap.
 	if res, err := store.IssueOffer(ctx, "offer-o1-re01", orderReady1, loser.cap, "batch-0003", "Sana'a - Al-Sabeen", future); err != nil || res != "OFFERED" {

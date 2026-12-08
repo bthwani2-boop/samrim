@@ -416,3 +416,59 @@ test("definitive 409 conflict on recovery clears durable journal and decline pre
   assert.ok(access.getSnapshot().actionError?.includes("لم يعد"));
   focus.dispose();
 });
+
+test("active assignment suppresses offers and authoritatively settles matching pending accept recovery", async () => {
+  const clock = Date.parse("2026-12-08T01:05:00Z");
+  const shared = createSharedRecoveryPort();
+  let active = null;
+  let listCalls = 0;
+
+  const client = {
+    async getActiveAssignment() {
+      return { value: { actorId: "captain-1", assignment: active }, expiresAt: clock + 60_000 };
+    },
+    async listOffers() {
+      listCalls += 1;
+      return { value: { actorId: "captain-1", items: [makeOffer("offer-settle-1")] }, expiresAt: clock + 60_000 };
+    },
+    async acceptOffer(_standing, _offerId, assignmentId) {
+      // Simulate server committing the assignment while network drops before response returns.
+      active = {
+        assignmentId,
+        orderId: "order-1001",
+        offerId: "offer-settle-1",
+        assignedByActorId: "captain-1",
+        assignedAt: "2026-12-08T01:05:01Z",
+      };
+      throw new DshPublicError(504, "GATEWAY_TIMEOUT");
+    },
+    async declineOffer() {
+      throw new Error("unexpected");
+    },
+  };
+
+  const first = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
+  const firstFocus = first.focus(false, () => true);
+  firstFocus.setActive(true);
+  await settle();
+  assert.equal(listCalls, 1);
+  first.accept("offer-settle-1");
+  await settle();
+  assert.equal(shared.backing.size, 1);
+  firstFocus.dispose();
+
+  // On remount/refocus, getActiveAssignment proves the assignment committed:
+  // durable journal is cleared, activeAssignment is exposed, and listOffers is suppressed.
+  const second = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
+  const secondFocus = second.focus(false, () => true);
+  secondFocus.setActive(true);
+  await settle();
+  const view = second.getSnapshot();
+  assert.equal(view.kind, "ready");
+  assert.equal(view.activeAssignment?.assignmentId, active.assignmentId);
+  assert.equal(view.offers.length, 0);
+  assert.equal(view.pendingRecovery, null);
+  assert.equal(shared.backing.size, 0);
+  assert.equal(listCalls, 1);
+  secondFocus.dispose();
+});

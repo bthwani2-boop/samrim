@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: d4375e7de3ce7eab8078b60c2d7c1164a2b05ef9f9d4dfe257584f9ef5cf4e6e
+// Normalized OpenAPI SHA-256: 6b73f47b1fad0ecc38379c629f45582474130995657c7c293dde77ba74377f5b
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   acceptCurrentCaptainDispatchOffer: { method: "POST", path: "/v1/captains/me/dispatch-offers/{offerID}/accept" },
@@ -33,6 +33,7 @@ export const dshOperations = {
   getCityStoreOperationalPolicy: { method: "GET", path: "/v1/operators/cities/{cityID}/store-availability-policy" },
   getCompanyEmployee: { method: "GET", path: "/v1/operators/employees/{id}" },
   getCompanyEmployeeRegistrationAudit: { method: "GET", path: "/v1/operators/employees/{id}/registration-audit" },
+  getCurrentCaptainActiveAssignment: { method: "GET", path: "/v1/captains/me/active-assignment" },
   getCurrentCaptainStanding: { method: "GET", path: "/v1/captains/me/standing" },
   getCurrentCustomerAddress: { method: "GET", path: "/v1/addresses/{addressID}" },
   getCurrentCustomerCaptainApplication: { method: "GET", path: "/v1/actors/me/captain-application" },
@@ -139,6 +140,7 @@ export const dshBrowserGrantRoles = {
   getCityStoreOperationalPolicy: ["operator"],
   getCompanyEmployee: ["operator"],
   getCompanyEmployeeRegistrationAudit: ["operator"],
+  getCurrentCaptainActiveAssignment: ["captain"],
   getCurrentCaptainStanding: ["captain"],
   getCurrentCustomerAddress: ["customer"],
   getCurrentCustomerCart: ["customer"],
@@ -234,6 +236,7 @@ export const dshBrowserRequestShapes = {
   getCityStoreOperationalPolicy: {"body":false,"query":[],"requiredQuery":[]},
   getCompanyEmployee: {"body":false,"query":[],"requiredQuery":[]},
   getCompanyEmployeeRegistrationAudit: {"body":false,"query":[],"requiredQuery":[]},
+  getCurrentCaptainActiveAssignment: {"body":false,"query":[],"requiredQuery":[]},
   getCurrentCaptainStanding: {"body":false,"query":[],"requiredQuery":[]},
   getCurrentCustomerAddress: {"body":false,"query":[],"requiredQuery":[]},
   getCurrentCustomerCart: {"body":false,"query":[],"requiredQuery":[]},

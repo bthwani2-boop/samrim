@@ -10,6 +10,11 @@ const dshOrigin = resolveDshBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSE
 export function createCaptainDispatchClient(session: CaptainSessionView, familyId: string | undefined): CaptainDispatchClient {
   const original = captureCaptainSession(session)?.session ?? null;
   return {
+    getActiveAssignment(expected: CaptainStanding, signal: AbortSignal) {
+      return withCurrentBrowserCaptain(signal, expected, original, familyId, false, initiating =>
+        createBrowserCaptainDispatch(identityOrigin, dshOrigin, initiating).getActiveAssignment(signal),
+      );
+    },
     listOffers(expected: CaptainStanding, signal: AbortSignal) {
       return withCurrentBrowserCaptain(signal, expected, original, familyId, false, initiating =>
         createBrowserCaptainDispatch(identityOrigin, dshOrigin, initiating).listOffers(signal),

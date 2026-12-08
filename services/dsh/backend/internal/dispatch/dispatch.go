@@ -227,3 +227,21 @@ func (s *Store) ReadActiveAssignmentForOrder(ctx context.Context, orderID string
 	}
 	return &a, nil
 }
+
+func (s *Store) ReadActiveAssignmentForCaptain(ctx context.Context, captainActorID string) (*ActiveAssignment, error) {
+	if !validActorID(captainActorID) {
+		return nil, errors.New("invalid captain actor id")
+	}
+	q := fmt.Sprintf(`SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
+		FROM %s.active_delivery_assignments WHERE captain_actor_id=$1`, s.schema)
+	var a ActiveAssignment
+	err := s.db.QueryRowContext(ctx, q, captainActorID).Scan(
+		&a.AssignmentID, &a.OrderID, &a.OfferID, &a.CaptainActorID, &a.AssignedByActorID, &a.AssignedAt)
+	if errors.Is(err, sql.ErrNoRows) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	return &a, nil
+}

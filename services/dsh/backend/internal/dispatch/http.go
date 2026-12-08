@@ -12,6 +12,7 @@ import (
 )
 
 const (
+	CaptainActiveAssignmentPath = "/v1/captains/me/active-assignment"
 	CaptainDispatchOffersPath   = "/v1/captains/me/dispatch-offers"
 	captainDispatchOffersPrefix = "/v1/captains/me/dispatch-offers/"
 )
@@ -23,6 +24,7 @@ type CaptainVerifier interface {
 
 // Repository abstracts the canonical DSH dispatch owner persistence.
 type Repository interface {
+	ReadActiveAssignmentForCaptain(ctx context.Context, captainActorID string) (*ActiveAssignment, error)
 	ListOpenOffersForCaptain(ctx context.Context, captainActorID string) ([]OpenOffer, error)
 	AcceptOffer(ctx context.Context, offerID, captainActorID, assignmentID, operationID string) (string, error)
 	DeclineOffer(ctx context.Context, offerID, captainActorID, operationID string) (string, error)
@@ -35,6 +37,14 @@ type HTTPHandler struct {
 
 func NewHTTPHandler(verifier CaptainVerifier, repo Repository) http.Handler {
 	return &HTTPHandler{verifier: verifier, repo: repo}
+}
+
+type activeAssignmentWire struct {
+	AssignmentID      string  `json:"assignmentId"`
+	OrderID           string  `json:"orderId"`
+	OfferID           *string `json:"offerId"`
+	AssignedByActorID string  `json:"assignedByActorId"`
+	AssignedAt        string  `json:"assignedAt"`
 }
 
 type offerWire struct {
@@ -88,6 +98,42 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	path := r.URL.Path
 	switch {
+	case path == CaptainActiveAssignmentPath:
+		if r.Method != http.MethodGet {
+			w.Header().Set("Allow", http.MethodGet)
+			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			return
+		}
+		if !jsonwire.ReadEmpty(r) {
+			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+			return
+		}
+		actorID, status := h.verifier.VerifyCaptain(r.Context(), r, "getCurrentCaptainActiveAssignment")
+		if status != http.StatusOK || !validActorID(actorID) {
+			writeAuthStatus(w, status)
+			return
+		}
+		active, err := h.repo.ReadActiveAssignmentForCaptain(r.Context(), actorID)
+		if err != nil {
+			writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			return
+		}
+		var wire *activeAssignmentWire
+		if active != nil {
+			if active.CaptainActorID != actorID {
+				writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+				return
+			}
+			wire = &activeAssignmentWire{
+				AssignmentID:      active.AssignmentID,
+				OrderID:           active.OrderID,
+				OfferID:           active.OfferID,
+				AssignedByActorID: active.AssignedByActorID,
+				AssignedAt:        active.AssignedAt.UTC().Format(time.RFC3339Nano),
+			}
+		}
+		jsonwire.WriteJSON(w, http.StatusOK, map[string]any{"actorId": actorID, "assignment": wire})
+
 	case path == CaptainDispatchOffersPath:
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)

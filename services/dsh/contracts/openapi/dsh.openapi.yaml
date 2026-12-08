@@ -108,6 +108,8 @@ paths:
     $ref: './paths/captain-interest.yaml#/paths/~1v1~1operators~1captain-interest~1{id}~1contact'
   /v1/captains/me/standing:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1captains~1me~1standing'
+  /v1/captains/me/active-assignment:
+    $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1active-assignment'
   /v1/captains/me/dispatch-offers:
     $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1dispatch-offers'
   /v1/captains/me/dispatch-offers/{offerID}/accept:

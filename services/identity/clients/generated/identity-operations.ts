@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 355f07d2d5f8a64b943e58fe394c2cc7cde8cae586a35907f91977bf6da274fc
+// Normalized OpenAPI SHA-256: 36165e60f8a4241eebd575e6d602c0487a112a3f6acd12f11da8b17d90317bfc
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -70,6 +70,7 @@ export const browserOwnerOperations = {
   getCityStoreOperationalPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
   getCompanyEmployee: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   getCompanyEmployeeRegistrationAudit: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
+  getCurrentCaptainActiveAssignment: {"destination":"dsh","roles":["captain"],"permissions":[]},
   getCurrentCaptainCodCoverage: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainCodHold: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainPersonalFundingBalance: {"destination":"wlt","roles":["captain"],"permissions":[]},

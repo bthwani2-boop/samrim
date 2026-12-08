@@ -32,6 +32,19 @@ export type DeclineDispatchOfferReceipt = Readonly<{
   state: "DECLINED" | "REPLAYED";
 }>;
 
+export type CaptainActiveAssignment = Readonly<{
+  assignmentId: string;
+  orderId: string;
+  offerId: string | null;
+  assignedByActorId: string;
+  assignedAt: string;
+}>;
+
+export type CaptainActiveAssignmentView = Readonly<{
+  actorId: string;
+  assignment: CaptainActiveAssignment | null;
+}>;
+
 function validDispatchOrderId(value: unknown): value is string {
   return typeof value === "string" && value.startsWith("order-") &&
     value.length >= 7 && value.length <= 128 && !/[^A-Za-z0-9._-]/.test(value);
@@ -123,6 +136,58 @@ export function parseDeclineDispatchOfferReceipt(
   });
 }
 
+export function parseCaptainActiveAssignmentView(
+  value: unknown,
+  expectedActorId: string,
+): CaptainActiveAssignmentView {
+  const fields = captureJsonRecord(value, ["actorId", "assignment"]);
+  if (!fields || !isIdentityActorId(expectedActorId) || fields.actorId !== expectedActorId) {
+    throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
+  }
+  if (fields.assignment === null) {
+    return Object.freeze({ actorId: expectedActorId, assignment: null });
+  }
+  const row = captureJsonRecord(fields.assignment, [
+    "assignmentId",
+    "orderId",
+    "offerId",
+    "assignedByActorId",
+    "assignedAt",
+  ]);
+  if (
+    !row ||
+    !isDshOperationId(row.assignmentId) ||
+    !validDispatchOrderId(row.orderId) ||
+    (row.offerId !== null && !isDshOperationId(row.offerId)) ||
+    !isIdentityActorId(row.assignedByActorId) ||
+    !storedOfferTime(row.assignedAt)
+  ) {
+    throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
+  }
+  return Object.freeze({
+    actorId: expectedActorId,
+    assignment: Object.freeze({
+      assignmentId: row.assignmentId,
+      orderId: row.orderId,
+      offerId: row.offerId,
+      assignedByActorId: row.assignedByActorId,
+      assignedAt: row.assignedAt,
+    }),
+  });
+}
+
+export async function getCurrentCaptainActiveAssignment(
+  baseUrl: string,
+  bearer: string,
+  actorId: string,
+  signal?: AbortSignal,
+): Promise<CaptainActiveAssignmentView> {
+  if (!isIdentityActorId(actorId)) throw new DshPublicError(400, "INVALID_REQUEST");
+  const { method, path } = dshOperations.getCurrentCaptainActiveAssignment;
+  const raw = await privateOwnerRequest(baseUrl, path, bearer, method, undefined, signal);
+  return parseCaptainActiveAssignmentView(raw, actorId);
+}
+
 export async function listCurrentCaptainDispatchOffers(
   baseUrl: string,
   bearer: string,
@@ -186,6 +251,16 @@ export async function declineCurrentCaptainDispatchOffer(
 export function createBrowserCaptainDispatch(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
   const access = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain"]);
   return {
+    getActiveAssignment(signal: AbortSignal) {
+      return access.execute(
+        signal,
+        "getCurrentCaptainActiveAssignment",
+        dshOperations.getCurrentCaptainActiveAssignment.path,
+        undefined,
+        raw => parseCaptainActiveAssignmentView(raw, access.session.actorId),
+        4096,
+      );
+    },
     listOffers(signal: AbortSignal) {
       return access.execute(
         signal,

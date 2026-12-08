@@ -288,6 +288,7 @@ components:
           - type: string
             enum:
               - getCurrentCaptainStanding
+              - getCurrentCaptainActiveAssignment
               - listCurrentCaptainDispatchOffers
               - acceptCurrentCaptainDispatchOffer
               - declineCurrentCaptainDispatchOffer

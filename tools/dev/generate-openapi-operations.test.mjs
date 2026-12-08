@@ -207,6 +207,7 @@ const retainedOperations = {
     ["getCityStoreOperationalPolicy", "GET", "/v1/operators/cities/{cityID}/store-availability-policy"],
     ["getCompanyEmployee", "GET", "/v1/operators/employees/{id}"],
     ["getCurrentCaptainStanding", "GET", "/v1/captains/me/standing"],
+    ["getCurrentCaptainActiveAssignment", "GET", "/v1/captains/me/active-assignment"],
     ["listCurrentCaptainDispatchOffers", "GET", "/v1/captains/me/dispatch-offers"],
     ["acceptCurrentCaptainDispatchOffer", "POST", "/v1/captains/me/dispatch-offers/{offerID}/accept"],
     ["declineCurrentCaptainDispatchOffer", "POST", "/v1/captains/me/dispatch-offers/{offerID}/decline"],

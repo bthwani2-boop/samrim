@@ -3,8 +3,10 @@ import { test } from "node:test";
 import {
   acceptCurrentCaptainDispatchOffer,
   declineCurrentCaptainDispatchOffer,
+  getCurrentCaptainActiveAssignment,
   listCurrentCaptainDispatchOffers,
   parseAcceptDispatchOfferReceipt,
+  parseCaptainActiveAssignmentView,
   parseCaptainDispatchOfferList,
   parseDeclineDispatchOfferReceipt,
 } from "./captain-dispatch.ts";
@@ -33,11 +35,32 @@ test("Captain dispatch parsers enforce actor, offer, assignment and coarse-area 
     parseDeclineDispatchOfferReceipt({ actorId: "captain-1", offerId: "offer-0001", state: "REPLAYED" }, "captain-1", "offer-0001").state,
     "REPLAYED",
   );
+  assert.deepEqual(parseCaptainActiveAssignmentView({ actorId: "captain-1", assignment: null }, "captain-1"), {
+    actorId: "captain-1",
+    assignment: null,
+  });
+  const activeView = {
+    actorId: "captain-1",
+    assignment: {
+      assignmentId: "assign-0001",
+      orderId: "order-0001",
+      offerId: "offer-0001",
+      assignedByActorId: "captain-1",
+      assignedAt: "2026-12-08T01:01:00Z",
+    },
+  };
+  assert.deepEqual(parseCaptainActiveAssignmentView(activeView, "captain-1"), activeView);
+  assert.throws(() => parseCaptainActiveAssignmentView(activeView, "captain-2"), { status: 502 });
+  assert.throws(() => parseCaptainActiveAssignmentView({ actorId: "captain-1", assignment: { ...activeView.assignment, assignedAt: "2026-02-30T01:01:00Z" } }, "captain-1"), { status: 502 });
 });
 
 test("Captain dispatch client binds native GET/POST operations and conflict failures", async t => {
   t.mock.method(globalThis, "fetch", async (raw, init) => {
     const url = new URL(String(raw));
+    if (url.pathname === "/v1/captains/me/active-assignment") {
+      assert.equal(init.method, "GET");
+      return Response.json({ actorId: "captain-1", assignment: null }, { headers: { "Cache-Control": "no-store" } });
+    }
     if (url.pathname === "/v1/captains/me/dispatch-offers") {
       assert.equal(init.method, "GET");
       return Response.json({ actorId: "captain-1", items: [] }, { headers: { "Cache-Control": "no-store" } });
@@ -51,6 +74,7 @@ test("Captain dispatch client binds native GET/POST operations and conflict fail
     }
     throw new Error("unexpected url " + url.pathname);
   });
+  assert.equal((await getCurrentCaptainActiveAssignment(origin, bearer, "captain-1")).assignment, null);
   assert.deepEqual((await listCurrentCaptainDispatchOffers(origin, bearer, "captain-1")).items, []);
   assert.equal((await acceptCurrentCaptainDispatchOffer(origin, bearer, "captain-1", "offer-0001", "assign-0001", "op-acc-001")).state, "ASSIGNED");
   await assert.rejects(

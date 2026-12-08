@@ -78,6 +78,7 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"getCurrentCaptainActiveAssignment", []string{"captain"}},
 		{"listCurrentCaptainDispatchOffers", []string{"captain"}},
 		{"acceptCurrentCaptainDispatchOffer", []string{"captain"}},
 		{"declineCurrentCaptainDispatchOffer", []string{"captain"}},

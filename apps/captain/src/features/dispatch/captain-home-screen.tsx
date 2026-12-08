@@ -126,7 +126,25 @@ function CaptainDispatchOffers({
               </Pressable>
             </View>
           ) : null}
-          {view.offers.length === 0 ? (
+          {view.activeAssignment ? (
+            <View
+              testID="captain-active-assignment"
+              style={{
+                padding: 14,
+                gap: 6,
+                borderWidth: 1,
+                borderColor: theme.successText,
+                borderRadius: 12,
+                backgroundColor: theme.background,
+              }}
+            >
+              <Text style={{ color: theme.successText, fontWeight: "700", fontSize: 16 }}>
+                لديك مهمة توصيل نشطة
+              </Text>
+              <Text style={{ color: theme.color }}>رقم الإسناد: {view.activeAssignment.assignmentId}</Text>
+              <Text style={{ color: theme.colorSecondary }}>رقم الطلب: {view.activeAssignment.orderId}</Text>
+            </View>
+          ) : view.offers.length === 0 ? (
             <Text testID="captain-dispatch-empty" style={{ color: theme.colorSecondary }}>
               لا توجد عروض توصيل متاحة حاليًا.
             </Text>

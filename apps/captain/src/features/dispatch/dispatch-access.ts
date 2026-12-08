@@ -1,5 +1,7 @@
 import {
   type AcceptDispatchOfferReceipt,
+  type CaptainActiveAssignment,
+  type CaptainActiveAssignmentView,
   type CaptainDispatchOffer,
   type CaptainDispatchOfferList,
   type CaptainStanding,
@@ -7,6 +9,7 @@ import {
   type DeclineDispatchOfferReceipt,
   DshPublicError,
   isDshOperationId,
+  parseCaptainActiveAssignmentView,
   parseCaptainDispatchOfferList,
 } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
@@ -16,6 +19,7 @@ import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
 type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
 
 export type CaptainDispatchClient = Readonly<{
+  getActiveAssignment?: (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<CaptainActiveAssignmentView>>;
   listOffers: (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<CaptainDispatchOfferList>>;
   acceptOffer: (
     expected: CaptainStanding,
@@ -49,6 +53,7 @@ export type PendingDispatchAttempt = Readonly<{
 
 type Ready = Readonly<{
   kind: "ready";
+  activeAssignment: CaptainActiveAssignment | null;
   offers: readonly CaptainDispatchOffer[];
   expiresAt: number;
   refreshing: boolean;
@@ -266,13 +271,46 @@ export function createCaptainDispatchAccess(
         }
       },
       async task(signal) {
-        const pendingRecovery = await withJournal(signal, async generation => generation.attempt);
+        let pendingRecovery = await withJournal(signal, async generation => generation.attempt);
         signal.throwIfAborted();
+        let activeAssignment: CaptainActiveAssignment | null = null;
+        let earliestExpiry = Number.POSITIVE_INFINITY;
+        if (typeof client.getActiveAssignment === "function") {
+          const activeResult = await client.getActiveAssignment(expected, signal);
+          signal.throwIfAborted();
+          const parsedActive = parseCaptainActiveAssignmentView(activeResult.value, expected.actorId);
+          if (!currentExpiry(activeResult.expiresAt)) {
+            throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
+          }
+          earliestExpiry = Math.min(earliestExpiry, activeResult.expiresAt);
+          activeAssignment = parsedActive.assignment;
+        }
+        if (activeAssignment !== null) {
+          if (pendingRecovery?.kind === "accept" && pendingRecovery.assignmentId === activeAssignment.assignmentId) {
+            await withJournal(signal, async generation => {
+              if (generation.attempt?.assignmentId === activeAssignment!.assignmentId) {
+                await generation.replace(null);
+              }
+            });
+            pendingRecovery = null;
+          }
+          return {
+            activeAssignment,
+            offers: Object.freeze([]) as readonly CaptainDispatchOffer[],
+            expiresAt: earliestExpiry,
+            pendingRecovery,
+          };
+        }
         const result = await client.listOffers(expected, signal);
         signal.throwIfAborted();
         const parsed = parseCaptainDispatchOfferList(result.value, expected.actorId);
         if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_OFFER_LIST");
-        return { offers: parsed.items, expiresAt: result.expiresAt, pendingRecovery };
+        return {
+          activeAssignment: null,
+          offers: parsed.items,
+          expiresAt: Math.min(earliestExpiry, result.expiresAt),
+          pendingRecovery,
+        };
       },
       success(next) {
         if (!currentExpiry(next.expiresAt)) {
@@ -283,6 +321,7 @@ export function createCaptainDispatchAccess(
           visit,
           Object.freeze({
             kind: "ready",
+            activeAssignment: next.activeAssignment,
             offers: next.offers,
             expiresAt: next.expiresAt,
             refreshing: false,
@@ -302,6 +341,7 @@ export function createCaptainDispatchAccess(
     const visit = lifetime.capture();
     const prior = getSnapshot();
     if (!visit || prior.kind !== "ready" || prior.actingOfferId !== null || lifetime.busy()) return;
+    if (requestedKind !== "recover" && prior.activeAssignment !== null) return;
     if (requestedKind === "recover" && prior.pendingRecovery === null) return;
     if (requestedKind !== "recover" && targetOfferId === null) return;
     const busyOfferId = requestedKind === "recover" ? prior.pendingRecovery!.offerId : targetOfferId!;
@@ -439,6 +479,7 @@ export function createCaptainDispatchAccess(
           visit,
           Object.freeze({
             kind: "ready",
+            activeAssignment: prior.activeAssignment,
             offers: prior.offers.filter(o => o.offerId !== outcome.offerId),
             expiresAt: Math.min(prior.expiresAt, outcome.expiresAt),
             refreshing: false,

@@ -59,6 +59,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "getCompanyEmployeeRegistrationAudit":
 		return false, false, false, true
+	case "getCurrentCaptainActiveAssignment":
+		return false, true, false, false
 	case "getCurrentCaptainStanding":
 		return false, true, false, false
 	case "getCurrentCustomerAddress":
