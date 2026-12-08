@@ -239,6 +239,9 @@ importers:
       '@bthwani/identity':
         specifier: workspace:*
         version: link:../../services/identity
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../../packages/recovery-lock
       '@bthwani/tamagui-config':
         specifier: workspace:*
         version: link:../../packages/tamagui-config
@@ -266,6 +269,9 @@ importers:
       expo-constants:
         specifier: 58.0.16
         version: 58.0.16(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(supports-color@8.1.1)(typescript@7.0.2)
+      expo-crypto:
+        specifier: 58.0.9
+        version: 58.0.9(expo@58.1.0)
       expo-dev-client:
         specifier: 58.0.22
         version: 58.0.22(expo@58.1.0)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))

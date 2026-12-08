@@ -9,6 +9,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { createCaptainDispatchAccess } from "./dispatch-access";
+import { captainDispatchRecoveryStorage } from "./dispatch-recovery-storage";
 import { createCaptainDispatchClient } from "./dispatch-transport";
 
 function CaptainDispatchOffers({
@@ -19,7 +20,7 @@ function CaptainDispatchOffers({
   const { theme } = useMobileAppearance();
   const [owner] = useState(() => {
     const client = createCaptainDispatchClient(session, familyId);
-    return createCaptainDispatchAccess(standing, client, identitySessionClock(session));
+    return createCaptainDispatchAccess(standing, client, identitySessionClock(session), captainDispatchRecoveryStorage);
   });
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
@@ -89,6 +90,42 @@ function CaptainDispatchOffers({
               {view.actionError}
             </Text>
           ) : null}
+          {view.pendingRecovery ? (
+            <View
+              testID="captain-dispatch-recovery"
+              style={{
+                padding: 14,
+                gap: 10,
+                borderWidth: 1,
+                borderColor: theme.warningText,
+                borderRadius: 12,
+                backgroundColor: theme.background,
+              }}
+            >
+              <Text accessibilityRole="alert" style={{ color: theme.warningText, fontWeight: "700" }}>
+                توجد عملية {view.pendingRecovery.kind === "accept" ? "قبول" : "رفض"} معلقة للعرض {view.pendingRecovery.offerId} بنتيجة غير مؤكدة.
+              </Text>
+              <Pressable
+                testID="captain-dispatch-recover"
+                accessibilityRole="button"
+                disabled={view.actingOfferId !== null}
+                onPress={() => owner.recover()}
+                style={{
+                  minHeight: 48,
+                  alignSelf: "flex-start",
+                  justifyContent: "center",
+                  paddingHorizontal: 16,
+                  borderRadius: 10,
+                  backgroundColor: theme.interactiveText,
+                  opacity: view.actingOfferId !== null ? 0.6 : 1,
+                }}
+              >
+                <Text style={{ color: theme.background, fontWeight: "700" }}>
+                  {view.actingOfferId === view.pendingRecovery.offerId ? "جارٍ التحقق…" : "استكمال التحقق من العملية"}
+                </Text>
+              </Pressable>
+            </View>
+          ) : null}
           {view.offers.length === 0 ? (
             <Text testID="captain-dispatch-empty" style={{ color: theme.colorSecondary }}>
               لا توجد عروض توصيل متاحة حاليًا.
@@ -96,6 +133,11 @@ function CaptainDispatchOffers({
           ) : (
             view.offers.map(offer => {
               const busy = view.actingOfferId === offer.offerId;
+              const pending = view.pendingRecovery;
+              const acceptBlocked =
+                view.actingOfferId !== null || (pending !== null && (pending.offerId !== offer.offerId || pending.kind !== "accept"));
+              const declineBlocked =
+                view.actingOfferId !== null || (pending !== null && (pending.offerId !== offer.offerId || pending.kind !== "decline"));
               return (
                 <View
                   key={offer.offerId}
@@ -117,7 +159,7 @@ function CaptainDispatchOffers({
                     <Pressable
                       testID={`captain-dispatch-accept-${offer.offerId}`}
                       accessibilityRole="button"
-                      disabled={busy}
+                      disabled={acceptBlocked}
                       onPress={() => owner.accept(offer.offerId)}
                       style={{
                         minHeight: 48,
@@ -125,7 +167,7 @@ function CaptainDispatchOffers({
                         paddingHorizontal: 16,
                         borderRadius: 10,
                         backgroundColor: theme.interactiveText,
-                        opacity: busy ? 0.6 : 1,
+                        opacity: acceptBlocked ? 0.6 : 1,
                       }}
                     >
                       <Text style={{ color: theme.background, fontWeight: "700" }}>
@@ -135,7 +177,7 @@ function CaptainDispatchOffers({
                     <Pressable
                       testID={`captain-dispatch-decline-${offer.offerId}`}
                       accessibilityRole="button"
-                      disabled={busy}
+                      disabled={declineBlocked}
                       onPress={() => owner.decline(offer.offerId)}
                       style={{
                         minHeight: 48,
@@ -144,7 +186,7 @@ function CaptainDispatchOffers({
                         borderRadius: 10,
                         borderWidth: 1,
                         borderColor: theme.borderColor,
-                        opacity: busy ? 0.6 : 1,
+                        opacity: declineBlocked ? 0.6 : 1,
                       }}
                     >
                       <Text style={{ color: theme.color, fontWeight: "600" }}>رفض العرض</Text>
