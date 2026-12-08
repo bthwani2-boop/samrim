@@ -77,7 +77,44 @@ GRANT SELECT ON
     __SCHEMA__.customer_addresses, __SCHEMA__.captain_standing,
     __SCHEMA__.captain_standing_commands, __SCHEMA__.captain_standing_audit,
     __SCHEMA__.captain_interest, __SCHEMA__.employees, __SCHEMA__.employee_registration_audit,
-    __SCHEMA__.employee_profile_changes
+    __SCHEMA__.employee_profile_changes,
+    __SCHEMA__.store_captain_invitations, __SCHEMA__.store_captain_invitation_outcomes,
+    __SCHEMA__.store_captain_memberships, __SCHEMA__.store_captain_membership_audit,
+    __SCHEMA__.open_store_captain_invitations, __SCHEMA__.active_store_captain_memberships,
+    __SCHEMA__.dispatch_offers, __SCHEMA__.dispatch_offer_outcomes,
+    __SCHEMA__.delivery_assignments, __SCHEMA__.delivery_assignment_releases,
+    __SCHEMA__.active_delivery_assignments, __SCHEMA__.open_dispatch_offers,
+    __SCHEMA__.store_handoff_confirmations, __SCHEMA__.captain_pickup_completions,
+    __SCHEMA__.order_delivery_outcomes, __SCHEMA__.order_customer_pickups
+TO bthwani_dsh_runtime;
+
+-- Dispatch and custody commands run as the restricted serving principal.
+-- Evidence tables are append-only; only membership lifecycle state is mutable.
+GRANT INSERT ON
+    __SCHEMA__.store_captain_invitations, __SCHEMA__.store_captain_invitation_outcomes,
+    __SCHEMA__.store_captain_memberships, __SCHEMA__.store_captain_membership_audit,
+    __SCHEMA__.dispatch_offers, __SCHEMA__.dispatch_offer_outcomes,
+    __SCHEMA__.delivery_assignments, __SCHEMA__.delivery_assignment_releases,
+    __SCHEMA__.store_handoff_confirmations, __SCHEMA__.captain_pickup_completions,
+    __SCHEMA__.order_delivery_outcomes, __SCHEMA__.order_customer_pickups
+TO bthwani_dsh_runtime;
+GRANT UPDATE (status, version, source_invitation_id, changed_by_actor_id, change_reason, updated_at)
+ON __SCHEMA__.store_captain_memberships TO bthwani_dsh_runtime;
+
+GRANT EXECUTE ON FUNCTION __SCHEMA__.captain_standing_blocked(text),
+    __SCHEMA__.invite_store_captain(text,text,text,text,text,text,timestamptz),
+    __SCHEMA__.accept_store_captain_invitation(text,text,text),
+    __SCHEMA__.decline_store_captain_invitation(text,text,text),
+    __SCHEMA__.change_store_captain_membership(text,text,bigint,text,text,text,text)
+TO bthwani_dsh_runtime;
+GRANT EXECUTE ON FUNCTION __SCHEMA__.issue_dispatch_offer(text,text,text,text,text,timestamptz),
+    __SCHEMA__.accept_dispatch_offer(text,text,text,text),
+    __SCHEMA__.decline_dispatch_offer(text,text,text),
+    __SCHEMA__.release_delivery_assignment(text,text,text,text),
+    __SCHEMA__.confirm_store_handoff(text,text,text,text,integer),
+    __SCHEMA__.complete_captain_pickup(text,text,text,text),
+    __SCHEMA__.record_delivery_outcome(text,text,text,text,text,text),
+    __SCHEMA__.complete_customer_pickup(text,text,text,text,text,text)
 TO bthwani_dsh_runtime;
 
 -- Confirmed Order records and transitions are read-only until the real owner command is admitted.

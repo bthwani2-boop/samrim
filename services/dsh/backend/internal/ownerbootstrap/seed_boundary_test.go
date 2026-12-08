@@ -105,6 +105,50 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 			ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(schema)+".store_registration_policy_commands").Scan(&canDelete); err != nil || canDelete {
 			t.Fatalf("runtime can delete immutable registration commands: %v, err=%v", canDelete, err)
 		}
+		for _, relation := range []string{
+			"store_captain_invitations", "store_captain_invitation_outcomes", "store_captain_memberships",
+			"store_captain_membership_audit", "dispatch_offers", "dispatch_offer_outcomes",
+			"delivery_assignments", "delivery_assignment_releases", "store_handoff_confirmations",
+			"captain_pickup_completions", "order_delivery_outcomes", "order_customer_pickups",
+		} {
+			var readable, insertable, deletable, truncatable bool
+			err := db.QueryRowContext(ctx, `SELECT
+				pg_catalog.has_table_privilege($1,$2,'SELECT'),
+				pg_catalog.has_table_privilege($1,$2,'INSERT'),
+				pg_catalog.has_table_privilege($1,$2,'DELETE'),
+				pg_catalog.has_table_privilege($1,$2,'TRUNCATE')`,
+				ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(schema)+"."+relation).
+				Scan(&readable, &insertable, &deletable, &truncatable)
+			if err != nil || !readable || !insertable || deletable || truncatable {
+				t.Fatalf("unexpected dispatch runtime ACL for %s: select=%t insert=%t delete=%t truncate=%t err=%v",
+					relation, readable, insertable, deletable, truncatable, err)
+			}
+		}
+		for _, column := range []string{"status", "version", "source_invitation_id", "changed_by_actor_id", "change_reason", "updated_at"} {
+			var allowed bool
+			err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_column_privilege($1,$2,$3,'UPDATE')",
+				ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(schema)+".store_captain_memberships", column).Scan(&allowed)
+			if err != nil || !allowed {
+				t.Fatalf("membership lifecycle UPDATE %s not admitted: %t err=%v", column, allowed, err)
+			}
+		}
+		for _, signature := range []string{
+			"captain_standing_blocked(text)", "invite_store_captain(text,text,text,text,text,text,timestamp with time zone)",
+			"accept_store_captain_invitation(text,text,text)", "decline_store_captain_invitation(text,text,text)",
+			"change_store_captain_membership(text,text,bigint,text,text,text,text)",
+			"issue_dispatch_offer(text,text,text,text,text,timestamp with time zone)",
+			"accept_dispatch_offer(text,text,text,text)", "decline_dispatch_offer(text,text,text)",
+			"release_delivery_assignment(text,text,text,text)", "confirm_store_handoff(text,text,text,text,integer)",
+			"complete_captain_pickup(text,text,text,text)", "record_delivery_outcome(text,text,text,text,text,text)",
+			"complete_customer_pickup(text,text,text,text,text,text)",
+		} {
+			var allowed bool
+			err := db.QueryRowContext(ctx, "SELECT pg_catalog.has_function_privilege($1,$2,'EXECUTE')",
+				ownerschema.DevelopmentRuntimeRole, pq.QuoteIdentifier(schema)+"."+signature).Scan(&allowed)
+			if err != nil || !allowed {
+				t.Fatalf("runtime cannot execute admitted DSH command %s: %t err=%v", signature, allowed, err)
+			}
+		}
 	}
 	schema := fmt.Sprintf("dsh_test_registration_seed_%x", time.Now().UnixNano())
 	if err = BootstrapFresh(ctx, db, schema, testfixture.DSHBaselineDirectory()); err != nil {
