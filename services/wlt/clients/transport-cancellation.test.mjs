@@ -262,13 +262,14 @@ test("private WLT transport dispatches only contracted read paths and cursor ope
   const cursor = Buffer.from("2026-11-20T00:00:00Z|funding-page-00").toString("base64url");
   await assert.rejects(() => readOwner(origin, token, "GET", "/v1/wallets/me", signal, value => value, cursor), {status:400});
   assert.deepEqual(sent, []);
-  const paths = ["/v1/wallets/me", "/v1/wallets/me/transactions",
-    "/v1/wallets/me/order-payment-allocations/checkout-0001",
-    "/v1/merchants/stores/store-a/commercial-agreement",
-    "/v1/operators/stores/store-a/commercial-agreement"];
-  for (const path of paths) await readOwner(origin, token, "GET", path, signal, value => value);
-  await readOwner(origin, token, "GET", paths[1], signal, value => value, cursor);
-  assert.deepEqual(sent, [...paths.map(path => [path, "", "GET"]), [paths[1], "?cursor=" + cursor, "GET"]]);
+  const reads = (await financialCases()).filter(entry => !entry.command);
+  for (const { path } of reads) await readOwner(origin, token, "GET", path, signal, value => value);
+  const history = reads.filter(entry => entry.name === "listCurrentCustomerWalletTransactions" ||
+    entry.name === "listCurrentCaptainPersonalFundingTransactions");
+  assert.equal(history.length, 2);
+  for (const { path } of history) await readOwner(origin, token, "GET", path, signal, value => value, cursor);
+  assert.deepEqual(sent, [...reads.map(({ path }) => [path, "", "GET"]),
+    ...history.map(({ path }) => [path, "?cursor=" + cursor, "GET"])]);
 });
 
 test("WLT normalizes synchronous native response accessor and reader acquisition failures", async t => {
@@ -369,14 +370,7 @@ test("WLT verifies declared UTF-8 length rather than JavaScript string length", 
 
 test("every WLT owner read rejects ambiguous JSON documents across whole and fragmented byte streams", async t => {
   const { readOwner } = await import("./transport.ts");
-  const paths = [
-    "/v1/wallets/me",
-    "/v1/wallets/me/transactions",
-    "/v1/captains/me/personal-funding/transactions",
-    "/v1/wallets/me/order-payment-allocations/checkout-0001",
-    "/v1/merchants/stores/store-a/commercial-agreement",
-    "/v1/operators/stores/store-a/commercial-agreement",
-  ];
+  const paths = (await financialCases()).filter(entry => !entry.command).map(entry => entry.path);
   const bad = [
     '{"actorId":"wallet-other","actorId":"wallet-one"}',
     '{"actorId":"wallet-one","\\u0061ctorId":"wallet-one"}',
@@ -461,22 +455,85 @@ test("actual loopback WLT read rejects contradictory financial evidence and reco
 });
 
 
-test("all WLT reads require primitive connection fields without coercion or dispatch", async t => {
+// One native SDK case per authenticated owner operation. The generated
+// contract owns the inventory and method/path, not these test descriptions.
+// Each case supplies the real public SDK call and its successful fixture.
+async function financialCases() {
   const sdk = await import("./index.ts");
+  const { wltOperations, wltBrowserGrantRoles } = await import("./generated/wlt-operations.ts");
+  const actor = "wallet-one";
+  const history = { actorId: actor, currency: "YER", items: [], hasMore: false, nextCursor: null };
+  const decision = { version: 1, proposalOperationId: "proposal-0001", operationId: "decision-0001", decision: "ACCEPTED", reason: "consent" };
+  const proposal = { expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION",
+    collector: "STORE_MANAGED", commissionBasisPoints: 0, fulfillmentModes: ["CUSTOMER_PICKUP"],
+    proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
+  const decisionReceipt = { storeId: "store-a", version: 1, proposalOperationId: decision.proposalOperationId, operationId: decision.operationId, state: "RECORDED" };
+  const proposalReceipt = { storeId: "store-a", version: 1, operationId: proposal.operationId, state: "RECORDED" };
+  const fixtures = {
+    getCurrentCaptainCodCoverage: [
+      (base, bearer, signal) => sdk.readCurrentCaptainCodCoverage(base, bearer, actor, signal),
+      { actorId: actor, currency: "YER", postedPersonalFundingYer: "12", activeCodHoldYer: "3", debitedCodYer: "2", availableCodCoverYer: "7" },
+    ],
+    getCurrentCaptainCodHold: [
+      (base, bearer, signal) => sdk.readCurrentCaptainCodHold(base, bearer, actor, "assign-0001", signal),
+      { actorId: actor, assignmentId: "assign-0001", hold: { orderId: "order-0001", storeId: "store-a", relationshipRevision: 3, orderTotalYer: "12", cashYer: "3", currency: "YER", state: "HELD" } },
+    ],
+    getCurrentCaptainPersonalFundingBalance: [
+      (base, bearer, signal) => sdk.readCurrentCaptainPersonalFunding(base, bearer, actor, signal),
+      { actorId: actor, currency: "YER", postedPersonalFundingYer: "12" },
+    ],
+    getCurrentCustomerOrderPaymentAllocation: [
+      (base, bearer, signal) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, actor, "checkout-0001", signal), allocation,
+    ],
+    getCurrentCustomerWalletBalance: [
+      (base, bearer, signal) => sdk.readCurrentCustomerWallet(base, bearer, actor, signal),
+      { actorId: actor, currency: "YER", balanceYer: "12", availableYer: "12" },
+    ],
+    getOperatorCommercialAgreementReview: [
+      (base, bearer, signal) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal), agreement,
+    ],
+    getOwnedMerchantCommercialAgreementReview: [
+      (base, bearer, signal) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal), agreement,
+    ],
+    listCurrentCaptainPersonalFundingTransactions: [
+      (base, bearer, signal) => sdk.readCurrentCaptainPersonalFundingTransactions(base, bearer, actor, signal), history,
+    ],
+    listCurrentCustomerWalletTransactions: [
+      (base, bearer, signal) => sdk.readCurrentCustomerWalletTransactions(base, bearer, actor, signal), history,
+    ],
+    recordIsolatedFinanceAgreementDecision: [
+      (base, bearer, signal) => sdk.recordIsolatedFinanceAgreementDecision(base, bearer, "store-a", { ...decision, decision: "FINANCE_APPROVED" }, signal), decisionReceipt,
+    ],
+    recordIsolatedFinanceAgreementProposal: [
+      (base, bearer, signal) => sdk.recordIsolatedFinanceAgreementProposal(base, bearer, "store-a", proposal, signal), proposalReceipt,
+    ],
+    recordIsolatedMerchantAgreementDecision: [
+      (base, bearer, signal) => sdk.recordIsolatedMerchantAgreementDecision(base, bearer, "store-a", decision, signal), decisionReceipt,
+    ],
+  };
+  const expected = Object.keys(wltOperations).filter(name => name !== "getWltDevelopmentHealth").sort();
+  assert.deepEqual(Object.keys(wltBrowserGrantRoles).sort(), expected);
+  assert.deepEqual(Object.keys(fixtures).sort(), expected, "every authenticated WLT operation needs a native SDK case");
+  return Object.entries(fixtures).map(([name, [invoke, reply]]) => {
+    const operation = wltOperations[name];
+    assert.ok(operation.method === "GET" || operation.method === "POST");
+    const path = operation.path.replace("{storeID}", "store-a")
+      .replace("{checkoutID}", "checkout-0001").replace("{assignmentID}", "assign-0001");
+    assert.ok(!path.includes("{"), name);
+    return { name, invoke, reply, path, method: operation.method, command: operation.method === "POST" };
+  });
+}
+
+test("all WLT reads require primitive connection fields without coercion or dispatch", async t => {
   const { readOwner, requestIsolatedAgreementCommand } = await import("./transport.ts");
   const signal = AbortSignal.timeout(2000);
   let coercions = 0;
   const object = { toString() { coercions++; return origin; } };
   const credential = { toString() { coercions++; return token; } };
   const fetch = t.mock.method(globalThis, "fetch", async () => Response.json(agreement, opts));
-  const reads = [
-    (base, bearer) => sdk.readCurrentCustomerWallet(base, bearer, "wallet-one", signal),
-    (base, bearer) => sdk.readCurrentCustomerWalletTransactions(base, bearer, "wallet-one", signal),
-    (base, bearer) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, "wallet-one", "checkout-0001", signal),
-    (base, bearer) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal),
-    (base, bearer) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal),
-  ];
-  for (const read of reads) {
+  const reads = (await financialCases()).filter(entry => !entry.command);
+  for (const { invoke } of reads) {
+    const read = (base, bearer) => invoke(base, bearer, signal);
     for (const invalid of [null, [], [origin], new String(origin), object, "http://127.0.0.1:3203\n"]) {
       await assert.rejects(() => read(invalid, token), { status: 503 });
     }
@@ -498,12 +555,14 @@ test("all WLT reads require primitive connection fields without coercion or disp
   assert.equal(fetch.mock.callCount(), 0);
 });
 
-test("all ten WLT financial operations require the owner's authentication challenge", async () => {
-  const sdk = await import("./index.ts");
-  let challenge;
+test("all authenticated WLT operations require the owner's authentication challenge", async () => {
+  const operations = await financialCases();
+  let active, challenge;
   let requests = 0;
   const server = createServer((req, res) => {
     requests++;
+    assert.equal(req.method, active.method);
+    assert.equal(req.url, active.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
     req.resume();
     const headers = { ...opts.headers };
@@ -517,36 +576,21 @@ test("all ten WLT financial operations require the owner's authentication challe
   });
   const url = "http://127.0.0.1:" + server.address().port;
   const signal = () => AbortSignal.timeout(2000);
-  const decision = { version: 1, proposalOperationId: "proposal-0001", operationId: "decision-0001", decision: "ACCEPTED", reason: "consent" };
-  const proposal = { expectedVersion: 0, operationId: "proposal-0001", feeModel: "COMMISSION",
-    collector: "STORE_MANAGED", commissionBasisPoints: 0, fulfillmentModes: ["CUSTOMER_PICKUP"],
-    proposedEffectiveAt: "2027-01-01T00:00:00Z", reason: "proposal" };
-  const operations = [
-    [() => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()), false],
-    [() => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()), false],
-    [() => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()), false],
-    [() => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()), false],
-    [() => sdk.recordIsolatedMerchantAgreementDecision(url, token, "store-a", decision, signal()), true],
-    [() => sdk.recordIsolatedFinanceAgreementDecision(url, token, "store-a", { ...decision, decision: "FINANCE_APPROVED" }, signal()), true],
-    [() => sdk.recordIsolatedFinanceAgreementProposal(url, token, "store-a", proposal, signal()), true],
-  ];
   const canonical = 'Bearer realm="wlt"';
   const failures = [];
   try {
-    for (const [index, [invoke, command]] of operations.entries()) {
+    for (active of operations) {
+      const { invoke, command, name } = active;
       for (const value of [canonical, undefined, 'Bearer realm="identity"', 'Basic realm="wlt"', [canonical, canonical]]) {
         challenge = value;
         const before = requests;
         const valid = value === canonical;
         const expected = command ? { status: valid ? 401 : 503, outcome: valid ? "REJECTED" : "UNCONFIRMED" } : { status: valid ? 401 : 502 };
         try {
-          await assert.rejects(invoke, expected);
+          await assert.rejects(() => invoke(url, token, signal()), expected);
           assert.equal(requests, before + 1);
         } catch (error) {
-          failures.push({ operation: index, challenge: value, expected, actual: error.actual ?? error.message });
+          failures.push({ operation: name, challenge: value, expected, actual: error.actual ?? error.message });
         }
       }
     }
@@ -557,13 +601,14 @@ test("all ten WLT financial operations require the owner's authentication challe
   }
 });
 
-test("all seven WLT read operations require exact admitted rejection evidence", async () => {
-  const sdk = await import("./index.ts");
-  let current;
+test("all authenticated WLT reads require exact admitted rejection evidence", async () => {
+  const reads = (await financialCases()).filter(entry => !entry.command);
+  let active, current;
   let requests = 0;
   const server = createServer((req, res) => {
     requests++;
-    assert.equal(req.method, "GET");
+    assert.equal(req.method, active.method);
+    assert.equal(req.url, active.path);
     assert.equal(req.headers.authorization, "Bearer " + token);
     res.writeHead(current.status, current.headers ?? {
       ...opts.headers,
@@ -577,15 +622,6 @@ test("all seven WLT read operations require exact admitted rejection evidence", 
   });
   const url = "http://127.0.0.1:" + server.address().port;
   const signal = () => AbortSignal.timeout(2000);
-  const reads = [
-    () => sdk.readCurrentCustomerWallet(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCaptainPersonalFunding(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCaptainPersonalFundingTransactions(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCustomerWalletTransactions(url, token, "wallet-one", signal()),
-    () => sdk.readCurrentCustomerOrderPaymentAllocation(url, token, "wallet-one", "checkout-0001", signal()),
-    () => sdk.readOperatorCommercialAgreementReview(url, token, "store-a", signal()),
-    () => sdk.readOwnedMerchantCommercialAgreementReview(url, token, "store-a", signal()),
-  ];
   const variants = [
     { status: 400, body: '{"error":"INVALID_REQUEST"}', expected: 400 },
     { status: 401, body: '{"error":"UNAUTHORIZED"}', expected: 401 },
@@ -602,13 +638,64 @@ test("all seven WLT read operations require exact admitted rejection evidence", 
     { status: 409, body: '{"error":"FORBIDDEN"}', expected: 503 },
   ];
   try {
-    for (const read of reads) {
+    for (active of reads) {
       for (const variant of variants) {
         current = variant;
         const before = requests;
-        await assert.rejects(read, { status: variant.expected });
+        await assert.rejects(() => active.invoke(url, token, signal()), { status: variant.expected });
         assert.equal(requests, before + 1);
       }
+    }
+  } finally {
+    server.closeAllConnections();
+    await new Promise(resolve => server.close(resolve));
+  }
+});
+
+test("all authenticated WLT operations release nonactionable incomplete HTTP replies and recover", async () => {
+  const cases = await financialCases();
+  let active, status, socketClosed, requests = 0;
+  const server = createServer((req, res) => {
+    requests++;
+    assert.equal(req.method, active.method);
+    assert.equal(req.url, active.path);
+    assert.equal(req.headers.authorization, "Bearer " + token);
+    req.resume();
+    res.writeHead(status, opts.headers);
+    if (status === 200) {
+      res.end(JSON.stringify(active.reply));
+      return;
+    }
+    req.socket.once("close", socketClosed.resolve);
+    res.flushHeaders();
+    res.write("{"); // intentionally never finish: these statuses cannot settle owner evidence
+  });
+  await new Promise((resolve, reject) => {
+    server.once("error", reject);
+    server.listen(0, "127.0.0.1", resolve);
+  });
+  const url = "http://127.0.0.1:" + server.address().port;
+  try {
+    for (active of cases) {
+      for (status of [418, 503]) {
+        socketClosed = deferred();
+        const before = requests;
+        const signal = AbortSignal.timeout(2000);
+        const expected = active.command ? { status: 503, outcome: "UNCONFIRMED" } : { status: 503 };
+        await assert.rejects(() => active.invoke(url, token, signal), expected);
+        assert.equal(signal.aborted, false, active.name + " waited for an irrelevant body");
+        let timer;
+        try {
+          await Promise.race([socketClosed.promise, new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error(active.name + " left the response socket open")), 2000);
+          })]);
+        } finally { clearTimeout(timer); }
+        assert.equal(requests, before + 1, active.name + " must not retry");
+      }
+      status = 200;
+      const before = requests;
+      assert.deepEqual(await active.invoke(url, token, AbortSignal.timeout(2000)), active.reply);
+      assert.equal(requests, before + 1);
     }
   } finally {
     server.closeAllConnections();
@@ -837,28 +924,10 @@ test("WLT never admits a response or a dispatch callback after monotonic regress
 });
 
 test("all WLT native operations settle domain evidence within the original exchange lifetime", async t => {
-  const sdk = await import("./index.ts");
+  const cases = await financialCases();
   const actor = "wallet-one";
-  const balance = {actorId:actor,currency:"YER",balanceYer:"12",availableYer:"12"};
-  const personal = {actorId:actor,currency:"YER",postedPersonalFundingYer:"12"};
-  const history = {actorId:actor,currency:"YER",items:[],hasMore:false,nextCursor:null};
-  const decision = {version:1,proposalOperationId:"proposal-0001",operationId:"decision-0001",decision:"ACCEPTED",reason:"consent"};
-  const proposal = {expectedVersion:0,operationId:"proposal-0001",feeModel:"COMMISSION",collector:"STORE_MANAGED",commissionBasisPoints:0,fulfillmentModes:["CUSTOMER_PICKUP"],proposedEffectiveAt:"2027-01-01T00:00:00Z",reason:"proposal"};
-  const decisionReceipt = {storeId:"store-a",version:1,proposalOperationId:decision.proposalOperationId,operationId:decision.operationId,state:"RECORDED"};
-  const proposalReceipt = {storeId:"store-a",version:1,operationId:proposal.operationId,state:"RECORDED"};
-  const cases = [
-    ["customer balance",s=>sdk.readCurrentCustomerWallet(origin,token,actor,s),balance],
-    ["captain balance",s=>sdk.readCurrentCaptainPersonalFunding(origin,token,actor,s),personal],
-    ["customer history",s=>sdk.readCurrentCustomerWalletTransactions(origin,token,actor,s),history],
-    ["captain history",s=>sdk.readCurrentCaptainPersonalFundingTransactions(origin,token,actor,s),history],
-    ["allocation",s=>sdk.readCurrentCustomerOrderPaymentAllocation(origin,token,actor,"checkout-0001",s),allocation],
-    ["merchant review",s=>sdk.readOwnedMerchantCommercialAgreementReview(origin,token,"store-a",s),agreement],
-    ["operator review",s=>sdk.readOperatorCommercialAgreementReview(origin,token,"store-a",s),agreement],
-    ["merchant decision",s=>sdk.recordIsolatedMerchantAgreementDecision(origin,token,"store-a",decision,s),decisionReceipt,true],
-    ["finance decision",s=>sdk.recordIsolatedFinanceAgreementDecision(origin,token,"store-a",{...decision,decision:"FINANCE_APPROVED"},s),decisionReceipt,true],
-    ["finance proposal",s=>sdk.recordIsolatedFinanceAgreementProposal(origin,token,"store-a",proposal,s),proposalReceipt,true],
-  ];
-  for (const [name, invoke, reply, command] of cases) {
+  for (const { name, invoke: call, reply, command } of cases) {
+    const invoke = signal => call(origin, token, signal);
     await t.test(name, async t => {
       let elapsed = 0, phase = "current", settlements = 0, requests = 0;
       let caller = new AbortController();
@@ -866,7 +935,7 @@ test("all WLT native operations settle domain evidence within the original excha
       t.mock.method(performance,"now",()=>elapsed);
       t.mock.method(Object,"freeze", value => {
         if (value && typeof value === "object" &&
-            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"state")))) {
+            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"operationId") && Object.hasOwn(value,"state")))) {
           settlements++;
           if (phase === "deadline") elapsed = 12000;
           if (phase === "cancel") caller.abort();
