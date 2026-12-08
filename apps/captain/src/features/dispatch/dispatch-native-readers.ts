@@ -28,12 +28,12 @@ export function createNativeCaptainDispatchClient(
       );
     },
     acceptOffer(expected: CaptainStanding, offerId: string, assignmentId: string, operationId: string, signal: AbortSignal) {
-      return withOwner(signal, expected, initiating, familyId, false, (dshOrigin, bearer, actor, lifetime) =>
+      return withOwner(signal, expected, initiating, familyId, true, (dshOrigin, bearer, actor, lifetime) =>
         acceptCurrentCaptainDispatchOffer(dshOrigin, bearer, actor, offerId, assignmentId, operationId, lifetime),
       );
     },
     declineOffer(expected: CaptainStanding, offerId: string, operationId: string, signal: AbortSignal) {
-      return withOwner(signal, expected, initiating, familyId, false, (dshOrigin, bearer, actor, lifetime) =>
+      return withOwner(signal, expected, initiating, familyId, true, (dshOrigin, bearer, actor, lifetime) =>
         declineCurrentCaptainDispatchOffer(dshOrigin, bearer, actor, offerId, operationId, lifetime),
       );
     },

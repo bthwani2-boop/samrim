@@ -21,12 +21,12 @@ export function createCaptainDispatchClient(session: CaptainSessionView, familyI
       );
     },
     acceptOffer(expected: CaptainStanding, offerId: string, assignmentId: string, operationId: string, signal: AbortSignal) {
-      return withCurrentBrowserCaptain(signal, expected, original, familyId, false, initiating =>
+      return withCurrentBrowserCaptain(signal, expected, original, familyId, true, initiating =>
         createBrowserCaptainDispatch(identityOrigin, dshOrigin, initiating).acceptOffer(signal, offerId, assignmentId, operationId),
       );
     },
     declineOffer(expected: CaptainStanding, offerId: string, operationId: string, signal: AbortSignal) {
-      return withCurrentBrowserCaptain(signal, expected, original, familyId, false, initiating =>
+      return withCurrentBrowserCaptain(signal, expected, original, familyId, true, initiating =>
         createBrowserCaptainDispatch(identityOrigin, dshOrigin, initiating).declineOffer(signal, offerId, operationId),
       );
     },

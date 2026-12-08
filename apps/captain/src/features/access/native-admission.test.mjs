@@ -4,6 +4,7 @@ import { test } from "node:test";
 import * as dsh from "@bthwani/dsh";
 import * as identity from "@bthwani/identity";
 import { IdentityClientError } from "@bthwani/identity";
+import { createNativeCaptainDispatchClient } from "../dispatch/dispatch-native-readers.ts";
 import { createNativeCaptainWalletReaders } from "../wallet/wallet-native-readers.ts";
 import { captureCaptainSession } from "./captain-session.ts";
 import { createCaptainAdmission } from "./native-admission.ts";
@@ -1193,4 +1194,67 @@ test("Captain final admission settles both owners after temporary Customer retir
       assert.equal(h.stored.has(pendingKey), false);
     });
   }
+});
+
+test("native dispatch refusal is settled only by actual DSH wire and current Captain standing and Identity", async t => {
+  const token = Buffer.alloc(32, 51).toString("base64url");
+  const refreshToken = Buffer.alloc(32, 52).toString("base64url");
+  const actorId = "fixture-dispatch-captain";
+  const principal = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+  const standing = { actorId, status: "APPROVED", version: 2 };
+  let scenario = "conflict", dispatched = false, mutations = 0;
+  const identityOrigin = await listen(t, (req, res) => {
+    if (req.method !== "GET" || req.url !== "/v1/sessions/current" || req.headers.authorization !== "Bearer " + token) {
+      return reply(res, 400, { error: "INVALID_REQUEST" });
+    }
+    if (dispatched && scenario === "identity") {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return reply(res, 401, { error: "UNAUTHORIZED" });
+    }
+    return reply(res, 200, { ...principal, familyId });
+  });
+  const dshOrigin = await listen(t, (req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) return reply(res, 403, { error: "FORBIDDEN" });
+    if (req.method === "GET" && req.url === "/v1/captains/me/standing") {
+      return reply(res, 200, dispatched && scenario === "standing" ? { ...standing, version: 3 } : standing);
+    }
+    if (req.method !== "POST" || !/^\/v1\/captains\/me\/dispatch-offers\/offer-test\/(accept|decline)$/.test(req.url)) {
+      return reply(res, 400, { error: "INVALID_REQUEST" });
+    }
+    mutations++;
+    dispatched = true;
+    if (scenario === "unavailable") return reply(res, 503, { error: "OWNER_UNAVAILABLE" });
+    return reply(res, 409, { error: "DISPATCH_CONFLICT" });
+  });
+  const stored = new Map([[accessKey, token], [refreshKey, refreshToken],
+    [bindingKey, JSON.stringify({ origin: identityOrigin, actorId, familyId })]]);
+  const api = createCaptainAdmission({
+    platform: "android", identityOrigin, dshOrigin, identity, dsh,
+    secureStorage: { async get(key) { return stored.get(key) ?? null; }, async put(key, value) { stored.set(key, value); }, async remove(key) { stored.delete(key); } },
+  });
+  const client = createNativeCaptainDispatchClient(principal, undefined, api.withVerifiedCaptainOwner);
+  const signal = () => AbortSignal.timeout(8000);
+  const accept = () => client.acceptOffer(standing, "offer-test", "assign-test", "operation-test", signal());
+  const decline = () => client.declineOffer(standing, "offer-test", "operation-test", signal());
+  const settled = error => {
+    assert.equal(error.code, "DISPATCH_CONFLICT");
+    assert.ok(error.settledExpiresAt > Date.now());
+    assert.ok(error.settledExpiresAt <= Date.parse(principal.sessionExpiresAt));
+    assert.ok(dsh.settleDshOwnerRefusal(error, error.settledExpiresAt));
+    return true;
+  };
+  await assert.rejects(accept(), settled);
+  dispatched = false;
+  await assert.rejects(decline(), settled);
+  for (const change of ["standing", "identity", "unavailable"]) {
+    dispatched = false;
+    scenario = change;
+    await assert.rejects(accept(), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
+  dispatched = false;
+  scenario = "conflict";
+  await assert.rejects(api.withVerifiedCaptainOwner(signal(), standing, principal, undefined, true, async () => {
+    throw new dsh.DshPublicError(409, "DISPATCH_CONFLICT");
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(mutations, 5);
 });

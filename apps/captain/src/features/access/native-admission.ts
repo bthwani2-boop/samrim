@@ -1,5 +1,5 @@
 import type * as DshSdk from "@bthwani/dsh";
-import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
+import { type CaptainStanding, CaptainStandingError, captainStandingFrom, type DshPublicError, settleDshOwnerRefusal } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
 import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, identitySessionClock, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainAdmission, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
@@ -398,9 +398,9 @@ export function createCaptainAdmission(binding: Binding) {
       }
     });
   }
-  // Bind each private operation to the original rendered Identity receipt and
-  // DSH revision before entering credential storage. A new owner observation
-  // may shorten this authority, never extend it or replace the actor.
+  // Bind each private operation to the initiating Identity receipt and DSH
+  // standing. Success and authentic owner refusal share the same confirmation.
+  // A local exception or lost confirmation never settles a dispatched write.
   async function withVerifiedCaptainOwner<T extends { actorId: string }>(
     signal: AbortSignal, expected: CaptainStanding, initiating: CaptainSessionView | null, familyId: string | undefined,
     mutation: boolean, action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
@@ -432,19 +432,36 @@ export function createCaptainAdmission(binding: Binding) {
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
     await settlement.requireCurrent();
     requireInitiating();
+
+    let outcome: { ok: true; value: T } | { ok: false; refusal: DshPublicError };
     try {
-      const value = await action(dshOrigin, bearer, actor, signal);
+      outcome = { ok: true, value: await action(dshOrigin, bearer, actor, signal) };
+    } catch (cause) {
+      if (!mutation) throw cause;
+      const refusal = settleDshOwnerRefusal(cause, initialExpiry);
+      if (!refusal) throw unknown();
+      outcome = { ok: false, refusal };
+    }
+
+    let expiresAt: number;
+    try {
       requireInitiating();
-      if (value.actorId !== actor) throw stale();
+      if (outcome.ok && outcome.value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
       const confirmed = await settlement.confirm();
-      return { value, expiresAt: Math.min(requireInitiating(), confirmed.expiresAt) };
-    } catch (error) {
-      // A dispatched write with an unconfirmed outcome must be reconciled
-      // against the same recipient/event, not repeated as a fresh operation.
+      expiresAt = Math.min(requireInitiating(), confirmed.expiresAt);
+      checkActive(signal);
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.max(now(), expiryNow())) throw stale();
+    } catch (cause) {
       if (mutation) throw unknown();
-      throw error;
+      throw cause;
     }
+    if (!outcome.ok) {
+      const refusal = settleDshOwnerRefusal(outcome.refusal, expiresAt);
+      if (!refusal || refusal.settledExpiresAt === undefined || refusal.settledExpiresAt <= Math.max(now(), expiryNow())) throw unknown();
+      throw refusal;
+    }
+    return { value: outcome.value, expiresAt };
   }
   return { readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode, leaveCaptainAdmission, withVerifiedCaptainOwner };
 }
