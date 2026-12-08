@@ -203,6 +203,15 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"captain_standing_audit": {"acting_actor_id"}, "captain_interest": {"contacted_by_actor"},
 			"employees": {"employer_id"}, "employee_registration_audit": {"acting_actor_id"},
 			"employee_profile_changes": {"acting_actor_id"}, "actor_notifications": {"recipient_actor_id"},
+			"store_captain_invitations":         {"captain_actor_id", "invited_by_actor_id"},
+			"store_captain_invitation_outcomes": {"acting_actor_id"},
+			"store_captain_memberships":         {"captain_actor_id", "changed_by_actor_id"},
+			"store_captain_membership_audit":    {"acting_actor_id"},
+			"dispatch_offer_outcomes":           {"acting_actor_id"},
+			"delivery_assignments":              {"assigned_by_actor_id"},
+			"delivery_assignment_releases":      {"released_by_actor_id"},
+			"store_handoff_confirmations":       {"confirmed_by_actor_id"},
+			"order_customer_pickups":            {"customer_actor_id", "released_by_actor_id"},
 		}
 		for table, fields := range columns {
 			for _, field := range fields {
@@ -217,15 +226,20 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 		// Compare the actual physical actor-bearing inventory, not just a
 		// subset of named CHECKs. Child keys inherit admission by exact FK.
 		inherited := map[string]string{
-			"catalog_import_outcomes.actor_id":        "catalog_import_runs.actor_id",
-			"customer_cart_lines.actor_id":            "customer_carts.actor_id",
-			"customer_cart_commands.actor_id":         "customer_carts.actor_id",
-			"checkout_composition_children.actor_id":  "checkout_compositions.actor_id",
-			"checkout_intents.actor_id":               "customer_carts.actor_id",
-			"captain_standing_commands.actor_id":      "captain_standing.actor_id",
-			"captain_standing_audit.actor_id":         "captain_standing.actor_id",
-			"employee_registration_audit.employer_id": "employees.employer_id",
-			"employee_profile_changes.employer_id":    "employees.employer_id",
+			"catalog_import_outcomes.actor_id":                "catalog_import_runs.actor_id",
+			"customer_cart_lines.actor_id":                    "customer_carts.actor_id",
+			"customer_cart_commands.actor_id":                 "customer_carts.actor_id",
+			"checkout_composition_children.actor_id":          "checkout_compositions.actor_id",
+			"checkout_intents.actor_id":                       "customer_carts.actor_id",
+			"captain_standing_commands.actor_id":              "captain_standing.actor_id",
+			"captain_standing_audit.actor_id":                 "captain_standing.actor_id",
+			"employee_registration_audit.employer_id":         "employees.employer_id",
+			"employee_profile_changes.employer_id":            "employees.employer_id",
+			"store_captain_membership_audit.captain_actor_id": "store_captain_memberships.captain_actor_id",
+			"dispatch_offers.captain_actor_id":                "captain_standing.actor_id",
+			"delivery_assignments.captain_actor_id":           "captain_standing.actor_id",
+			"captain_pickup_completions.captain_actor_id":     "captain_standing.actor_id",
+			"order_delivery_outcomes.captain_actor_id":        "captain_standing.actor_id",
 		}
 		expected := map[string]bool{}
 		for table, fields := range columns {
