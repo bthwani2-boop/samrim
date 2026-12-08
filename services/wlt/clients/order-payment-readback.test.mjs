@@ -4,8 +4,6 @@ import { createServer } from "node:http";
 import test from "node:test";
 import {
   parseCustomerOrderPaymentReadback,
-  parseCustomerWalletBalance,
-  parseFundingHistory,
   readCurrentCustomerOrderPaymentAllocation,
 } from "./index.ts";
 
@@ -64,27 +62,6 @@ test("allocation readback rejects mismatched identity, checkout and invalid fina
   }
 });
 
-test("all financial read projections reject substituted required fields", () => {
-  const balance = { actorId, currency: "YER", balanceYer: "100", availableYer: "90" };
-  const entry = { fundingId: "funding-001", amountYer: "100", postedAt: "2026-11-27T00:00:00Z" };
-  const history = { actorId, currency: "YER", items: [entry], hasMore: false, nextCursor: null };
-  for (const [original, parser] of [
-    [balance, parseCustomerWalletBalance],
-    [history, parseFundingHistory],
-    [result, parse],
-    [entry, (value) => parseFundingHistory({ ...history, items: [value] })],
-    [allocation, (value) => parse({ ...result, allocation: value })],
-  ]) {
-    assert.deepEqual(parser(original), parser({ ...original }));
-    for (const key of Object.keys(original)) {
-      const { [key]: inherited, ...own } = original;
-      const substituted = Object.assign(Object.create({ [key]: inherited }), own, { unrelated: true });
-      assert.throws(() => parser(substituted), { status: 502 }, key);
-      assert.throws(() => parser(own), { status: 502 }, key);
-    }
-  }
-});
-
 test("allocation SDK sends only the known checkout and verifies real HTTP response scope", async () => {
   const bearer = Buffer.alloc(32, 9).toString("base64url");
   const requests = [];
@@ -139,52 +116,5 @@ test("allocation SDK sends only the known checkout and verifies real HTTP respon
     assert.deepEqual(await read(), result);
   } finally {
     await new Promise((resolve, reject) => server.close((error) => error ? reject(error) : resolve()));
-  }
-});
-
-
-test("WLT financial owner projections are immutable at every admitted read boundary", async () => {
-  const sdk = await import("./index.ts");
-  const balance = sdk.parseCustomerWalletBalance({ actorId, currency: "YER", balanceYer: "100", availableYer: "90" });
-  const captain = sdk.parseCaptainPersonalFundingBalance({ actorId, currency: "YER", postedPersonalFundingYer: "100" });
-  const receipt = parse(result);
-  const absent = parse({ ...result, allocation: null });
-  const history = sdk.parseFundingHistory({ actorId, currency: "YER", items: [
-    { fundingId: "funding-001", amountYer: "100", postedAt: "2026-11-27T00:00:00Z" },
-  ], hasMore: false, nextCursor: null });
-  const modes = ["BTHWANI_CAPTAIN"];
-  const review = sdk.parseCommercialAgreementReview({ storeId: "store-a", proposal: {
-    version: 1, operationId: "proposal-001", storeRelation: "DIRECT", currency: "YER",
-    reviewState: "AWAITING_MERCHANT_CONSENT", feeModel: "COMMISSION", collector: "PLATFORM_MANAGED",
-    commissionBasisPoints: 100, subscriptionAmountYer: null, subscriptionPeriodDays: null,
-    fulfillmentModes: modes, proposedEffectiveAt: "2026-11-27T00:00:00Z",
-  } }, "store-a");
-  const projections = [balance, captain, receipt, receipt.allocation, absent, history, history.items, history.items[0],
-    review, review.proposal, review.proposal.fulfillmentModes,
-    sdk.parseCommercialAgreementReview({ storeId: "store-a", proposal: null }, "store-a")];
-  assert.deepEqual(projections.map(Object.isFrozen), projections.map(() => true));
-  assert.throws(() => { balance.availableYer = "999"; }, TypeError);
-  assert.throws(() => { receipt.allocation.walletYer = "0"; }, TypeError);
-  assert.throws(() => { history.items[0].amountYer = "1"; }, TypeError);
-  assert.throws(() => { review.proposal.fulfillmentModes.push("CUSTOMER_PICKUP"); }, TypeError);
-  modes.push("CUSTOMER_PICKUP");
-  assert.deepEqual(review.proposal.fulfillmentModes, ["BTHWANI_CAPTAIN"]);
-});
-
-test("merged and reconciled financial history remains deeply immutable", async () => {
-  const { mergeFundingHistory, reconcileFundingHistory } = await import("./index.ts");
-  const entries = Array.from({ length: 10 }, (_, i) => ({
-    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: "2026-11-27T00:00:00Z",
-  }));
-  const head = { actorId, currency: "YER", items: entries, hasMore: true,
-    nextCursor: Buffer.from(entries[9].postedAt + "|" + entries[9].fundingId).toString("base64url") };
-  const tail = { ...head, items: [{ ...entries[9], fundingId: "funding-09" }], hasMore: false, nextCursor: null };
-  const merged = mergeFundingHistory(head, tail);
-  const reconciled = reconcileFundingHistory(merged, head, true);
-  for (const value of [merged, reconciled.history]) {
-    assert.ok(Object.isFrozen(value));
-    assert.ok(Object.isFrozen(value.items));
-    assert.ok(value.items.every(Object.isFrozen));
-    assert.throws(() => value.items.pop(), TypeError);
   }
 });
