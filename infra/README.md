@@ -155,7 +155,7 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes each existing container independently and never starts, builds or replaces backend containers. Owner admission, scoped updates and recovery follow the native procedure below; no background Watch. Coordinate actual writers before maintenance.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes each existing container independently and admits the single native Compose Watch for saved local changes. It does not start refused owners, create missing containers or modify data. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -433,12 +433,13 @@ docker @live ps
 docker @live logs --tail 100 dsh
 ```
 
-The daily pnpm dev entrypoint observes native container state and maintains
-connections; it does not start or replace services. Resume existing PostgreSQL
-and optional infrastructure explicitly when needed, and start owners by the
-admitted procedure below. Optional profiles (`phone`, `payment-test`) remain
-opt-in. Start applications independently with their native pnpm dev commands.
-No AI process, graph, Git delivery or CI is a daily runtime prerequisite.
+The daily `pnpm dev` entrypoint maintains connections, observes containers
+and admits the existing native Compose Watch. Saving a backend build-input
+change rebuilds the affected owner automatically; application Fast Refresh
+remains native. Resume infrastructure explicitly when needed and provision
+missing resources only through the owner procedure. Optional profiles
+(`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite
+for ordinary local development.
 
 For verified empty, authorized initial provisioning only, resolve all
 profiles in memory without printing credentials, verify the live project
@@ -457,11 +458,24 @@ a baseline to recover an existing service.
 
 ### Schema-aware native owner update
 
-Compose Watch rebuild replaces a running container without first verifying the
-candidate's database contract. It is not admitted for the three database-backed
-owners. The native connection loop is observation-only for Docker; it does not
-retry failed owners. Stop any previously loaded backend Watch under its actual
-owner before starting an update; stopping Watch does not stop containers.
+For ordinary saved source changes in the authorized synthetic live project,
+the existing native Watch performs the rebuild and replacement:
+
+```powershell
+docker @live watch --no-up --prune=false identity dsh wlt
+```
+
+The connection loop owns admission of this single native session; do not start
+a second one. Watch --no-up monitors future edits, not missed edits while it
+was absent. A failed build retains the previous container. Native Watch
+replaces a container before its startup admission; a successful build with
+incompatible storage may stop that owner temporarily. The existing serving
+admission fails closed and `restart: "no"` prevents retry storms; a valid
+subsequent saved edit can rebuild and recover without restarting unrelated
+owners. No additional pre_start hook duplicates serving verification. Watch
+does not provision or reconcile databases. For deliberate schema, storage,
+configuration changes or missed source edits, stop the owned Watch and use
+the scoped owner procedure below, preserving other services.
 
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
@@ -519,7 +533,7 @@ revision in the same transaction.
 
 | Change | Native action |
 | --- | --- |
-| Effective service build inputs | Scoped native build, existing owner admission, then scoped replacement |
+| Effective service build inputs | Native Watch automatic scoped rebuild in synthetic development; owner procedure for missed edits or protected transitions |
 | Container settings only | Reuse the image; verify candidate configuration and owner admission before scoped replacement |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
 | SQL or grants | Separate owner SQL-01 transition |
@@ -527,7 +541,7 @@ revision in the same transaction.
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
 Live Development is the only image-build path in the current phase. Use
-the service-scoped build and admission above when effective inputs change; verify actual build inputs and image ID, then the authorized running
+native Watch for ordinary saved local build inputs or the scoped admission above for deliberate transitions; verify actual build inputs and image ID, then the authorized running
 container's image/configuration and behavior. A tag mismatch alone neither
 proves outdated code nor requires a build. Do not create separate SHA-tagged
 images for development or acceptance. Git delivery and CI remain exact-candidate

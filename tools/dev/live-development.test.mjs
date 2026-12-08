@@ -105,29 +105,47 @@ test("Compose observation reports independent owner failure, rejects conflicts a
   ]);
 });
 
-test("daily Compose integration owns only inventory and never starts, rebuilds or retries owners", () => {
+test("Compose Watch admits only the exact native selected executable and pair", () => {
+  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
+  assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "unverified", "conflict", "conflict", "conflict", "conflict"]);
+});
+
+test("native Docker selection rejects ambiguous, absent, relative and erroneous plugin records", () => {
+  const result = runPowerShell(String.raw`$p=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'docker-compose.exe')); $valid=[pscustomobject]@{Name='compose';Path=$p}; $native=Read-ComposePluginPath (ConvertTo-Json -InputObject @($valid) -Compress); $rejected=@(foreach($value in @('not-json','[]','{}',(ConvertTo-Json -InputObject @($valid,$valid) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path='docker-compose.exe'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$p;Err='invalid'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='other';Path=$p}) -Compress))){try{Read-ComposePluginPath $value|Out-Null;$false}catch{$true}}); [pscustomobject]@{selected=($native -ceq $p);rejected=$rejected}|ConvertTo-Json -Compress`);
+  assert.deepEqual(result, {selected:true,rejected:[true,true,true,true,true,true,true]});
+});
+
+test("native Watch starts once for provisioned owners including a refused owner; conflicts and denial never mutate", () => {
   const result = runPowerShell(String.raw`
     $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid())
     $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra')
     $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live')
     try {
-      $script:events=@(); $script:exitCode=0; $script:errText=''
-      $dir=Join-Path $root 'infra'
-      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}})
-      $rows[3].State='exited';$rows[3].ExitCode=1
-      $script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10
-      function Start-ComposeObservation($Docker){
-        $script:events+='observe'; $p=[pscustomobject]@{HasExited=$true;ExitCode=$script:exitCode}; $p|Add-Member ScriptMethod Dispose {}
-        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$script:containerRows);ErrorRead=[Threading.Tasks.Task]::FromResult([string]$script:errText)}
+      $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'
+      $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}
+      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels=('com.docker.compose.oneoff=False,com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
+      $rows[3].State='exited'; $rows[3].Health=''; $rows[3].ExitCode=1
+      function Set-Inventory($rows){$script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10}
+      Set-Inventory $rows
+      function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture){
+        $kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif(($Arguments -join ' ') -ceq $tail){'watch'}else{throw 'unexpected native mutation'}
+        $script:events+=$kind; $p=[pscustomobject]@{HasExited=($kind -ne 'watch');ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}
+        $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}else{''}
+        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=[Threading.Tasks.Task]::FromResult('')}
       }
-      $oldWatch=[pscustomobject]@{Name='docker.exe';CommandLine='docker --context bthwani-lenovo compose -p bthwani-live watch identity dsh wlt'}
-      $session=New-ComposeSession; 1..4|ForEach-Object{Update-ComposeSession $session @($oldWatch) 'docker.exe'}
-      $first=@($script:events); $script:events=@(); $script:exitCode=1; $script:errText='permission denied'
-      $denied=New-ComposeSession; 1..4|ForEach-Object{Update-ComposeSession $denied @() 'docker.exe'}
-      [pscustomobject]@{first=$first;state=$session.State;denied=$denied.Blocked;second=@($script:events);denial=$denied.State}|ConvertTo-Json -Compress
+      $denied=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $denied @() $docker}; $first=@($script:events); $script:events=@()
+      $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress
+      $ready=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $ready @($client,$plugin) $docker}; $second=@($script:events); $script:events=@()
+      $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $foreign @($client,$plugin) $docker}; $third=@($script:events); $script:events=@()
+      $new=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fourth=@($script:events); $script:events=@()
+      $new.Watch.Process.HasExited=$true; $new.NextProbe=[datetime]::MinValue; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fifth=@($script:events); $script:events=@()
+      Set-Inventory @($rows|Where-Object Service -ne 'wlt'); $missing=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $missing @() $docker}; $sixth=@($script:events); $script:events=@()
+      Set-Inventory $rows; $rows[0].Health='unhealthy'; Set-Inventory $rows; $db=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $db @() $docker}; $seventh=@($script:events)
+      [pscustomobject]@{first=$first;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=$fourth;failed=$new.WatchFailed;fifth=$fifth;sixth=$sixth;seventh=$seventh}|ConvertTo-Json -Compress
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
   `);
-  assert.deepEqual(result, { first: ["observe"], state: "postgres=healthy; identity=healthy; dsh=healthy; wlt=exited (1); explicit owner procedure required; mailpit=not provisioned; payment-mock=not provisioned; retired backend Watch still active; owner must stop it before changes", denied: true, second: ["observe"], denial: "Docker observation rejected; inspect native CLI before restarting pnpm dev" });
+  const observation = "postgres=healthy; identity=healthy; dsh=healthy; wlt=exited (1); explicit owner procedure required; mailpit=not provisioned; payment-mock=not provisioned";
+  assert.deepEqual(result, {first:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:["plugin","containers","watch"],failed:true,fifth:["plugin","containers"],sixth:["plugin","containers"],seventh:["plugin","containers"]});
 });
 
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
