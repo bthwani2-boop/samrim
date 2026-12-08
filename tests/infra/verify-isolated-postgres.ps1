@@ -116,7 +116,11 @@ function Invoke-DshPostgresTest([string]$Binary,[string]$Package,[string]$Databa
     if ($listed -cne $Test) { throw "Native DSH test missing: $Test" }
     $command = 'export BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema; export ' + $DatabaseEnv + '="host=127.0.0.1 dbname=' + $dshDb + ' user=bthwani_dsh_owner password=$PGPASSWORD sslmode=disable"; exec /tmp/' +
         $name + ' -test.v -test.run "^' + $Test + '$" -test.count=1 -test.timeout=120s'
-    $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',$container,'sh','-ec',$command)
+    $arguments = @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',$container,'sh','-ec',$command)
+    $proof = & docker --context $DockerContext @arguments 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native DSH PostgreSQL test failed: $Test`n$($proof -join [Environment]::NewLine)"
+    }
     $proof | Write-Output
     Add-NativePassEvidence $Package $Test $proof
 }
