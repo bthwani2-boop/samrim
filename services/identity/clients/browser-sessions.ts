@@ -74,16 +74,30 @@ function issuedSession(state: BrowserSessionState, expected?: BrowserFamily): Br
   return state.session;
 }
 
-/** The grant receipt cannot extend either the owner contract's lifetime or
- * the observed access deadline. Identity still resolves the grant on use. */
-function grantFrom(value: unknown, session: BrowserIdentitySession, now: number): { grant: string; expiresAt: number } {
+/** A grant is never a renewed access receipt. Reuse the retained Identity
+ * clock, and test the caller after observing it. The same final authority
+ * admission governs the observed family, grant decoding and lock handoff. */
+function requireCurrentGrantAuthority(expiresAt: number | null, now: () => number, signal: AbortSignal): void {
+  if (signal.aborted) throw stale();
+  const instant = now();
+  if (signal.aborted) throw stale();
+  if (expiresAt === null || !Number.isFinite(instant) || instant < 0 || expiresAt <= instant) throw invalidReply();
+}
+
+/** Detach and bound the owner receipt before release of the family lock.
+ * The wall-based 30-second ceiling remains immutable; sample the original
+ * Identity clock AFTER reading that ceiling, never before it. */
+function grantFrom(value: unknown, session: BrowserIdentitySession, now: () => number, signal: AbortSignal) {
   const receipt = captureJsonRecord(value, ["grant", "expiresAt"]);
   if (!receipt) throw invalidReply();
   const { grant } = receipt;
   const expiresAt = sessionExpiryMilliseconds(receipt.expiresAt);
   const accessExpiry = sessionExpiryMilliseconds(session.sessionExpiresAt);
+  const wall = Date.now();
   if (!isIdentityOwnerGrant(grant) || expiresAt === null || accessExpiry === null ||
-      expiresAt <= now || expiresAt > Math.min(accessExpiry, Date.now() + grantLifetimeMs)) throw invalidReply();
+      !Number.isSafeInteger(wall) || wall < 0 || wall > 8_640_000_000_000_000 ||
+      expiresAt > Math.min(accessExpiry, wall + grantLifetimeMs)) throw invalidReply();
+  requireCurrentGrantAuthority(expiresAt, now, signal);
   return Object.freeze({ grant, expiresAt });
 }
 
@@ -190,13 +204,19 @@ export function createBrowserIdentitySession(baseUrl: string, role: IdentityRole
     async authorizeOwner(signal: AbortSignal, expected: BrowserFamily, operation: BrowserOwnerOperation) {
       if (!browserOwnerOperationAdmits(operation, role)) throw invalidRequest();
       const family = captureIdentityFamilyContext(expected, role);
-      return serial(signal, async () => {
+      const grant = await serial(signal, async () => {
         const state = await observe(signal, family);
         if (!state.enabled) throw unavailable();
         if (!state.session || state.renewalRequired) throw changed();
+        requireCurrentGrantAuthority(sessionExpiryMilliseconds(state.session.sessionExpiresAt), expiryNow, signal);
         const receipt = await browserSessionOwnerRequest(baseUrl, role, "issueBrowserOwnerGrant", signal, undefined, encodeFamilyContext(family), operation);
-        return grantFrom(receipt, state.session, expiryNow());
+        return grantFrom(receipt, state.session, expiryNow, signal);
       });
+      // Lock completion can be delayed independently of the HTTP exchange.
+      // Do not publish a detached grant after cancellation or elapsed expiry.
+      if (!configured()) throw unavailable();
+      requireCurrentGrantAuthority(grant.expiresAt, expiryNow, signal);
+      return grant;
     },
     async observe(signal: AbortSignal, expected?: BrowserFamily) {
       const family = expected === undefined ? undefined : captureIdentityFamilyContext(expected, role);

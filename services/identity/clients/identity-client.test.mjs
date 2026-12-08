@@ -3369,3 +3369,62 @@ test("persistent handoff settles current owner only after acknowledged credentia
     }
   }
 });
+
+test("browser grant issuance never publishes expired or interrupted authority after its final observations", async t => {
+  const { browserOwnerOperations } = await import("./generated/identity-operations.ts");
+  const ports = { customer: 8081, merchant: 8082, captain: 8083 };
+  const familyId = "01234567-89ab-4def-8123-456789abcdef";
+  const actorId = "actor-a";
+  const grant = Buffer.alloc(68, 9).toString("base64url");
+  for (const [operation, { roles }] of Object.entries(browserOwnerOperations)) {
+    for (const role of roles) {
+      for (const phase of ["receipt", "release"]) {
+        for (const offset of [-1, 0, 1, "cancelled", "invalid-clock"]) {
+          await t.test([operation, role, phase, offset].join("/"), async t => {
+            const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+            Object.defineProperty(globalThis, "location", { configurable: true, value: {
+              origin: role === "operator" ? "http://localhost:13000" : "http://" + role + ".bthwani.localhost:" + ports[role],
+            } });
+            t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+            const start = Date.now();
+            const controller = new AbortController();
+            const session = { actorId, role, sessionExpiresAt: new Date(start + 60000).toISOString() };
+            let elapsed = 100, received = false, advanced = false, wallReads = 0, calls = 0;
+            function advance() {
+              advanced = true;
+              if (offset === "cancelled") controller.abort();
+              else if (offset === "invalid-clock") elapsed = NaN;
+              else elapsed = 1100 + offset;
+            }
+            t.mock.method(Date, "now", () => {
+              if (phase === "receipt" && received && ++wallReads === 2) advance();
+              return start;
+            });
+            t.mock.method(performance, "now", () => elapsed);
+            const requestLock = navigator.locks.request.bind(navigator.locks);
+            t.mock.method(navigator.locks, "request", async (...args) => {
+              const result = await requestLock(...args);
+              if (phase === "release" && received) advance();
+              return result;
+            });
+            const client = createBrowserIdentitySession("http://identity.bthwani.localhost:3211", role, { ...session, familyId });
+            await withFetch(async (_url, options) => {
+              calls++;
+              if (options.method === "GET") return response({ enabled: true, session, familyId, renewalRequired: false });
+              assert.equal(options.headers["X-Bthwani-Owner-Operation"], operation);
+              const reply = response({ grant, expiresAt: new Date(start + 1000).toISOString() });
+              received = true;
+              return reply;
+            }, async () => {
+              const call = () => client.authorizeOwner(controller.signal, { actorId, familyId }, operation);
+              if (offset === -1) assert.deepEqual(await call(), { grant, expiresAt: start + 1000 });
+              else await assert.rejects(call, { code: offset === "cancelled" ? "OWNER_RESPONSE_STALE" : "OWNER_RESPONSE_INVALID" });
+            });
+            assert.equal(advanced, true);
+            assert.equal(calls, 2, "only one family observation and one grant request");
+          });
+        }
+      }
+    }
+  }
+});
