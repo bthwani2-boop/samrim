@@ -911,6 +911,11 @@ run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
   -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
+  /agent02/bin/dsh-employee-mount.test '^TestFulfillmentRoutesJoinedPostgresHTTP$' 'TestFulfillmentRoutesJoinedPostgresHTTP' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
   /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \

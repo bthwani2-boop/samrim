@@ -423,13 +423,15 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     }
   }
   for (const [pkg, binary, testName, databaseEnv] of [
-    ["dispatch", "dsh-dispatch.test", "TestCaptainDispatchRealPostgres", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
-    ["fulfillment", "dsh-fulfillment.test", "TestFulfillmentCustodyAndCompletionRealPostgres", "BTHWANI_FULFILLMENT_TEST_DATABASE_URL"],
-    ["storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
+    ["internal/dispatch", "dsh-dispatch.test", "TestCaptainDispatchRealPostgres", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
+    ["internal/fulfillment", "dsh-fulfillment.test", "TestFulfillmentCustodyAndCompletionRealPostgres", "BTHWANI_FULFILLMENT_TEST_DATABASE_URL"],
+    ["cmd/dsh", "dsh-employee-mount.test", "TestFulfillmentRoutesJoinedPostgresHTTP", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
+    ["internal/storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
   ]) {
-    assert.ok(runner.includes(`compile_owner_test dsh ./internal/${pkg} ${binary}`), `${pkg} integration binary`);
+    assert.ok(runner.includes(`compile_owner_test dsh ./${pkg} ${binary}`), `${pkg} integration binary`);
     const lines = runner.split(/\r?\n/);
-    const start = lines.findIndex(line => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/internal/${pkg} `));
+    const start = lines.findIndex((line, index) => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/${pkg} `)
+      && lines[index + 1]?.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`));
     const end = lines.findIndex((line, index) => index > start && (line.startsWith("run_test ") || line === "finish_stage"));
     const invocation = start >= 0 ? lines.slice(start, end < 0 ? undefined : end).join("\n") : "";
     assert.ok(invocation.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
