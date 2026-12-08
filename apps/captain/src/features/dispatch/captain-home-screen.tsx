@@ -1,11 +1,170 @@
+import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
+import type { CaptainStanding } from "@bthwani/dsh";
+import { identitySessionClock } from "@bthwani/identity";
 import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import type { ReactNode } from "react";
-import { ScrollView, Text, View } from "react-native";
+import { useFocusEffect } from "expo-router";
+import { type ReactNode, useCallback, useState, useSyncExternalStore } from "react";
+import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
+import { createCaptainDispatchAccess } from "./dispatch-access";
+import { createCaptainDispatchClient } from "./dispatch-transport";
 
-/** Present verified account readiness, never infer a delivery assignment. */
-export default function CaptainHomeScreen({ children, notifications }: Readonly<{
+function CaptainDispatchOffers({
+  standing,
+  session,
+  familyId,
+}: Readonly<{ standing: CaptainStanding; session: CaptainSessionView; familyId: string | undefined }>) {
+  const { theme } = useMobileAppearance();
+  const [owner] = useState(() => {
+    const client = createCaptainDispatchClient(session, familyId);
+    return createCaptainDispatchAccess(standing, client, identitySessionClock(session));
+  });
+  const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
+  useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
+
+  return (
+    <View style={{ padding: 16, gap: 12, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, backgroundColor: theme.surface }}>
+      <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 8 }}>
+        <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>
+          عروض التوصيل المتاحة
+        </Text>
+        <Pressable
+          testID="captain-dispatch-refresh"
+          accessibilityRole="button"
+          onPress={() => owner.refresh()}
+          style={{
+            minHeight: 48,
+            justifyContent: "center",
+            paddingHorizontal: 14,
+            borderRadius: 10,
+            borderWidth: 1,
+            borderColor: theme.borderColor,
+          }}
+        >
+          <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>تحديث</Text>
+        </Pressable>
+      </View>
+
+      <Text testID="captain-standing-verified" style={{ color: theme.successText, fontWeight: "600" }}>
+        حساب الكابتن معتمد
+      </Text>
+
+      {view.kind === "checking" ? (
+        <Text testID="captain-dispatch-checking" accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
+          جارٍ التحقق من عروض التوصيل لدى DSH…
+        </Text>
+      ) : view.kind === "unavailable" ? (
+        <View style={{ gap: 10 }}>
+          <Text testID="captain-dispatch-unavailable" accessibilityRole="alert" style={{ color: theme.warningText, fontWeight: "600" }}>
+            تعذر تحميل عروض التوصيل حاليًا.
+          </Text>
+          <Pressable
+            testID="captain-dispatch-retry"
+            accessibilityRole="button"
+            onPress={() => owner.refresh()}
+            style={{
+              minHeight: 48,
+              alignSelf: "flex-start",
+              justifyContent: "center",
+              paddingHorizontal: 16,
+              borderRadius: 10,
+              borderWidth: 1,
+              borderColor: theme.borderColor,
+            }}
+          >
+            <Text style={{ color: theme.interactiveText, fontWeight: "600" }}>إعادة المحاولة</Text>
+          </Pressable>
+        </View>
+      ) : (
+        <View style={{ gap: 12 }}>
+          {view.actionFeedback ? (
+            <Text testID="captain-dispatch-feedback" accessibilityLiveRegion="polite" style={{ color: theme.successText, fontWeight: "600" }}>
+              {view.actionFeedback}
+            </Text>
+          ) : null}
+          {view.actionError ? (
+            <Text testID="captain-dispatch-error" accessibilityRole="alert" style={{ color: theme.warningText, fontWeight: "600" }}>
+              {view.actionError}
+            </Text>
+          ) : null}
+          {view.offers.length === 0 ? (
+            <Text testID="captain-dispatch-empty" style={{ color: theme.colorSecondary }}>
+              لا توجد عروض توصيل متاحة حاليًا.
+            </Text>
+          ) : (
+            view.offers.map(offer => {
+              const busy = view.actingOfferId === offer.offerId;
+              return (
+                <View
+                  key={offer.offerId}
+                  testID={`captain-dispatch-offer-${offer.offerId}`}
+                  style={{
+                    padding: 14,
+                    gap: 8,
+                    borderWidth: 1,
+                    borderColor: theme.borderColor,
+                    borderRadius: 12,
+                    backgroundColor: theme.background,
+                  }}
+                >
+                  <Text style={{ color: theme.color, fontWeight: "700", fontSize: 16 }}>
+                    منطقة التوصيل: {offer.coarseDeliveryArea}
+                  </Text>
+                  <Text style={{ color: theme.colorSecondary }}>رقم الطلب: {offer.orderId}</Text>
+                  <View style={{ flexDirection: "row", flexWrap: "wrap", gap: 10, paddingTop: 4 }}>
+                    <Pressable
+                      testID={`captain-dispatch-accept-${offer.offerId}`}
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => owner.accept(offer.offerId)}
+                      style={{
+                        minHeight: 48,
+                        justifyContent: "center",
+                        paddingHorizontal: 16,
+                        borderRadius: 10,
+                        backgroundColor: theme.interactiveText,
+                        opacity: busy ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: theme.background, fontWeight: "700" }}>
+                        {busy ? "جارٍ التنفيذ…" : "قبول العرض"}
+                      </Text>
+                    </Pressable>
+                    <Pressable
+                      testID={`captain-dispatch-decline-${offer.offerId}`}
+                      accessibilityRole="button"
+                      disabled={busy}
+                      onPress={() => owner.decline(offer.offerId)}
+                      style={{
+                        minHeight: 48,
+                        justifyContent: "center",
+                        paddingHorizontal: 16,
+                        borderRadius: 10,
+                        borderWidth: 1,
+                        borderColor: theme.borderColor,
+                        opacity: busy ? 0.6 : 1,
+                      }}
+                    >
+                      <Text style={{ color: theme.color, fontWeight: "600" }}>رفض العرض</Text>
+                    </Pressable>
+                  </View>
+                </View>
+              );
+            })
+          )}
+        </View>
+      )}
+    </View>
+  );
+}
+
+/** Present verified Captain standing and owner-backed DSH dispatch offers. */
+export default function CaptainHomeScreen({
+  children,
+  notifications,
+}: Readonly<{
   children?: ReactNode;
   notifications?: ReactNode;
 }>) {
@@ -13,22 +172,16 @@ export default function CaptainHomeScreen({ children, notifications }: Readonly<
   const workspace = useCaptainWorkspace();
   if (!workspace) return null;
 
-
   return (
     <SafeAreaView edges={["top", "left", "right"]} style={{ flex: 1, backgroundColor: theme.background }}>
       <ScrollView contentContainerStyle={{ padding: 16, gap: 16, maxWidth: 760, width: "100%", alignSelf: "center" }}>
         <View style={{ flexDirection: "row", flexWrap: "wrap", alignItems: "center", justifyContent: "space-between", gap: 12 }}>
-          <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700", flexShrink: 1 }}>الرئيسية</Text>
+          <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700", flexShrink: 1 }}>
+            الرئيسية
+          </Text>
           {notifications}
         </View>
-        <View style={{ padding: 16, gap: 10, borderWidth: 1, borderColor: theme.borderColor, borderRadius: 14, backgroundColor: theme.surface }}>
-          <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>مهام التوصيل</Text>
-          <Text accessibilityRole="alert" style={{ color: theme.warningText, fontWeight: "700", fontSize: 16 }}>
-            استقبال المهام غير متاح حاليًا
-          </Text>
-          <Text style={{ color: theme.colorSecondary }}>لا يمكنك قبول مهمة أو بدء توصيل حتى تُفعّل الخدمة.</Text>
-          <Text testID="captain-standing-verified" style={{ color: theme.successText, fontWeight: "600" }}>حساب الكابتن معتمد</Text>
-        </View>
+        <CaptainDispatchOffers standing={workspace.standing} session={workspace.session} familyId={workspace.familyId} />
         {children}
       </ScrollView>
     </SafeAreaView>

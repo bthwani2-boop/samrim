@@ -1,8 +1,8 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
-import { privateOwnerRequest } from "./private-owner-request.ts";
+import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 import { isDshOperationId } from "./wire-values.ts";
 
 const orderIdPattern = /^order-[A-Za-z0-9._-]{1,122}$/;
@@ -167,4 +167,47 @@ export async function declineCurrentCaptainDispatchOffer(
     signal,
   );
   return parseDeclineDispatchOfferReceipt(raw, actorId, offerId);
+}
+
+/** Browser-grant Captain dispatch client bound to one verified Identity Captain session. */
+export function createBrowserCaptainDispatch(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
+  const access = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain"]);
+  return {
+    listOffers(signal: AbortSignal) {
+      return access.execute(
+        signal,
+        "listCurrentCaptainDispatchOffers",
+        dshOperations.listCurrentCaptainDispatchOffers.path,
+        undefined,
+        raw => parseCaptainDispatchOfferList(raw, access.session.actorId),
+        65536,
+      );
+    },
+    acceptOffer(signal: AbortSignal, offerId: string, assignmentId: string, operationId: string) {
+      if (!isDshOperationId(offerId) || !isDshOperationId(assignmentId) || !isDshOperationId(operationId)) {
+        return Promise.reject(new DshPublicError(400, "INVALID_REQUEST"));
+      }
+      return access.execute(
+        signal,
+        "acceptCurrentCaptainDispatchOffer",
+        dshOperations.acceptCurrentCaptainDispatchOffer.path.replace("{offerID}", offerId),
+        { assignmentId, operationId },
+        raw => parseAcceptDispatchOfferReceipt(raw, access.session.actorId, offerId, assignmentId),
+        4096,
+      );
+    },
+    declineOffer(signal: AbortSignal, offerId: string, operationId: string) {
+      if (!isDshOperationId(offerId) || !isDshOperationId(operationId)) {
+        return Promise.reject(new DshPublicError(400, "INVALID_REQUEST"));
+      }
+      return access.execute(
+        signal,
+        "declineCurrentCaptainDispatchOffer",
+        dshOperations.declineCurrentCaptainDispatchOffer.path.replace("{offerID}", offerId),
+        { operationId },
+        raw => parseDeclineDispatchOfferReceipt(raw, access.session.actorId, offerId),
+        4096,
+      );
+    },
+  };
 }
