@@ -313,3 +313,35 @@ BEGIN
 END;
 $cpickup$;
 REVOKE ALL ON FUNCTION __SCHEMA__.complete_customer_pickup(text, text, text, text, text, text) FROM PUBLIC;
+
+-- Refine active_delivery_assignments so terminal delivery outcomes release the
+-- Captain for subsequent orders while remaining immutable in delivery_assignments.
+CREATE OR REPLACE VIEW __SCHEMA__.active_delivery_assignments AS
+SELECT a.assignment_id, a.order_id, a.offer_id, a.captain_actor_id, a.assigned_by_actor_id, a.assigned_at
+FROM __SCHEMA__.delivery_assignments a
+WHERE NOT EXISTS (
+    SELECT 1 FROM __SCHEMA__.delivery_assignment_releases r WHERE r.assignment_id = a.assignment_id
+)
+  AND NOT EXISTS (
+    SELECT 1 FROM __SCHEMA__.order_delivery_outcomes o WHERE o.assignment_id = a.assignment_id
+);
+
+-- Terminal Orders (delivered, returned, or customer-picked-up) can never be
+-- re-dispatched or re-assigned, even though the Captain is freed for new Orders.
+CREATE FUNCTION __SCHEMA__.guard_terminal_order_dispatch()
+RETURNS trigger LANGUAGE plpgsql SET search_path = pg_catalog AS $term$
+BEGIN
+    IF EXISTS (SELECT 1 FROM __SCHEMA__.order_delivery_outcomes WHERE order_id = NEW.order_id)
+       OR EXISTS (SELECT 1 FROM __SCHEMA__.order_customer_pickups WHERE order_id = NEW.order_id) THEN
+        RAISE EXCEPTION 'order already reached a terminal fulfillment outcome' USING ERRCODE = '23505';
+    END IF;
+    RETURN NEW;
+END;
+$term$;
+REVOKE ALL ON FUNCTION __SCHEMA__.guard_terminal_order_dispatch() FROM PUBLIC;
+CREATE TRIGGER trg_guard_terminal_order_dispatch_offer
+BEFORE INSERT ON __SCHEMA__.dispatch_offers
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_terminal_order_dispatch();
+CREATE TRIGGER trg_guard_terminal_order_delivery_assignment
+BEFORE INSERT ON __SCHEMA__.delivery_assignments
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_terminal_order_dispatch();

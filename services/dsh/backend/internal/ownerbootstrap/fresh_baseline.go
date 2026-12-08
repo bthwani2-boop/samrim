@@ -34,7 +34,7 @@ var reviewedFreshBaseline = map[string]string{
 	"80_checkout.sql":                       "9dd53eab70373f28ad76b407303f90af33bfdd09fb5a55426b75d0d9f043116d",
 	"90_orders.sql":                         "842a1e173b05b69fdf37d1a4a7ab77ca3824dbc0d70a12a0e16fa663521c7a71",
 	"95_fulfillment_dispatch.sql":           "d9693c674728fa0e1ff5206124e1d96b6fc0474e0500ebd803d08216bae2acec",
-	"96_fulfillment_custody_completion.sql": "fada2a5c49153203859911476911b48b7e8de78674d558b74db211901c2c37b3",
+	"96_fulfillment_custody_completion.sql": "31817b552309af7045d56d2cedf153ab7fa0922d3dc5d2d07917b8253a791c4b",
 }
 
 type freshBaselineSource struct{ name, sql string }

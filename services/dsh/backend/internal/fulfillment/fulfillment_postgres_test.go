@@ -93,6 +93,7 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 	}
 
 	deliveryOrder := seedOrder("aaaa1111111111111111111111111111", "customer-1", "BTHWANI_CAPTAIN", true)
+	deliveryOrder2 := seedOrder("eeee5555555555555555555555555555", "customer-2", "BTHWANI_CAPTAIN", true)
 	pickupOrder1 := seedOrder("bbbb2222222222222222222222222222", "customer-1", "CUSTOMER_PICKUP", true)
 	pickupOrder2 := seedOrder("cccc3333333333333333333333333333", "customer-2", "CUSTOMER_PICKUP", true)
 	pickupNotReady := seedOrder("dddd4444444444444444444444444444", "customer-1", "CUSTOMER_PICKUP", false)
@@ -190,6 +191,18 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 		t.Fatal("conflicting second delivery outcome admitted")
 	} else {
 		assertSQLState(t, err, "23505")
+	}
+	// Terminal Order cannot be re-dispatched, while the Captain is freed to accept a second Order!
+	if _, err := disp.IssueOffer(ctx, "offer-redisp-1", deliveryOrder, "captain-b", "batch-h002", "Sana'a - Hadda", future); err == nil {
+		t.Fatal("already-delivered order was re-dispatched")
+	} else {
+		assertSQLState(t, err, "23505")
+	}
+	if res, err := disp.IssueOffer(ctx, "offer-handoff-2", deliveryOrder2, "captain-a", "batch-h003", "Sana'a - Hadda", future); err != nil || res != "OFFERED" {
+		t.Fatalf("captain-a remained locked after completing delivery: %s %v", res, err)
+	}
+	if res, err := disp.AcceptOffer(ctx, "offer-handoff-2", "captain-a", "assign-handoff-2", "op-acc-h002"); err != nil || res != "ASSIGNED" {
+		t.Fatalf("captain-a could not accept second order after delivery: %s %v", res, err)
 	}
 
 	// 6. CUSTOMER_PICKUP on the same Order engine: non-ready, wrong mode, wrong Customer, and proof reuse rejected.
