@@ -100,6 +100,7 @@ DECLARE
     prior __SCHEMA__.dispatch_offers%ROWTYPE;
     order_mode text;
     captain_status text;
+    decision_at timestamptz;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'dispatch offer requires read committed' USING ERRCODE = '25000';
@@ -123,9 +124,6 @@ BEGIN
         END IF;
         RETURN 'REPLAYED';
     END IF;
-    IF p_expires_at <= clock_timestamp() THEN
-        RAISE EXCEPTION 'dispatch offer expiry must be in the future' USING ERRCODE = '23514';
-    END IF;
     SELECT i.fulfillment_mode INTO order_mode
     FROM __SCHEMA__.orders o
     JOIN __SCHEMA__.checkout_intents i USING (checkout_id)
@@ -142,17 +140,22 @@ BEGIN
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE order_id = p_order_id) THEN
         RAISE EXCEPTION 'order already has an active assignment' USING ERRCODE = '23505';
     END IF;
-    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing WHERE actor_id = p_captain_actor_id;
+    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing
+    WHERE actor_id = p_captain_actor_id FOR SHARE;
     IF NOT FOUND OR captain_status <> 'APPROVED' THEN
         RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
     END IF;
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE captain_actor_id = p_captain_actor_id) THEN
         RAISE EXCEPTION 'captain already has an active assignment' USING ERRCODE = '23505';
     END IF;
+    decision_at := clock_timestamp();
+    IF p_expires_at <= decision_at THEN
+        RAISE EXCEPTION 'dispatch offer expiry must be in the future' USING ERRCODE = '23514';
+    END IF;
     INSERT INTO __SCHEMA__.dispatch_offers(
-        offer_id, order_id, captain_actor_id, batch_operation_id, coarse_delivery_area, expires_at
+        offer_id, order_id, captain_actor_id, batch_operation_id, coarse_delivery_area, offered_at, expires_at
     ) VALUES (
-        p_offer_id, p_order_id, p_captain_actor_id, p_batch_op_id, p_coarse_area, p_expires_at
+        p_offer_id, p_order_id, p_captain_actor_id, p_batch_op_id, p_coarse_area, decision_at, p_expires_at
     );
     RETURN 'OFFERED';
 END;
@@ -171,6 +174,7 @@ DECLARE
     offer_row __SCHEMA__.dispatch_offers%ROWTYPE;
     prior_assign __SCHEMA__.delivery_assignments%ROWTYPE;
     captain_status text;
+    decision_at timestamptz;
     losing record;
     sup_idx integer := 0;
 BEGIN
@@ -203,15 +207,13 @@ BEGIN
     IF EXISTS (SELECT 1 FROM __SCHEMA__.delivery_assignments WHERE assignment_id = p_assignment_id) THEN
         RAISE EXCEPTION 'assignment id already used' USING ERRCODE = '23505';
     END IF;
-    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing WHERE actor_id = p_captain_actor_id;
+    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing
+    WHERE actor_id = p_captain_actor_id FOR SHARE;
     IF NOT FOUND OR captain_status <> 'APPROVED' THEN
         RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
     END IF;
     IF EXISTS (SELECT 1 FROM __SCHEMA__.dispatch_offer_outcomes WHERE offer_id = p_offer_id) THEN
         RAISE EXCEPTION 'dispatch offer already resolved' USING ERRCODE = '23505';
-    END IF;
-    IF clock_timestamp() >= offer_row.expires_at THEN
-        RAISE EXCEPTION 'dispatch offer expired' USING ERRCODE = '23514';
     END IF;
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE order_id = offer_row.order_id) THEN
         RAISE EXCEPTION 'order already assigned' USING ERRCODE = '23505';
@@ -219,24 +221,30 @@ BEGIN
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE captain_actor_id = p_captain_actor_id) THEN
         RAISE EXCEPTION 'captain already has an active assignment' USING ERRCODE = '23505';
     END IF;
-    INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id)
-    VALUES (p_offer_id, 'ACCEPTED', p_operation_id, p_captain_actor_id);
+    decision_at := clock_timestamp();
+    IF decision_at >= offer_row.expires_at THEN
+        RAISE EXCEPTION 'dispatch offer expired' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id, recorded_at)
+    VALUES (p_offer_id, 'ACCEPTED', p_operation_id, p_captain_actor_id, decision_at);
     INSERT INTO __SCHEMA__.delivery_assignments(
-        assignment_id, order_id, offer_id, captain_actor_id, operation_id, assigned_by_actor_id
+        assignment_id, order_id, offer_id, captain_actor_id, operation_id, assigned_by_actor_id, assigned_at
     ) VALUES (
-        p_assignment_id, offer_row.order_id, p_offer_id, p_captain_actor_id, p_operation_id, p_captain_actor_id
+        p_assignment_id, offer_row.order_id, p_offer_id, p_captain_actor_id, p_operation_id, p_captain_actor_id, decision_at
     );
-    -- Atomically supersede all other open offers for the same Order.
+    -- Resolve other offers at the same decision time; already expired offers
+    -- cannot become live losing offers retrospectively.
     FOR losing IN
-        SELECT o.offer_id FROM __SCHEMA__.dispatch_offers o
+        SELECT o.offer_id, o.expires_at FROM __SCHEMA__.dispatch_offers o
         WHERE o.order_id = offer_row.order_id
           AND o.offer_id <> p_offer_id
           AND NOT EXISTS (SELECT 1 FROM __SCHEMA__.dispatch_offer_outcomes oc WHERE oc.offer_id = o.offer_id)
         ORDER BY o.offer_id
     LOOP
         sup_idx := sup_idx + 1;
-        INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id)
-        VALUES (losing.offer_id, 'SUPERSEDED', 'sup-' || left(p_operation_id, 100) || '-' || sup_idx::text, p_captain_actor_id);
+        INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id, recorded_at)
+        VALUES (losing.offer_id, CASE WHEN losing.expires_at <= decision_at THEN 'EXPIRED' ELSE 'SUPERSEDED' END,
+            'sup-' || left(p_operation_id, 100) || '-' || sup_idx::text, p_captain_actor_id, decision_at);
     END LOOP;
     RETURN 'ASSIGNED';
 END;
@@ -252,6 +260,7 @@ CREATE FUNCTION __SCHEMA__.decline_dispatch_offer(
 DECLARE
     offer_row __SCHEMA__.dispatch_offers%ROWTYPE;
     prior_outcome __SCHEMA__.dispatch_offer_outcomes%ROWTYPE;
+    decision_at timestamptz;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'dispatch decline requires read committed' USING ERRCODE = '25000';
@@ -277,8 +286,12 @@ BEGIN
         END IF;
         RAISE EXCEPTION 'dispatch offer already resolved' USING ERRCODE = '23505';
     END IF;
-    INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id)
-    VALUES (p_offer_id, 'DECLINED', p_operation_id, p_captain_actor_id);
+    decision_at := clock_timestamp();
+    IF decision_at >= offer_row.expires_at THEN
+        RAISE EXCEPTION 'dispatch offer expired' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO __SCHEMA__.dispatch_offer_outcomes(offer_id, outcome, operation_id, acting_actor_id, recorded_at)
+    VALUES (p_offer_id, 'DECLINED', p_operation_id, p_captain_actor_id, decision_at);
     RETURN 'DECLINED';
 END;
 $decline$;

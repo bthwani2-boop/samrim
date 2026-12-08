@@ -105,6 +105,105 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 	}
 	future := time.Now().Add(5 * time.Minute).UTC()
 
+	// Expiry is a durable deadline owned by the offer. Historical fixtures
+	// cannot be created via IssueOffer after expiry, so seed one past offer
+	// explicitly in this fresh isolated schema (never a retained database).
+	t.Run("expired offer cannot gain a fresh outcome", func(t *testing.T) {
+		exec(`INSERT INTO __SCHEMA__.dispatch_offers
+			(offer_id, order_id, captain_actor_id, batch_operation_id, coarse_delivery_area, offered_at, expires_at)
+			VALUES ('offer-expired-test',$1,'captain-a','batch-expired-test','Sana''a - Hadda',
+				clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')`, orderReady1)
+		open, err := store.ListOpenOffersForCaptain(ctx, "captain-a")
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, offer := range open {
+			if offer.OfferID == "offer-expired-test" {
+				t.Fatal("expired offer was listed")
+			}
+		}
+		if _, err := store.AcceptOffer(ctx, "offer-expired-test", "captain-a", "assign-expired-test", "op-accept-expired-test"); err == nil {
+			t.Error("expired offer was accepted")
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+		if state, err := store.DeclineOffer(ctx, "offer-expired-test", "captain-a", "op-decline-expired-test"); err == nil {
+			t.Errorf("expired offer obtained a fresh decline state=%s", state)
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+		var rows int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".dispatch_offer_outcomes WHERE offer_id='offer-expired-test' AND outcome IN ('ACCEPTED','DECLINED')").Scan(&rows); err != nil {
+			t.Fatal(err)
+		}
+		if rows != 0 {
+			t.Errorf("expired offer gained %d false outcome rows", rows)
+		}
+	})
+
+	// Standing is mutable independently of the per-Order advisory lock.
+	// Hold a real competing standing update open: the command must wait
+	// rather than read the previous committed APPROVED row and write.
+	t.Run("issue and accept serialize with current standing", func(t *testing.T) {
+		if state, err := store.IssueOffer(ctx, "offer-standing-lock", orderReady2, "captain-b", "batch-standing-lock", "Sana'a - Hadda", future); err != nil || state != "OFFERED" {
+			t.Fatalf("seed live offer: %s %v", state, err)
+		}
+		hold, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback()
+		if _, err := hold.ExecContext(ctx, "UPDATE "+schema+".captain_standing SET status='SUSPENDED',version=3 WHERE actor_id='captain-b'"); err != nil {
+			t.Fatal(err)
+		}
+		probe := func(name, sqlText string, args ...any) {
+			t.Helper()
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, "SET LOCAL lock_timeout='200ms'"); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			err = tx.QueryRowContext(ctx, sqlText, args...).Scan(&state)
+			var pqErr *pq.Error
+			if !errors.As(err, &pqErr) || string(pqErr.Code) != "55P03" {
+				t.Errorf("%s failed to serialize with uncommitted standing change: state=%q err=%v", name, state, err)
+			}
+		}
+		probe("issue", "SELECT "+schema+".issue_dispatch_offer($1,$2,$3,$4,$5,$6)", "offer-standing-probe", orderReady2, "captain-b", "batch-standing-probe", "Sana'a - Hadda", future)
+		probe("accept", "SELECT "+schema+".accept_dispatch_offer($1,$2,$3,$4)", "offer-standing-lock", "captain-b", "assign-standing-probe", "op-standing-probe")
+		if err := hold.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		// Replay remains a historical outcome even when its original deadline
+		// has elapsed. Seed only an already-recorded disposable history.
+		exec(`INSERT INTO __SCHEMA__.dispatch_offers
+			(offer_id, order_id, captain_actor_id, batch_operation_id, coarse_delivery_area, offered_at, expires_at)
+			VALUES ('offer-historical-decline',$1,'captain-a','batch-historical-decline','Sana''a - Hadda',
+				clock_timestamp()-interval '3 minutes',clock_timestamp()-interval '1 minute')`, orderReady1)
+		exec(`INSERT INTO __SCHEMA__.dispatch_offer_outcomes
+			(offer_id,outcome,operation_id,acting_actor_id,recorded_at)
+			SELECT offer_id,'DECLINED','op-historical-decline',captain_actor_id,offered_at
+			FROM __SCHEMA__.dispatch_offers WHERE offer_id='offer-historical-decline'`)
+		if state, err := store.DeclineOffer(ctx, "offer-historical-decline", "captain-a", "op-historical-decline"); err != nil || state != "REPLAYED" {
+			t.Fatalf("historical decline replay: %s %v", state, err)
+		}
+		if _, err := store.DeclineOffer(ctx, "offer-historical-decline", "captain-a", "op-different-decline"); err == nil {
+			t.Fatal("conflicting historical decline was accepted")
+		} else {
+			assertSQLState(t, err, "23505")
+		}
+
+		// Remove the fixture from subsequent offer-list assertions through the
+		// canonical decline command, leaving the original immutable history.
+		if state, err := store.DeclineOffer(ctx, "offer-standing-lock", "captain-b", "op-standing-cleanup"); err != nil || state != "DECLINED" {
+			t.Fatalf("decline fixture: %s %v", state, err)
+		}
+	})
+
 	// 1. Mode, readiness, and standing gates.
 	if _, err := store.IssueOffer(ctx, "offer-not-ready", orderNotReady, "captain-a", "batch-0001", "Sana'a - Al-Sabeen", future); err == nil {
 		t.Fatal("non-ready order admitted offer")
@@ -203,6 +302,10 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 	var loserOutcome string
 	if err := db.QueryRowContext(ctx, fmt.Sprintf("SELECT outcome FROM %s.dispatch_offer_outcomes WHERE offer_id=$1", schema), loser.offer).Scan(&loserOutcome); err != nil || loserOutcome != "SUPERSEDED" {
 		t.Fatalf("losing offer outcome=%q err=%v want SUPERSEDED", loserOutcome, err)
+	}
+	var expiredOutcome string
+	if err := db.QueryRowContext(ctx, "SELECT outcome FROM "+schema+".dispatch_offer_outcomes WHERE offer_id='offer-expired-test'").Scan(&expiredOutcome); err != nil || expiredOutcome != "EXPIRED" {
+		t.Fatalf("expired sibling outcome=%q err=%v want EXPIRED", expiredOutcome, err)
 	}
 	active, err := store.ReadActiveAssignmentForOrder(ctx, orderReady1)
 	if err != nil || active == nil || active.AssignmentID != winner.assign || active.CaptainActorID != winner.cap {
