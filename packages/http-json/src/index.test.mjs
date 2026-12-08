@@ -784,22 +784,44 @@ test("HTTP deadline phases narrow the original cutoff and share permanent clock 
   assert.equal(next.remaining(), 0);
 });
 
-test("bounded body does not publish a projection invalidated during reader cleanup", async t => {
-  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
-    await t.test(invalidation, async t => {
-      let now = 100;
-      const caller = new AbortController();
-      t.mock.method(performance, "now", () => now);
-      const remove = caller.signal.removeEventListener.bind(caller.signal);
-      t.mock.method(caller.signal, "removeEventListener", (...args) => {
-        remove(...args);
-        if (invalidation === "cancelled") caller.abort();
-        else now = invalidation === "elapsed" ? 2_100 : invalidation === "rollback" ? 99 : NaN;
-      });
-      const body = new ReadableStream({ start(c) { c.enqueue(encoder.encode("{}")); c.close(); } });
-      await assert.rejects(read(body, caller.signal), { kind: invalidation === "cancelled" ? "cancelled" : "deadline" });
-      assert.equal(body.locked, false);
-    });
+test("every bounded body outcome is admitted only after final lifetime observation", async t => {
+  for (const mode of ["json", "empty"]) {
+    for (const phase of ["success", "headers", "projection"]) {
+      for (const invalidation of ["none", "elapsed", "rollback", "nonfinite", "cancelled"]) {
+        await t.test(mode + "/" + phase + "/" + invalidation, async t => {
+          let now = 100;
+          const caller = new AbortController();
+          const refusal = new Error("exact owner policy refusal");
+          t.mock.method(performance, "now", () => now);
+          const remove = caller.signal.removeEventListener.bind(caller.signal);
+          t.mock.method(caller.signal, "removeEventListener", (...args) => {
+            remove(...args);
+            if (invalidation === "cancelled") caller.abort();
+            else if (invalidation !== "none") now = invalidation === "elapsed" ? 2_100 : invalidation === "rollback" ? 99 : NaN;
+          });
+          const reply = mode === "json" ? new Response("{}", { headers }) : new Response(null, { status: 204 });
+          let projections = 0;
+          const result = readBoundedBody(reply, {
+            mode, maxBytes: mode === "json" ? 32 : 0, timeoutMs: 2000, signal: caller.signal,
+            admitHeaders() { if (phase === "headers") throw refusal; },
+          }, async bytes => {
+            projections++;
+            if (phase === "projection") throw refusal;
+            return bytes.length;
+          });
+          if (invalidation !== "none") {
+            await assert.rejects(result, { kind: invalidation === "cancelled" ? "cancelled" : "deadline" });
+          } else if (phase === "success") {
+            assert.equal(await result, mode === "json" ? 2 : 0);
+          } else {
+            await assert.rejects(result, error => error === refusal);
+          }
+          assert.equal(projections, phase === "headers" ? 0 : 1);
+          assert.equal(reply.body?.locked ?? false, false);
+          if (mode === "json") assert.equal(reply.bodyUsed, true);
+        });
+      }
+    }
   }
 });
 

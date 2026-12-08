@@ -264,7 +264,7 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
     return assertLifetime();
   };
 
-  let result: T;
+  let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     // Retain the original body for cleanup, but admit its lifetime before
     // reading metadata, acquiring a reader or projecting even an empty body.
@@ -287,7 +287,7 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       timer = setTimeout(() => reject(new HttpBodyError("deadline", "Body read deadline exceeded")), Math.ceil(remaining));
     });
 
-    result = await Promise.race([stopped, (async () => {
+    const value = await Promise.race([stopped, (async () => {
       assertCurrent();
       const admission = admitFrame(message.headers, options, assertCurrent);
       const frame = admission instanceof Promise ? await admission : admission;
@@ -322,6 +322,9 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       return project(bytes);
     })()]);
     assertCurrent();
+    outcome = { ok: true, value };
+  } catch (error) {
+    outcome = { ok: false, error };
   } finally {
     // Retire the losing operation before releasing any owned resources.
     // A late metadata or projection result cannot acquire a reader or admit data.
@@ -336,9 +339,12 @@ export async function readBoundedBody<T>(message: Message, options: BodyOptions,
       void discard(() => !message.bodyUsed && body && !body.locked ? body : null);
     }
   }
-  // The projection is not admitted until cleanup has completed.
-  assertLifetime();
-  return result;
+  // Both a projection and a policy refusal require the same final lifetime
+  // observation after cleanup. Invalid initial bounds retain their original
+  // admission error; a valid window can never publish a stale outcome.
+  if (lifetime.valid) assertLifetime();
+  if (!outcome.ok) throw outcome.error;
+  return outcome.value;
 }
 
 /** Capture plain JSON data fields once, without invoking accessors or
