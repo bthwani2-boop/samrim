@@ -1,474 +1,528 @@
 import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import test from "node:test";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, declineCurrentCaptainDispatchOffer } from "@bthwani/dsh";
 import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
 import { createCaptainDispatchAccess } from "./dispatch-access.ts";
 
-const standing = {
-  actorId: "captain-1",
-  status: "APPROVED",
-  version: 1,
-};
+const initialClock = Date.parse("2026-12-08T01:05:00Z");
+const captain = { actorId: "captain-1", status: "APPROVED", version: 1 };
 
-function makeOffer(id, expiresAt = "2026-12-08T01:10:00Z") {
-  return {
-    offerId: id,
-    orderId: "order-1001",
-    coarseDeliveryArea: "صنعاء — حدة",
-    offeredAt: "2026-12-08T01:00:00Z",
-    expiresAt,
-  };
+function makeOffer(offerId, expiresAt = "2026-12-08T01:10:00Z") {
+  return { offerId, orderId: "order-1001", coarseDeliveryArea: "مدينة - حي", offeredAt: "2026-12-08T01:00:00Z", expiresAt };
 }
 
-function createSharedRecoveryPort() {
+function deferred() {
+  let resolve;
+  const promise = new Promise(r => { resolve = r; });
+  return { promise, resolve };
+}
+
+function storage() {
   const backing = new Map();
   return {
     backing,
     port: Object.freeze({
-      async digest(value) {
-        return createHash("sha256").update(value).digest("hex");
-      },
-      async read(key) {
-        return backing.get(key) ?? null;
-      },
-      async write(key, raw) {
-        if (raw === null) backing.delete(key);
-        else backing.set(key, raw);
-      },
-      lock(key, action, signal) {
-        return withNativeRecoveryLock("android", key, signal, action);
-      },
+      async digest(value) { return createHash("sha256").update(value).digest("hex"); },
+      async read(key) { return backing.get(key) ?? null; },
+      async write(key, raw) { if (raw === null) backing.delete(key); else backing.set(key, raw); },
+      lock(key, action, signal) { return withNativeRecoveryLock("android", key, signal, action); },
     }),
   };
 }
 
-async function settle() {
-  await new Promise(r => setTimeout(r, 30));
+function fixture(actorId = captain.actorId) {
+  let clock = initialClock;
+  let active = null;
+  let offers = [makeOffer("offer-0001"), makeOffer("offer-0002")];
+  const calls = { assignments: 0, lists: 0, commands: [] };
+  const receipt = value => ({ value, expiresAt: clock + 60_000 });
+  function assign(offerId, assignmentId) {
+    active = { assignmentId, orderId: "order-1001", offerId, assignedByActorId: actorId, assignedAt: "2026-12-08T01:05:01Z" };
+    offers = offers.filter(offer => offer.offerId !== offerId);
+    return active;
+  }
+  const client = {
+    async getActiveAssignment() { calls.assignments++; return receipt({ actorId, assignment: active }); },
+    async listOffers() { calls.lists++; return receipt({ actorId, items: offers }); },
+    async acceptOffer(_standing, offerId, assignmentId, operationId) {
+      calls.commands.push({ kind: "accept", offerId, assignmentId, operationId });
+      assign(offerId, assignmentId);
+      return receipt({ actorId, offerId, assignmentId, state: "ASSIGNED" });
+    },
+    async declineOffer(_standing, offerId, operationId) {
+      calls.commands.push({ kind: "decline", offerId, operationId });
+      offers = offers.filter(offer => offer.offerId !== offerId);
+      return receipt({ actorId, offerId, state: "DECLINED" });
+    },
+  };
+  return {
+    client, calls, receipt, assign, now: () => clock,
+    get active() { return active; }, set active(value) { active = value; },
+    get offers() { return offers; }, set offers(value) { offers = value; },
+    advance(ms) { clock += ms; },
+  };
 }
 
-test("captain dispatch access loads offers, accepts/declines, handles 409 conflict, and clears presentation on blur", async () => {
-  const clock = 1_000_000;
-  let conflictNext = false;
-  const client = {
-    async listOffers() {
-      return {
-        value: { actorId: "captain-1", items: [makeOffer("offer-0001"), makeOffer("offer-0002")] },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async acceptOffer(_standing, offerId, assignmentId) {
-      if (conflictNext) throw new DshPublicError(409, "DISPATCH_CONFLICT");
-      return {
-        value: { actorId: "captain-1", offerId, assignmentId, state: "ASSIGNED" },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async declineOffer(_standing, offerId) {
-      return {
-        value: { actorId: "captain-1", offerId, state: "DECLINED" },
-        expiresAt: clock + 60_000,
-      };
-    },
-  };
-
-  const access = createCaptainDispatchAccess(standing, client, () => clock);
+async function mount(t, owner, backing = storage(), standing = captain) {
+  const access = createCaptainDispatchAccess(standing, owner.client, owner.now, backing.port);
   const focus = access.focus(false, () => true);
+  t.after(() => focus.dispose());
   focus.setActive(true);
-  await settle();
-  let view = access.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.equal(view.offers.length, 2);
-  assert.equal(view.pendingRecovery, null);
+  await settle(access);
+  return { access, focus, backing };
+}
 
+async function settle(access) {
+  if (access.getSnapshot().kind !== "checking") return;
+  await new Promise((resolve, reject) => {
+    const timeout = setTimeout(() => { unsubscribe(); reject(new Error("dispatch presentation did not settle")); }, 2500);
+    const unsubscribe = access.subscribe(() => {
+      if (access.getSnapshot().kind === "checking") return;
+      clearTimeout(timeout);
+      unsubscribe();
+      resolve();
+    });
+  });
+}
+
+test("fresh acceptance withdraws offers immediately and publishes only exact active owner readback", async t => {
+  const owner = fixture();
+  const gate = deferred();
+  const started = deferred();
+  const accept = owner.client.acceptOffer;
+  owner.client.acceptOffer = async (...args) => {
+    const result = await accept(...args);
+    started.resolve();
+    await gate.promise;
+    return result;
+  };
+  const { access, backing } = await mount(t, owner);
+  assert.equal(access.getSnapshot().offers.length, 2);
   access.accept("offer-0001");
-  await settle();
-  view = access.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.equal(view.offers.length, 1);
-  assert.equal(view.offers[0].offerId, "offer-0002");
-  assert.ok(view.actionFeedback?.includes("قبول"));
-  assert.equal(view.pendingRecovery, null);
-
-  conflictNext = true;
+  await started.promise;
+  assert.equal(access.getSnapshot().kind, "checking");
   access.accept("offer-0002");
-  await settle();
-  view = access.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.ok(view.actionError?.includes("لم يعد"));
-  assert.equal(view.pendingRecovery, null);
-
-  // Refresh to reload offer-0002 and decline it.
-  conflictNext = false;
-  access.refresh();
-  await settle();
   access.decline("offer-0002");
-  await settle();
-  view = access.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.equal(view.offers.length, 1);
-  assert.equal(view.offers[0].offerId, "offer-0001");
-  assert.equal(view.pendingRecovery, null);
+  gate.resolve();
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, owner.active.assignmentId);
+  assert.deepEqual(access.getSnapshot().offers, []);
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.equal(backing.backing.size, 0);
+  access.accept("offer-0002");
+  access.decline("offer-0002");
+  assert.equal(owner.calls.commands.length, 1);
+  owner.active = null;
+  access.refresh();
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment, null);
+  assert.deepEqual(access.getSnapshot().offers.map(o => o.offerId), ["offer-0002"]);
+});
 
+test("decline uses a fresh list rather than filtering stale offers and blur withdraws presentation", async t => {
+  const owner = fixture();
+  const decline = owner.client.declineOffer;
+  owner.client.declineOffer = async (...args) => {
+    const result = await decline(...args);
+    owner.offers = [makeOffer("offer-new-001")];
+    return result;
+  };
+  const { access, focus } = await mount(t, owner);
+  access.decline("offer-0002");
+  await settle(access);
+  assert.deepEqual(access.getSnapshot().offers.map(o => o.offerId), ["offer-new-001"]);
+  assert.ok(access.getSnapshot().actionFeedback);
   focus.setActive(false);
   assert.equal(access.getSnapshot().kind, "checking");
-  focus.dispose();
 });
 
-test("captain dispatch access reuses original operationId/assignmentId on unknown failure retry and blocks fresh expired offers", async () => {
-  let clock = Date.parse("2026-12-08T01:05:00Z");
-  const seen = [];
-  let failOnce = true;
-  const client = {
-    async listOffers() {
-      return {
-        value: {
-          actorId: "captain-1",
-          items: [
-            makeOffer("offer-retry-1"),
-            makeOffer("offer-expired-1", "2026-12-08T01:04:00Z"),
-          ],
-        },
-        expiresAt: clock + 60_000,
+test("active owner read is mandatory and rejects absent, malformed, wrong-actor and expired evidence", async t => {
+  for (const mode of ["missing", "wrong-actor", "malformed", "expired", "failure"]) {
+    await t.test(mode, async t => {
+      const owner = fixture();
+      if (mode === "missing") delete owner.client.getActiveAssignment;
+      else owner.client.getActiveAssignment = async () => {
+        if (mode === "failure") throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+        if (mode === "expired") return { value: { actorId: captain.actorId, assignment: null }, expiresAt: owner.now() };
+        if (mode === "wrong-actor") return owner.receipt({ actorId: "captain-other", assignment: null });
+        return owner.receipt({ actorId: captain.actorId, assignment: {} });
       };
-    },
-    async acceptOffer(_standing, offerId, assignmentId, operationId) {
-      seen.push({ offerId, assignmentId, operationId });
-      if (failOnce) {
-        failOnce = false;
-        throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      }
-      return {
-        value: { actorId: "captain-1", offerId, assignmentId, state: "REPLAYED" },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async declineOffer() {
-      throw new Error("should not call decline for expired offer");
-    },
-  };
-
-  const access = createCaptainDispatchAccess(standing, client, () => clock);
-  const focus = access.focus(false, () => true);
-  focus.setActive(true);
-  await settle();
-
-  // Fresh expired offer with no prior attempt is rejected locally without touching the owner.
-  access.accept("offer-expired-1");
-  await settle();
-  assert.equal(seen.length, 0);
-  assert.equal(access.getSnapshot().offers.length, 1);
-  assert.equal(access.getSnapshot().pendingRecovery, null);
-
-  // Unknown 503 failure preserves original operationId and assignmentId for safe retry.
-  access.accept("offer-retry-1");
-  await settle();
-  assert.equal(seen.length, 1);
-  assert.equal(access.getSnapshot().pendingRecovery?.offerId, "offer-retry-1");
-
-  access.accept("offer-retry-1");
-  await settle();
-  assert.equal(seen.length, 2);
-  assert.equal(seen[0].operationId, seen[1].operationId);
-  assert.equal(seen[0].assignmentId, seen[1].assignmentId);
-  assert.equal(access.getSnapshot().offers.length, 0);
-  assert.equal(access.getSnapshot().pendingRecovery, null);
-  focus.dispose();
+      const { access } = await mount(t, owner);
+      assert.equal(access.getSnapshot().kind, "unavailable");
+      assert.equal(owner.calls.lists, 0);
+      access.accept("offer-0001");
+      assert.equal(owner.calls.commands.length, 0);
+    });
+  }
 });
 
-test("unknown outcome survives blur and refocus without mutating operationId or assignmentId", async () => {
-  const clock = Date.parse("2026-12-08T01:05:00Z");
-  const seen = [];
-  let failOnce = true;
-  const client = {
-    async listOffers() {
-      return {
-        value: { actorId: "captain-1", items: [makeOffer("offer-blur-001")] },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async acceptOffer(_standing, offerId, assignmentId, operationId) {
-      seen.push({ offerId, assignmentId, operationId });
-      if (failOnce) {
-        failOnce = false;
-        throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      }
-      return {
-        value: { actorId: "captain-1", offerId, assignmentId, state: "REPLAYED" },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async declineOffer() {
-      throw new Error("unexpected decline");
-    },
+test("assignment becoming active during list read suppresses every offer", async t => {
+  const owner = fixture();
+  const list = owner.client.listOffers;
+  owner.client.listOffers = async (...args) => {
+    const result = await list(...args);
+    owner.assign("offer-0001", "assign-other-001");
+    return result;
   };
+  const { access } = await mount(t, owner);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, "assign-other-001");
+  assert.deepEqual(access.getSnapshot().offers, []);
+  assert.equal(owner.calls.assignments, 2);
+});
 
-  const access = createCaptainDispatchAccess(standing, client, () => clock);
-  const focus = access.focus(false, () => true);
-  focus.setActive(true);
-  await settle();
+test("a stale idle view cannot issue a new command after another device assigns the Captain", async t => {
+  const owner = fixture();
+  const { access } = await mount(t, owner);
+  owner.assign("offer-0002", "assign-other-002");
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(owner.calls.commands.length, 0);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, "assign-other-002");
+  assert.deepEqual(access.getSnapshot().offers, []);
+});
 
-  access.accept("offer-blur-001");
-  await settle();
-  assert.equal(seen.length, 1);
-
-  focus.setActive(false);
+test("expired, vanished and unknown offers never reach the owner as a fresh command", async t => {
+  const owner = fixture();
+  owner.offers.push(makeOffer("offer-expired-01", "2026-12-08T01:04:00Z"));
+  const { access } = await mount(t, owner);
+  assert.equal(access.getSnapshot().offers.length, 2);
+  access.accept("offer-expired-01");
+  access.accept("offer-unknown-01");
+  owner.offers = [makeOffer("offer-0002")];
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(owner.calls.commands.length, 0);
+  owner.advance(6 * 60_000);
   assert.equal(access.getSnapshot().kind, "checking");
-
-  focus.setActive(true);
-  await settle();
-  assert.equal(access.getSnapshot().kind, "ready");
-  assert.equal(access.getSnapshot().pendingRecovery?.offerId, "offer-blur-001");
-
-  access.accept("offer-blur-001");
-  await settle();
-  assert.equal(seen.length, 2);
-  assert.equal(seen[0].operationId, seen[1].operationId);
-  assert.equal(seen[0].assignmentId, seen[1].assignmentId);
-  assert.equal(access.getSnapshot().pendingRecovery, null);
-  assert.ok(access.getSnapshot().actionFeedback?.includes("قبول"));
-  focus.dispose();
+  access.accept("offer-0002");
+  assert.equal(owner.calls.commands.length, 0);
 });
 
-test("unknown outcome survives remount/restart, offer disappearance, and offer expiry, and refuses conflicting actions", async () => {
-  let clock = Date.parse("2026-12-08T01:05:00Z");
-  const shared = createSharedRecoveryPort();
-  const seen = [];
-  let offers = [makeOffer("offer-remount-1"), makeOffer("offer-other-2")];
-  let mode = "timeout-fail";
-
-  const client = {
-    async listOffers() {
-      return {
-        value: { actorId: "captain-1", items: offers },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async acceptOffer(_standing, offerId, assignmentId, operationId) {
-      seen.push({ kind: "accept", offerId, assignmentId, operationId });
-      if (mode === "timeout-fail") {
-        throw new DshPublicError(504, "GATEWAY_TIMEOUT");
-      }
-      return {
-        value: { actorId: "captain-1", offerId, assignmentId, state: "REPLAYED" },
-        expiresAt: clock + 60_000,
-      };
-    },
-    async declineOffer(_standing, offerId, operationId) {
-      seen.push({ kind: "decline", offerId, operationId });
-      throw new Error("conflicting decline must not reach owner");
-    },
+test("unknown acceptance is recovered by matching owner readback without a second command", async t => {
+  const owner = fixture();
+  const accept = owner.client.acceptOffer;
+  owner.client.acceptOffer = async (...args) => {
+    await accept(...args);
+    throw new DshPublicError(504, "OPERATION_RESULT_UNKNOWN");
   };
+  const { access, backing } = await mount(t, owner);
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, owner.active.assignmentId);
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.equal(backing.backing.size, 0);
+  assert.equal(owner.calls.commands.length, 1);
+});
 
-  // First mount: accept fails with unknown 504 outcome.
-  const first = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
-  const firstFocus = first.focus(false, () => true);
-  firstFocus.setActive(true);
-  await settle();
-  first.accept("offer-remount-1");
-  await settle();
-  assert.equal(seen.length, 1);
-  assert.equal(shared.backing.size, 1);
-  firstFocus.dispose();
-
-  // Simulate app restart / remount AFTER the offer expired AND disappeared from open_dispatch_offers
-  // (e.g., because the first request actually committed on DSH).
-  clock = Date.parse("2026-12-08T01:20:00Z");
-  offers = [makeOffer("offer-other-2", "2026-12-08T01:30:00Z")];
-
-  const second = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
-  const secondFocus = second.focus(false, () => true);
-  secondFocus.setActive(true);
-  await settle();
-  let view = second.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.equal(view.offers.length, 1);
-  assert.equal(view.pendingRecovery?.offerId, "offer-remount-1");
-  assert.equal(view.pendingRecovery?.operationId, seen[0].operationId);
-  assert.equal(view.pendingRecovery?.assignmentId, seen[0].assignmentId);
-
-  // Attempting to accept a different offer while unresolved must be refused without touching DSH.
-  second.accept("offer-other-2");
-  await settle();
-  assert.equal(seen.length, 1);
-  assert.ok(second.getSnapshot().actionError?.includes("معلقة"));
-  assert.equal(second.getSnapshot().pendingRecovery?.offerId, "offer-remount-1");
-
-  // Reconcile the disappeared/expired offer via recover(): replays exact original identity.
-  mode = "replay";
-  second.recover();
-  await settle();
-  assert.equal(seen.length, 2);
-  assert.equal(seen[1].offerId, "offer-remount-1");
-  assert.equal(seen[1].operationId, seen[0].operationId);
-  assert.equal(seen[1].assignmentId, seen[0].assignmentId);
-  assert.equal(second.getSnapshot().pendingRecovery, null);
+test("unknown acceptance survives blur/remount and disappearance/expiry; only exact recovery replays", async t => {
+  const owner = fixture();
+  const shared = storage();
+  const accept = owner.client.acceptOffer;
+  let fail = true;
+  owner.client.acceptOffer = async (...args) => {
+    if (fail) {
+      owner.calls.commands.push({ kind: "accept", offerId: args[1], assignmentId: args[2], operationId: args[3] });
+      throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN");
+    }
+    return accept(...args);
+  };
+  const first = await mount(t, owner, shared);
+  first.access.accept("offer-0001");
+  await settle(first.access);
+  assert.equal(first.access.getSnapshot().pendingRecovery.offerId, "offer-0001");
+  assert.deepEqual(first.access.getSnapshot().offers, []);
+  first.focus.setActive(false);
+  first.focus.setActive(true);
+  await settle(first.access);
+  assert.equal(first.access.getSnapshot().pendingRecovery.operationId, owner.calls.commands[0].operationId);
+  first.focus.dispose();
+  owner.advance(15 * 60_000);
+  owner.offers = [];
+  const second = await mount(t, owner, shared);
+  second.access.accept("offer-0002");
+  second.access.decline("offer-0001");
+  assert.equal(owner.calls.commands.length, 1);
+  fail = false;
+  second.access.recover();
+  await settle(second.access);
+  assert.deepEqual(owner.calls.commands[0], owner.calls.commands[1]);
+  assert.equal(second.access.getSnapshot().activeAssignment.assignmentId, owner.active.assignmentId);
   assert.equal(shared.backing.size, 0);
-  assert.ok(second.getSnapshot().actionFeedback?.includes("قبول"));
-  secondFocus.dispose();
 });
 
-test("actor isolation prevents Captain B from seeing or mutating Captain A pending recovery, and corrupted journal refuses load", async () => {
-  const clock = Date.parse("2026-12-08T01:05:00Z");
-  const shared = createSharedRecoveryPort();
-  const captainA = { actorId: "captain-a", status: "APPROVED", version: 1 };
-  const captainB = { actorId: "captain-b", status: "APPROVED", version: 1 };
-
-  const clientA = {
-    async listOffers() {
-      return { value: { actorId: "captain-a", items: [makeOffer("offer-cap-a1")] }, expiresAt: clock + 60_000 };
-    },
-    async acceptOffer() {
-      throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-    },
-    async declineOffer() {
-      throw new Error("unexpected");
-    },
+test("post-command read failure never exposes stale offers and preserves exact identity", async t => {
+  const owner = fixture();
+  const read = owner.client.getActiveAssignment;
+  const accept = owner.client.acceptOffer;
+  let unavailable = false;
+  owner.client.getActiveAssignment = async (...args) => {
+    if (unavailable) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+    return read(...args);
   };
-  const clientB = {
-    async listOffers() {
-      return { value: { actorId: "captain-b", items: [makeOffer("offer-cap-b1")] }, expiresAt: clock + 60_000 };
-    },
-    async acceptOffer(_standing, offerId, assignmentId) {
-      return { value: { actorId: "captain-b", offerId, assignmentId, state: "ASSIGNED" }, expiresAt: clock + 60_000 };
-    },
-    async declineOffer() {
-      throw new Error("unexpected");
-    },
+  owner.client.acceptOffer = async (...args) => {
+    const result = await accept(...args);
+    unavailable = true;
+    return result;
   };
-
-  const accessA = createCaptainDispatchAccess(captainA, clientA, () => clock, shared.port);
-  const focusA = accessA.focus(false, () => true);
-  focusA.setActive(true);
-  await settle();
-  accessA.accept("offer-cap-a1");
-  await settle();
-  assert.equal(accessA.getSnapshot().pendingRecovery?.offerId, "offer-cap-a1");
-  focusA.dispose();
-
-  // Captain B sharing the exact same device storage sees no pending recovery from Captain A.
-  const accessB = createCaptainDispatchAccess(captainB, clientB, () => clock, shared.port);
-  const focusB = accessB.focus(false, () => true);
-  focusB.setActive(true);
-  await settle();
-  assert.equal(accessB.getSnapshot().kind, "ready");
-  assert.equal(accessB.getSnapshot().pendingRecovery, null);
-  accessB.accept("offer-cap-b1");
-  await settle();
-  assert.ok(accessB.getSnapshot().actionFeedback?.includes("قبول"));
-  focusB.dispose();
-
-  // Corrupt Captain A's journal entry: load refuses cleanly instead of silently discarding unknown state.
-  const [onlyKey] = Array.from(shared.backing.keys());
-  shared.backing.set(onlyKey, JSON.stringify({ actorId: "captain-other", offerId: "offer-cap-a1", kind: "accept", operationId: "op-12345678", assignmentId: "as-12345678" }));
-  const corruptedA = createCaptainDispatchAccess(captainA, clientA, () => clock, shared.port);
-  const corruptedFocus = corruptedA.focus(false, () => true);
-  corruptedFocus.setActive(true);
-  await settle();
-  assert.equal(corruptedA.getSnapshot().kind, "unavailable");
-  corruptedFocus.dispose();
+  const { access, backing } = await mount(t, owner);
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(access.getSnapshot().kind, "unavailable");
+  assert.equal(backing.backing.size, 1);
+  access.accept("offer-0002");
+  assert.equal(owner.calls.commands.length, 1);
+  unavailable = false;
+  access.refresh();
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, owner.active.assignmentId);
+  assert.equal(backing.backing.size, 0);
 });
 
-test("definitive 409 conflict on recovery clears durable journal and decline preserves identity across blur", async () => {
-  const clock = Date.parse("2026-12-08T01:05:00Z");
-  const shared = createSharedRecoveryPort();
-  const declineSeen = [];
-  let failDeclineOnce = true;
-
-  const client = {
-    async listOffers() {
-      return { value: { actorId: "captain-1", items: [makeOffer("offer-dec-001")] }, expiresAt: clock + 60_000 };
-    },
-    async acceptOffer() {
-      throw new Error("unexpected");
-    },
-    async declineOffer(_standing, offerId, operationId) {
-      declineSeen.push({ offerId, operationId });
-      if (failDeclineOnce) {
-        failDeclineOnce = false;
-        throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      }
-      throw new DshPublicError(409, "DISPATCH_CONFLICT");
-    },
+test("fresh ASSIGNED without matching active readback is unresolved; exact historical replay can settle", async t => {
+  const owner = fixture();
+  let replay = false;
+  owner.client.acceptOffer = async (_standing, offerId, assignmentId, operationId) => {
+    owner.calls.commands.push({ kind: "accept", offerId, assignmentId, operationId });
+    return owner.receipt({ actorId: captain.actorId, offerId, assignmentId, state: replay ? "REPLAYED" : "ASSIGNED" });
   };
-
-  const access = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
-  const focus = access.focus(false, () => true);
-  focus.setActive(true);
-  await settle();
-
-  access.decline("offer-dec-001");
-  await settle();
-  assert.equal(declineSeen.length, 1);
-  assert.equal(shared.backing.size, 1);
-
-  focus.setActive(false);
-  focus.setActive(true);
-  await settle();
-  assert.equal(access.getSnapshot().pendingRecovery?.kind, "decline");
-
+  const { access, backing } = await mount(t, owner);
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment, null);
+  assert.equal(access.getSnapshot().pendingRecovery.offerId, "offer-0001");
+  assert.deepEqual(access.getSnapshot().offers, []);
+  assert.equal(backing.backing.size, 1);
+  replay = true;
+  owner.offers = [makeOffer("offer-0002")];
   access.recover();
-  await settle();
-  assert.equal(declineSeen.length, 2);
-  assert.equal(declineSeen[0].operationId, declineSeen[1].operationId);
+  await settle(access);
+  assert.deepEqual(owner.calls.commands[0], owner.calls.commands[1]);
   assert.equal(access.getSnapshot().pendingRecovery, null);
-  assert.equal(shared.backing.size, 0);
-  assert.ok(access.getSnapshot().actionError?.includes("لم يعد"));
-  focus.dispose();
+  assert.equal(access.getSnapshot().offers.length, 1);
+  assert.equal(backing.backing.size, 0);
 });
 
-test("active assignment suppresses offers and authoritatively settles matching pending accept recovery", async () => {
-  const clock = Date.parse("2026-12-08T01:05:00Z");
-  const shared = createSharedRecoveryPort();
-  let active = null;
-  let listCalls = 0;
-
-  const client = {
-    async getActiveAssignment() {
-      return { value: { actorId: "captain-1", assignment: active }, expiresAt: clock + 60_000 };
-    },
-    async listOffers() {
-      listCalls += 1;
-      return { value: { actorId: "captain-1", items: [makeOffer("offer-settle-1")] }, expiresAt: clock + 60_000 };
-    },
-    async acceptOffer(_standing, _offerId, assignmentId) {
-      // Simulate server committing the assignment while network drops before response returns.
-      active = {
-        assignmentId,
-        orderId: "order-1001",
-        offerId: "offer-settle-1",
-        assignedByActorId: "captain-1",
-        assignedAt: "2026-12-08T01:05:01Z",
-      };
-      throw new DshPublicError(504, "GATEWAY_TIMEOUT");
-    },
-    async declineOffer() {
-      throw new Error("unexpected");
-    },
+test("wrong assignment offer identity does not clear a pending journal", async t => {
+  const owner = fixture();
+  owner.client.acceptOffer = async (_standing, offerId, assignmentId, operationId) => {
+    owner.calls.commands.push({ kind: "accept", offerId, assignmentId, operationId });
+    owner.assign("offer-0002", assignmentId);
+    throw new DshPublicError(504, "OPERATION_RESULT_UNKNOWN");
   };
+  const { access, backing } = await mount(t, owner);
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.offerId, "offer-0002");
+  assert.equal(access.getSnapshot().pendingRecovery.offerId, "offer-0001");
+  assert.deepEqual(access.getSnapshot().offers, []);
+  assert.equal(backing.backing.size, 1);
+});
 
-  const first = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
-  const firstFocus = first.focus(false, () => true);
-  firstFocus.setActive(true);
-  await settle();
-  assert.equal(listCalls, 1);
-  first.accept("offer-settle-1");
-  await settle();
+test("unknown decline survives blur and a local conflict is not a settled owner refusal", async t => {
+  const owner = fixture();
+  const decline = owner.client.declineOffer;
+  let attempt = 0;
+  owner.client.declineOffer = async (...args) => {
+    if (++attempt < 3) {
+      owner.calls.commands.push({ kind: "decline", offerId: args[1], operationId: args[2] });
+      throw new DshPublicError(attempt === 1 ? 503 : 409, attempt === 1 ? "OPERATION_RESULT_UNKNOWN" : "DISPATCH_CONFLICT");
+    }
+    return decline(...args);
+  };
+  const { access, focus, backing } = await mount(t, owner);
+  access.decline("offer-0001");
+  await settle(access);
+  focus.setActive(false);
+  focus.setActive(true);
+  await settle(access);
+  access.recover();
+  await settle(access);
+  assert.equal(access.getSnapshot().pendingRecovery.kind, "decline");
+  assert.equal(backing.backing.size, 1);
+  access.recover();
+  await settle(access);
+  assert.deepEqual(owner.calls.commands[0], owner.calls.commands[1]);
+  assert.deepEqual(owner.calls.commands[1], owner.calls.commands[2]);
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.equal(backing.backing.size, 0);
+});
+
+test("exact admitted SDK wire conflict settles a refusal after current owner readback", async t => {
+  const owner = fixture();
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    assert.equal(new URL(String(url)).pathname, "/v1/captains/me/dispatch-offers/offer-0001/decline");
+    assert.equal(init.method, "POST");
+    owner.offers = [makeOffer("offer-0002")];
+    return Response.json({ error: "DISPATCH_CONFLICT" }, { status: 409, headers: { "Cache-Control": "no-store" } });
+  });
+  owner.client.declineOffer = async (_standing, offerId, operationId, signal) => {
+    owner.calls.commands.push({ kind: "decline", offerId, operationId });
+    const value = await declineCurrentCaptainDispatchOffer("http://127.0.0.1:3212", Buffer.alloc(32, 5).toString("base64url"), captain.actorId, offerId, operationId, signal);
+    return owner.receipt(value);
+  };
+  const { access, backing } = await mount(t, owner);
+  access.decline("offer-0001");
+  await settle(access);
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.deepEqual(access.getSnapshot().offers.map(o => o.offerId), ["offer-0002"]);
+  assert.ok(access.getSnapshot().actionError);
+  assert.equal(backing.backing.size, 0);
+});
+
+test("actor-isolated storage and structurally valid but altered operation identity fail closed", async t => {
+  const shared = storage();
+  const ownerA = fixture("captain-a");
+  ownerA.client.acceptOffer = async () => { throw new DshPublicError(503, "OPERATION_RESULT_UNKNOWN"); };
+  const a = await mount(t, ownerA, shared, { ...captain, actorId: "captain-a" });
+  a.access.accept("offer-0001");
+  await settle(a.access);
+  a.focus.dispose();
+  const ownerB = fixture("captain-b");
+  const b = await mount(t, ownerB, shared, { ...captain, actorId: "captain-b" });
+  assert.equal(b.access.getSnapshot().pendingRecovery, null);
+  assert.equal(b.access.getSnapshot().offers.length, 2);
+  const [key] = shared.backing.keys();
+  const raw = JSON.parse(shared.backing.get(key));
+  shared.backing.set(key, JSON.stringify({ ...raw, operationId: "altered-operation-id" }));
+  const corrupted = await mount(t, ownerA, shared, { ...captain, actorId: "captain-a" });
+  assert.equal(corrupted.access.getSnapshot().kind, "unavailable");
   assert.equal(shared.backing.size, 1);
-  firstFocus.dispose();
+});
 
-  // On remount/refocus, getActiveAssignment proves the assignment committed:
-  // durable journal is cleared, activeAssignment is exposed, and listOffers is suppressed.
-  const second = createCaptainDispatchAccess(standing, client, () => clock, shared.port);
-  const secondFocus = second.focus(false, () => true);
-  secondFocus.setActive(true);
-  await settle();
-  const view = second.getSnapshot();
-  assert.equal(view.kind, "ready");
-  assert.equal(view.activeAssignment?.assignmentId, active.assignmentId);
-  assert.equal(view.offers.length, 0);
-  assert.equal(view.pendingRecovery, null);
+test("same-actor concurrent views reconcile under the existing recovery lock before fresh commands", async t => {
+  const owner = fixture();
+  const shared = storage();
+  const first = await mount(t, owner, shared);
+  const second = await mount(t, owner, shared);
+  const gate = deferred();
+  const started = deferred();
+  const accept = owner.client.acceptOffer;
+  owner.client.acceptOffer = async (...args) => {
+    started.resolve();
+    await gate.promise;
+    return accept(...args);
+  };
+  first.access.accept("offer-0001");
+  await started.promise;
+  second.access.accept("offer-0002");
+  gate.resolve();
+  await Promise.all([settle(first.access), settle(second.access)]);
+  assert.equal(owner.calls.commands.length, 1);
+  assert.equal(first.access.getSnapshot().activeAssignment.assignmentId, second.access.getSnapshot().activeAssignment.assignmentId);
   assert.equal(shared.backing.size, 0);
-  assert.equal(listCalls, 1);
-  secondFocus.dispose();
+});
+
+test("blur during a dispatched command rejects its late result and refocus reconciles the same persisted identity", async t => {
+  const owner = fixture();
+  const gate = deferred();
+  const dispatched = deferred();
+  const accept = owner.client.acceptOffer;
+  owner.client.acceptOffer = async (...args) => {
+    const result = await accept(...args);
+    dispatched.resolve();
+    await gate.promise;
+    return result;
+  };
+  const { access, focus, backing } = await mount(t, owner);
+  access.accept("offer-0001");
+  await dispatched.promise;
+  focus.setActive(false);
+  assert.equal(access.getSnapshot().kind, "checking");
+  assert.equal(backing.backing.size, 1);
+  focus.setActive(true);
+  gate.resolve();
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, owner.active.assignmentId);
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.equal(owner.calls.commands.length, 1);
+  assert.equal(backing.backing.size, 0);
+});
+
+test("corrupt journal and invalid digest deny owner access without discarding persisted evidence", async t => {
+  for (const mode of ["json", "foreign-actor", "digest"]) {
+    await t.test(mode, async t => {
+      const owner = fixture();
+      const shared = storage();
+      const key = "bthwani.captain.dispatch.recovery.v1." +
+        createHash("sha256").update(`bthwani:captain-dispatch-journal:v1:${captain.actorId}`).digest("hex").slice(0, 32);
+      if (mode === "json") shared.backing.set(key, "{invalid");
+      if (mode === "foreign-actor") shared.backing.set(key, JSON.stringify({
+        actorId: "captain-other", offerId: "offer-0001", operationId: "op-acc-1234", assignmentId: "assign-1234", kind: "accept",
+      }));
+      const backing = mode === "digest" ? { backing: shared.backing, port: { ...shared.port, async digest() { return "invalid"; } } } : shared;
+      const before = [...shared.backing];
+      const { access } = await mount(t, owner, backing);
+      assert.equal(access.getSnapshot().kind, "unavailable");
+      assert.equal(owner.calls.assignments, 0);
+      assert.equal(owner.calls.commands.length, 0);
+      assert.deepEqual([...shared.backing], before);
+    });
+  }
+});
+
+test("owner evidence expiring during final journal readback cannot publish an idle view", async t => {
+  const owner = fixture();
+  const shared = storage();
+  const read = owner.client.getActiveAssignment;
+  let expire = false;
+  owner.client.getActiveAssignment = async (...args) => {
+    const result = await read(...args);
+    if (owner.calls.assignments === 2) expire = true;
+    return result;
+  };
+  const backing = { backing: shared.backing, port: {
+    ...shared.port,
+    async read(key) {
+      const raw = await shared.port.read(key);
+      if (expire) { expire = false; owner.advance(60_001); }
+      return raw;
+    },
+  } };
+  const { access } = await mount(t, owner, backing);
+  assert.equal(access.getSnapshot().kind, "unavailable");
+  access.accept("offer-0001");
+  assert.equal(owner.calls.commands.length, 0);
+});
+
+test("fresh identity expiring during durable confirmation is never dispatched", async t => {
+  const owner = fixture();
+  const shared = storage();
+  let persistedReads = 0;
+  const backing = { backing: shared.backing, port: {
+    ...shared.port,
+    async read(key) {
+      const raw = await shared.port.read(key);
+      if (raw !== null && ++persistedReads === 2) owner.advance(60_001);
+      return raw;
+    },
+  } };
+  const { access } = await mount(t, owner, backing);
+  access.accept("offer-0001");
+  await settle(access);
+  assert.equal(owner.calls.commands.length, 0);
+  assert.equal(shared.backing.size, 0);
+  assert.equal(access.getSnapshot().kind, "ready");
+  assert.equal(access.getSnapshot().pendingRecovery, null);
+  assert.equal(access.getSnapshot().offers.length, 2);
+});
+
+test("only the current owner snapshot is exposed; expiry triggers a fresh read", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  const owner = fixture();
+  const read = owner.client.getActiveAssignment;
+  owner.client.getActiveAssignment = async (...args) => {
+    const result = await read(...args);
+    return { ...result, expiresAt: owner.now() + 1000 };
+  };
+  const { access } = await mount(t, owner);
+  assert.equal(access.getServerSnapshot().kind, "checking");
+  assert.equal(access.getSnapshot().kind, "ready");
+  owner.assign("offer-0002", "assign-expiry-1");
+  owner.advance(1000);
+  assert.equal(access.getSnapshot().kind, "checking");
+  t.mock.timers.tick(1000);
+  await settle(access);
+  assert.equal(access.getSnapshot().activeAssignment.assignmentId, "assign-expiry-1");
+  assert.deepEqual(access.getSnapshot().offers, []);
 });

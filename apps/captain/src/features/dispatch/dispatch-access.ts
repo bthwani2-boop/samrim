@@ -9,17 +9,20 @@ import {
   type DeclineDispatchOfferReceipt,
   DshPublicError,
   isDshOperationId,
+  parseAcceptDispatchOfferReceipt,
   parseCaptainActiveAssignmentView,
   parseCaptainDispatchOfferList,
+  parseDeclineDispatchOfferReceipt,
+  settleDshOwnerRefusal,
 } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
-import { withLockedRecoveryGeneration, withNativeRecoveryLock } from "@bthwani/recovery-lock";
+import { withLockedRecoveryGeneration } from "@bthwani/recovery-lock";
 import { createCaptainAccessLifetime } from "../access/access-lifetime.ts";
 
 type Receipt<T> = Readonly<{ value: T; expiresAt: number }>;
 
 export type CaptainDispatchClient = Readonly<{
-  getActiveAssignment?: (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<CaptainActiveAssignmentView>>;
+  getActiveAssignment: (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<CaptainActiveAssignmentView>>;
   listOffers: (expected: CaptainStanding, signal: AbortSignal) => Promise<Receipt<CaptainDispatchOfferList>>;
   acceptOffer: (
     expected: CaptainStanding,
@@ -43,21 +46,16 @@ export type CaptainDispatchRecoveryPort = Readonly<{
   lock: <T>(key: string, action: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 }>;
 
-export type PendingDispatchAttempt = Readonly<{
-  actorId: string;
-  offerId: string;
-  kind: "accept" | "decline";
-  operationId: string;
-  assignmentId: string | null;
-}>;
+export type PendingDispatchAttempt = Readonly<
+  { actorId: string; offerId: string; operationId: string } &
+    ({ kind: "accept"; assignmentId: string } | { kind: "decline"; assignmentId: null })
+>;
 
 type Ready = Readonly<{
   kind: "ready";
   activeAssignment: CaptainActiveAssignment | null;
   offers: readonly CaptainDispatchOffer[];
   expiresAt: number;
-  refreshing: boolean;
-  actingOfferId: string | null;
   pendingRecovery: PendingDispatchAttempt | null;
   actionFeedback: string | null;
   actionError: string | null;
@@ -65,7 +63,20 @@ type Ready = Readonly<{
 
 export type CaptainDispatchView = Ready | Readonly<{ kind: "checking" }> | Readonly<{ kind: "unavailable" }>;
 
-const checking: CaptainDispatchView = Object.freeze({ kind: "checking" } as const);
+type Generation = Readonly<{
+  attempt: PendingDispatchAttempt | null;
+  confirm: () => Promise<void>;
+  replace: (next: PendingDispatchAttempt | null) => Promise<void>;
+}>;
+type AssignmentRead = Readonly<{ assignment: CaptainActiveAssignment | null; expiresAt: number }>;
+type Message = Readonly<{ feedback?: string; error?: string }>;
+type Command = Readonly<{ kind: "accept" | "decline"; offerId: string }> | Readonly<{ kind: "recover"; attempt: PendingDispatchAttempt }>;
+
+const checking = Object.freeze({ kind: "checking" } as const);
+const unavailable = Object.freeze({ kind: "unavailable" } as const);
+const noOffers: readonly CaptainDispatchOffer[] = Object.freeze([]);
+const acceptedMessage = "تم التحقق من إسناد مهمة التوصيل.";
+const unknownMessage = "لم تتأكد نتيجة العملية. استكمل التحقق من العملية الأصلية قبل أي عرض آخر.";
 
 class DispatchRecoveryError extends Error {
   constructor(code: string) {
@@ -93,103 +104,67 @@ async function deriveDispatchAttempt(
   offerId: string,
   kind: "accept" | "decline",
 ): Promise<PendingDispatchAttempt> {
-  const hash = await sha256Hex(port, `bthwani:captain-dispatch:v1:${kind}:${actorId}:${offerId}`);
+  const hash = await sha256Hex(port, ["bthwani:captain-dispatch:v1", kind, actorId, offerId].join(":"));
   const token = hash.slice(0, 40);
-  return Object.freeze({
-    actorId,
-    offerId,
-    kind,
-    operationId: `${kind === "accept" ? "op-acc" : "op-dec"}-${token}`,
-    assignmentId: kind === "accept" ? `assign-${token}` : null,
-  });
+  return kind === "accept"
+    ? Object.freeze({ actorId, offerId, kind, operationId: `op-acc-${token}`, assignmentId: `assign-${token}` })
+    : Object.freeze({ actorId, offerId, kind, operationId: `op-dec-${token}`, assignmentId: null });
 }
 
 function parsePendingAttempt(raw: string | null, expectedActorId: string): PendingDispatchAttempt | null {
   if (raw === null) return null;
+  const invalid = () => new DispatchRecoveryError("DISPATCH_RECOVERY_JOURNAL_INVALID");
   let parsed: unknown;
   try {
     parsed = JSON.parse(raw);
   } catch {
-    throw new DispatchRecoveryError("DISPATCH_RECOVERY_JOURNAL_INVALID");
+    throw invalid();
   }
   const fields = captureJsonRecord(parsed, ["actorId", "offerId", "kind", "operationId", "assignmentId"]);
   if (
     !fields ||
     fields.actorId !== expectedActorId ||
     !isDshOperationId(fields.offerId) ||
-    (fields.kind !== "accept" && fields.kind !== "decline") ||
-    !isDshOperationId(fields.operationId) ||
-    (fields.kind === "accept" ? !isDshOperationId(fields.assignmentId) : fields.assignmentId !== null)
-  ) {
-    throw new DispatchRecoveryError("DISPATCH_RECOVERY_JOURNAL_INVALID");
+    !isDshOperationId(fields.operationId)
+  ) throw invalid();
+  const common = { actorId: expectedActorId, offerId: fields.offerId, operationId: fields.operationId };
+  if (fields.kind === "accept" && isDshOperationId(fields.assignmentId)) {
+    return Object.freeze({ ...common, kind: "accept", assignmentId: fields.assignmentId });
   }
-  return Object.freeze({
-    actorId: fields.actorId,
-    offerId: fields.offerId,
-    kind: fields.kind,
-    operationId: fields.operationId,
-    assignmentId: fields.kind === "accept" ? (fields.assignmentId as string) : null,
-  });
+  if (fields.kind === "decline" && fields.assignmentId === null) {
+    return Object.freeze({ ...common, kind: "decline", assignmentId: null });
+  }
+  throw invalid();
 }
 
-function createDefaultRecoveryPort(): CaptainDispatchRecoveryPort {
-  const store = new Map<string, string>();
-  return Object.freeze({
-    async digest(value: string): Promise<string> {
-      if (!globalThis.crypto?.subtle) {
-        throw new DispatchRecoveryError("DISPATCH_RECOVERY_CRYPTO_UNAVAILABLE");
-      }
-      const bytes = await globalThis.crypto.subtle.digest("SHA-256", new TextEncoder().encode(value));
-      return Array.from(new Uint8Array(bytes), byte => byte.toString(16).padStart(2, "0")).join("");
-    },
-    async read(key: string): Promise<string | null> {
-      return store.get(key) ?? null;
-    },
-    async write(key: string, raw: string | null): Promise<void> {
-      if (raw === null) store.delete(key);
-      else store.set(key, raw);
-    },
-    lock<T>(key: string, action: () => Promise<T>, signal?: AbortSignal): Promise<T> {
-      return withNativeRecoveryLock("android", key, signal, action);
-    },
-  });
+function sameAttempt(a: PendingDispatchAttempt | null, b: PendingDispatchAttempt): boolean {
+  return a !== null && a.actorId === b.actorId && a.offerId === b.offerId && a.kind === b.kind &&
+    a.operationId === b.operationId && a.assignmentId === b.assignmentId;
 }
 
-type ActionOutcome =
-  | Readonly<{ kind: "none" }>
-  | Readonly<{ kind: "missing"; pendingRecovery: PendingDispatchAttempt | null }>
-  | Readonly<{ kind: "expired"; offerId: string; pendingRecovery: PendingDispatchAttempt | null }>
-  | Readonly<{ kind: "blocked"; pendingRecovery: PendingDispatchAttempt }>
-  | Readonly<{ kind: "settled"; offerId: string; expiresAt: number; feedback: string }>
-  | Readonly<{ kind: "rejected"; offerId: string; conflict: boolean }>;
+function matchesAssignment(attempt: PendingDispatchAttempt | null, assignment: CaptainActiveAssignment | null): boolean {
+  return attempt?.kind === "accept" && assignment !== null &&
+    assignment.assignmentId === attempt.assignmentId && assignment.offerId === attempt.offerId;
+}
 
-/** One verified presentation lifetime for Captain dispatch offers. Never retains
- * stale offer lists across visits, expiry, or denial, while preserving durable
- * operation identity for unknown-outcome settlement via @bthwani/recovery-lock.
- * DSH remains the sole dispatch authority. */
+/** One presentation and recovery lifetime. Only DSH reads can publish a
+ * current assignment or offers; a command receipt is not an assignment view.
+ * All same-actor observations and commands share the durable journal lock.
+ * Other devices remain subject to DSH's atomic command authority. */
 export function createCaptainDispatchAccess(
   standing: CaptainStanding,
   client: CaptainDispatchClient,
-  now?: () => number,
-  recovery?: CaptainDispatchRecoveryPort,
+  now: (() => number) | undefined,
+  recovery: CaptainDispatchRecoveryPort,
 ) {
   const expected = Object.freeze(captainStandingFrom(standing, standing.actorId));
   const readNow = now ?? Date.now;
-  const recoveryPort = recovery ?? createDefaultRecoveryPort();
   let snapshot: CaptainDispatchView = checking;
   const listeners = new Set<() => void>();
   const lifetime = createCaptainAccessLifetime(
-    () => {
-      // Presentation hides stale views on blur/suspend; durable unknown-outcome
-      // attempts remain in the locked recovery journal for exact replay.
-      publish(checking);
-    },
-    visit => {
-      void load(visit);
-    },
-    visit => {
-      void load(visit);
-    },
+    () => publish(checking),
+    visit => { void load(visit); },
+    visit => { void load(visit); },
     readNow,
   );
 
@@ -199,7 +174,7 @@ export function createCaptainDispatchAccess(
     for (const notify of listeners) notify();
   }
 
-  function currentExpiry(at: number) {
+  function currentExpiry(at: number): boolean {
     return Number.isSafeInteger(at) && lifetime.isLive(at);
   }
 
@@ -209,10 +184,14 @@ export function createCaptainDispatchAccess(
 
   function rejectRead() {
     lifetime.clearExpiry();
-    publish(Object.freeze({ kind: "unavailable" }));
+    publish(unavailable);
   }
 
   function publishReady(visit: object, next: Ready) {
+    if (!currentExpiry(next.expiresAt)) {
+      rejectRead();
+      return;
+    }
     lifetime.scheduleExpiry(visit, next.expiresAt, () => {
       if (snapshot !== next) return;
       publish(checking);
@@ -221,300 +200,193 @@ export function createCaptainDispatchAccess(
     publish(next);
   }
 
-  async function withJournal<R>(
-    signal: AbortSignal,
-    action: (generation: Readonly<{
-      attempt: PendingDispatchAttempt | null;
-      replace: (next: PendingDispatchAttempt | null) => Promise<void>;
-    }>) => Promise<R>,
-  ): Promise<R> {
-    const key = await deriveJournalKey(recoveryPort, expected.actorId);
+  async function withJournal<R>(signal: AbortSignal, action: (generation: Generation) => Promise<R>): Promise<R> {
+    const key = await deriveJournalKey(recovery, expected.actorId);
     const check = () => signal.throwIfAborted();
     check();
-    return recoveryPort.lock(
+    return recovery.lock(
       key,
       () =>
         withLockedRecoveryGeneration<PendingDispatchAttempt, R>(
           {
-            read: () => recoveryPort.read(key),
-            write: raw => recoveryPort.write(key, raw),
+            read: () => recovery.read(key),
+            write: raw => recovery.write(key, raw),
             capture: raw => parsePendingAttempt(raw, expected.actorId),
             encode: value => JSON.stringify(value),
             check,
             changed: () => new DispatchRecoveryError("DISPATCH_RECOVERY_CHANGED"),
             unconfirmed: () => new DispatchRecoveryError("DISPATCH_RECOVERY_UNCONFIRMED"),
           },
-          generation =>
-            action(
-              Object.freeze({
-                get attempt() {
-                  return generation.attempt;
-                },
-                replace: next => generation.replace(next, check),
-              }),
-            ),
+          async generation => {
+            const saved = generation.attempt;
+            if (saved && !sameAttempt(saved, await deriveDispatchAttempt(recovery, expected.actorId, saved.offerId, saved.kind))) {
+              throw new DispatchRecoveryError("DISPATCH_RECOVERY_IDENTITY_INVALID");
+            }
+            check();
+            return action(generation);
+          },
         ),
       signal,
     );
   }
 
-  function load(visit: object, feedback: string | null = null) {
+  async function readAssignment(signal: AbortSignal): Promise<AssignmentRead> {
+    const result = await client.getActiveAssignment(expected, signal);
+    signal.throwIfAborted();
+    const value = parseCaptainActiveAssignmentView(result.value, expected.actorId);
+    if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
+    return { assignment: value.assignment, expiresAt: result.expiresAt };
+  }
+
+  function ready(
+    assignment: CaptainActiveAssignment | null,
+    offers: readonly CaptainDispatchOffer[],
+    expiresAt: number,
+    pendingRecovery: PendingDispatchAttempt | null,
+    message: Message,
+  ): Ready {
+    return Object.freeze({
+      kind: "ready",
+      activeAssignment: assignment,
+      offers: assignment || pendingRecovery ? noOffers : offers,
+      expiresAt,
+      pendingRecovery,
+      actionFeedback: message.feedback ?? null,
+      actionError: message.error ?? null,
+    });
+  }
+
+  async function readProjection(
+    generation: Generation,
+    signal: AbortSignal,
+    observed?: AssignmentRead,
+    message: Message = {},
+  ): Promise<Ready> {
+    const first = observed ?? await readAssignment(signal);
+    let pending = generation.attempt;
+    if (matchesAssignment(pending, first.assignment)) {
+      await generation.replace(null);
+      pending = null;
+      message = { feedback: acceptedMessage };
+    }
+    if (first.assignment || pending) return ready(first.assignment, noOffers, first.expiresAt, pending, message);
+
+    const result = await client.listOffers(expected, signal);
+    signal.throwIfAborted();
+    const list = parseCaptainDispatchOfferList(result.value, expected.actorId);
+    if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_OFFER_LIST");
+    // These are separate owner reads, not one transactional snapshot. Recheck
+    // assignment after the offer read before publishing idle presentation.
+    const confirmed = await readAssignment(signal);
+    const ownerExpiry = Math.min(first.expiresAt, result.expiresAt, confirmed.expiresAt);
+    if (confirmed.assignment) return ready(confirmed.assignment, noOffers, ownerExpiry, null, message);
+    const offers = Object.freeze(list.items.filter(offer => currentExpiry(Date.parse(offer.expiresAt))));
+    const expiresAt = Math.min(ownerExpiry, ...offers.map(offer => Date.parse(offer.expiresAt)));
+    return ready(null, offers, expiresAt, null, message);
+  }
+
+  async function performCommand(command: Command, generation: Generation, signal: AbortSignal): Promise<Ready> {
+    const observed = await readAssignment(signal);
+    const saved = generation.attempt;
+    if (matchesAssignment(saved, observed.assignment)) return readProjection(generation, signal, observed);
+
+    let attempt: PendingDispatchAttempt;
+    let admittedUntil = observed.expiresAt;
+    if (command.kind === "recover") {
+      if (!saved || !sameAttempt(saved, command.attempt)) return readProjection(generation, signal, observed);
+      attempt = saved;
+    } else {
+      if (saved || observed.assignment) return readProjection(generation, signal, observed);
+      const fresh = await readProjection(generation, signal, observed);
+      const offer = fresh.offers.find(item => item.offerId === command.offerId);
+      if (!offer || fresh.activeAssignment || fresh.pendingRecovery || !currentExpiry(fresh.expiresAt)) return fresh;
+      admittedUntil = fresh.expiresAt;
+      attempt = await deriveDispatchAttempt(recovery, expected.actorId, offer.offerId, command.kind);
+      if (!currentExpiry(admittedUntil)) return readProjection(generation, signal);
+      await generation.replace(attempt);
+    }
+
+    await generation.confirm();
+    signal.throwIfAborted();
+    if (!currentExpiry(admittedUntil)) {
+      // A fresh identity has not been dispatched; a recovery identity may have.
+      if (command.kind !== "recover") await generation.replace(null);
+      return readProjection(generation, signal);
+    }
+
+    let outcome: "assigned" | "replayed" | "declined" | "unknown" = "unknown";
+    let error: unknown;
+    try {
+      if (attempt.kind === "accept") {
+        const result = await client.acceptOffer(expected, attempt.offerId, attempt.assignmentId, attempt.operationId, signal);
+        signal.throwIfAborted();
+        if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_ACCEPT_RECEIPT");
+        const receipt = parseAcceptDispatchOfferReceipt(result.value, expected.actorId, attempt.offerId, attempt.assignmentId);
+        outcome = receipt.state === "ASSIGNED" ? "assigned" : "replayed";
+      } else {
+        const result = await client.declineOffer(expected, attempt.offerId, attempt.operationId, signal);
+        signal.throwIfAborted();
+        if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_DECLINE_RECEIPT");
+        parseDeclineDispatchOfferReceipt(result.value, expected.actorId, attempt.offerId);
+        outcome = "declined";
+      }
+    } catch (failure) {
+      signal.throwIfAborted();
+      error = failure;
+    }
+
+    // Never republish the pre-command view. If this read fails, the journal
+    // survives and the lifetime withdraws presentation until a verified read.
+    const after = await readAssignment(signal);
+    if (matchesAssignment(attempt, after.assignment)) return readProjection(generation, signal, after);
+
+    if (outcome === "replayed" || outcome === "declined") {
+      await generation.replace(null);
+      return readProjection(generation, signal, after, {
+        feedback: outcome === "declined" ? "تم التحقق من رفض العرض." : "تم التحقق من نتيجة عملية الإسناد الأصلية.",
+      });
+    }
+    // Only the exact owner wire conflict, followed by current actor readback,
+    // settles a refusal. A local error or revoked session is not that proof.
+    const refusal = settleDshOwnerRefusal(error, after.expiresAt);
+    if (refusal?.status === 409 && refusal.code === "DISPATCH_CONFLICT" && currentExpiry(refusal.settledExpiresAt ?? NaN)) {
+      await generation.replace(null);
+      return readProjection(generation, signal, after, { error: "رفض المالك العملية لتغير حالة العرض أو الإسناد." });
+    }
+    // A fresh ASSIGNED receipt without matching readback is not a verified
+    // active mission. Preserve the exact identity, including for replay.
+    return readProjection(generation, signal, after, { error: unknownMessage });
+  }
+
+  function run(visit: object, command?: Command) {
     return lifetime.run(visit, {
       timeout: 20_000,
       start() {
-        const prior = getSnapshot();
-        if (prior.kind === "ready") {
-          publishReady(visit, Object.freeze({ ...prior, refreshing: true, actionError: null }));
-        } else {
-          lifetime.clearExpiry();
-          publish(checking);
-        }
+        lifetime.clearExpiry();
+        publish(checking);
       },
-      async task(signal) {
-        let pendingRecovery = await withJournal(signal, async generation => generation.attempt);
-        signal.throwIfAborted();
-        let activeAssignment: CaptainActiveAssignment | null = null;
-        let earliestExpiry = Number.POSITIVE_INFINITY;
-        if (typeof client.getActiveAssignment === "function") {
-          const activeResult = await client.getActiveAssignment(expected, signal);
-          signal.throwIfAborted();
-          const parsedActive = parseCaptainActiveAssignmentView(activeResult.value, expected.actorId);
-          if (!currentExpiry(activeResult.expiresAt)) {
-            throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
-          }
-          earliestExpiry = Math.min(earliestExpiry, activeResult.expiresAt);
-          activeAssignment = parsedActive.assignment;
-        }
-        if (activeAssignment !== null) {
-          if (pendingRecovery?.kind === "accept" && pendingRecovery.assignmentId === activeAssignment.assignmentId) {
-            await withJournal(signal, async generation => {
-              if (generation.attempt?.assignmentId === activeAssignment!.assignmentId) {
-                await generation.replace(null);
-              }
-            });
-            pendingRecovery = null;
-          }
-          return {
-            activeAssignment,
-            offers: Object.freeze([]) as readonly CaptainDispatchOffer[],
-            expiresAt: earliestExpiry,
-            pendingRecovery,
-          };
-        }
-        const result = await client.listOffers(expected, signal);
-        signal.throwIfAborted();
-        const parsed = parseCaptainDispatchOfferList(result.value, expected.actorId);
-        if (!currentExpiry(result.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_OFFER_LIST");
-        return {
-          activeAssignment: null,
-          offers: parsed.items,
-          expiresAt: Math.min(earliestExpiry, result.expiresAt),
-          pendingRecovery,
-        };
-      },
-      success(next) {
-        if (!currentExpiry(next.expiresAt)) {
-          rejectRead();
-          return;
-        }
-        publishReady(
-          visit,
-          Object.freeze({
-            kind: "ready",
-            activeAssignment: next.activeAssignment,
-            offers: next.offers,
-            expiresAt: next.expiresAt,
-            refreshing: false,
-            actingOfferId: null,
-            pendingRecovery: next.pendingRecovery,
-            actionFeedback: feedback,
-            actionError: null,
-          }),
-        );
-      },
+      task: signal => withJournal(signal, generation =>
+        command ? performCommand(command, generation, signal) : readProjection(generation, signal)),
+      success: next => publishReady(visit, next),
       failure: rejectRead,
       timeoutReached: rejectRead,
     });
   }
 
-  function executeAction(targetOfferId: string | null, requestedKind: "accept" | "decline" | "recover") {
+  function load(visit: object) {
+    return run(visit);
+  }
+
+  function executeAction(kind: "accept" | "decline" | "recover", offerId?: string) {
     const visit = lifetime.capture();
     const prior = getSnapshot();
-    if (!visit || prior.kind !== "ready" || prior.actingOfferId !== null || lifetime.busy()) return;
-    if (requestedKind !== "recover" && prior.activeAssignment !== null) return;
-    if (requestedKind === "recover" && prior.pendingRecovery === null) return;
-    if (requestedKind !== "recover" && targetOfferId === null) return;
-    const busyOfferId = requestedKind === "recover" ? prior.pendingRecovery!.offerId : targetOfferId!;
-    let persistedAttempt: PendingDispatchAttempt | null = prior.pendingRecovery;
-
-    void lifetime.run(visit, {
-      timeout: 20_000,
-      start() {
-        publishReady(visit, Object.freeze({ ...prior, actingOfferId: busyOfferId, actionFeedback: null, actionError: null }));
-      },
-      async task(signal): Promise<ActionOutcome> {
-        return withJournal(signal, async generation => {
-          const existing = generation.attempt;
-          let attempt: PendingDispatchAttempt;
-
-          if (requestedKind === "recover") {
-            if (!existing) return Object.freeze({ kind: "none" } as const);
-            attempt = existing;
-          } else if (existing !== null) {
-            if (existing.offerId !== targetOfferId || existing.kind !== requestedKind) {
-              persistedAttempt = existing;
-              return Object.freeze({ kind: "blocked", pendingRecovery: existing } as const);
-            }
-            // Reuse the exact persisted identity even if the offer has since expired
-            // or disappeared from open_dispatch_offers; DSH settles replay authoritatively.
-            attempt = existing;
-          } else {
-            const target = prior.offers.find(o => o.offerId === targetOfferId);
-            if (!target) return Object.freeze({ kind: "missing", pendingRecovery: null } as const);
-            const offerExpiry = Date.parse(target.expiresAt);
-            if (!Number.isFinite(offerExpiry) || offerExpiry <= readNow()) {
-              return Object.freeze({ kind: "expired", offerId: target.offerId, pendingRecovery: null } as const);
-            }
-            attempt = await deriveDispatchAttempt(recoveryPort, expected.actorId, target.offerId, requestedKind);
-            await generation.replace(attempt);
-          }
-
-          persistedAttempt = attempt;
-
-          try {
-            if (attempt.kind === "accept") {
-              const res = await client.acceptOffer(expected, attempt.offerId, attempt.assignmentId!, attempt.operationId, signal);
-              if (!currentExpiry(res.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_ACCEPT_RECEIPT");
-              await generation.replace(null);
-              persistedAttempt = null;
-              return Object.freeze({
-                kind: "settled",
-                offerId: attempt.offerId,
-                expiresAt: res.expiresAt,
-                feedback: "تم قبول العرض وإسناد المهمة بنجاح.",
-              } as const);
-            }
-            const res = await client.declineOffer(expected, attempt.offerId, attempt.operationId, signal);
-            if (!currentExpiry(res.expiresAt)) throw new DshPublicError(502, "INVALID_DISPATCH_DECLINE_RECEIPT");
-            await generation.replace(null);
-            persistedAttempt = null;
-            return Object.freeze({
-              kind: "settled",
-              offerId: attempt.offerId,
-              expiresAt: res.expiresAt,
-              feedback: "تم رفض العرض.",
-            } as const);
-          } catch (error) {
-            const definitive =
-              error instanceof DshPublicError && (error.status === 400 || error.status === 403 || error.status === 409);
-            if (definitive) {
-              await generation.replace(null);
-              persistedAttempt = null;
-              return Object.freeze({
-                kind: "rejected",
-                offerId: attempt.offerId,
-                conflict: error.status === 409,
-              } as const);
-            }
-            throw error;
-          }
-        });
-      },
-      success(outcome) {
-        if (outcome.kind === "none" || outcome.kind === "missing") {
-          publishReady(
-            visit,
-            Object.freeze({
-              ...prior,
-              actingOfferId: null,
-              pendingRecovery: outcome.kind === "missing" ? outcome.pendingRecovery : null,
-            }),
-          );
-          return;
-        }
-        if (outcome.kind === "expired") {
-          publishReady(
-            visit,
-            Object.freeze({
-              ...prior,
-              offers: prior.offers.filter(o => o.offerId !== outcome.offerId),
-              actingOfferId: null,
-              pendingRecovery: outcome.pendingRecovery,
-              actionFeedback: null,
-              actionError: "انتهت صلاحية هذا العرض ولم يعد قابلًا للتنفيذ.",
-            }),
-          );
-          return;
-        }
-        if (outcome.kind === "blocked") {
-          publishReady(
-            visit,
-            Object.freeze({
-              ...prior,
-              actingOfferId: null,
-              pendingRecovery: outcome.pendingRecovery,
-              actionFeedback: null,
-              actionError: "توجد عملية إسناد معلقة بنتيجة غير مؤكدة. يجب التحقق منها واستكمالها أولًا قبل بدء عملية أخرى.",
-            }),
-          );
-          return;
-        }
-        if (outcome.kind === "rejected") {
-          publishReady(
-            visit,
-            Object.freeze({
-              ...prior,
-              offers: outcome.conflict ? prior.offers.filter(o => o.offerId !== outcome.offerId) : prior.offers,
-              actingOfferId: null,
-              pendingRecovery: null,
-              actionFeedback: null,
-              actionError: outcome.conflict
-                ? "لم يعد هذا العرض متاحًا (انتهت صلاحيته أو أُسند لكابتن آخر)."
-                : "تعذر تنفيذ العملية حاليًا. حاول مرة أخرى.",
-            }),
-          );
-          return;
-        }
-        publishReady(
-          visit,
-          Object.freeze({
-            kind: "ready",
-            activeAssignment: prior.activeAssignment,
-            offers: prior.offers.filter(o => o.offerId !== outcome.offerId),
-            expiresAt: Math.min(prior.expiresAt, outcome.expiresAt),
-            refreshing: false,
-            actingOfferId: null,
-            pendingRecovery: null,
-            actionFeedback: outcome.feedback,
-            actionError: null,
-          }),
-        );
-      },
-      failure() {
-        publishReady(
-          visit,
-          Object.freeze({
-            ...prior,
-            actingOfferId: null,
-            pendingRecovery: persistedAttempt,
-            actionFeedback: null,
-            actionError: "تعذر تأكيد نتيجة العملية لدى الخادم. أعد المحاولة لاستكمال التحقق بنفس الهوية.",
-          }),
-        );
-      },
-      timeoutReached() {
-        publishReady(
-          visit,
-          Object.freeze({
-            ...prior,
-            actingOfferId: null,
-            pendingRecovery: persistedAttempt,
-            actionFeedback: null,
-            actionError: "انتهت مهلة الاتصال بالخادم. استكمل التحقق من العملية المعلقة للتأكد من النتيجة.",
-          }),
-        );
-      },
-    });
+    if (!visit || lifetime.busy() || prior.kind !== "ready") return;
+    if (kind === "recover") {
+      if (prior.pendingRecovery) void run(visit, { kind, attempt: prior.pendingRecovery });
+      return;
+    }
+    if (prior.activeAssignment || prior.pendingRecovery || !offerId || !prior.offers.some(offer => offer.offerId === offerId)) return;
+    void run(visit, { kind, offerId });
   }
 
   return {
@@ -522,23 +394,15 @@ export function createCaptainDispatchAccess(
     getServerSnapshot: () => checking,
     subscribe(listener: () => void) {
       listeners.add(listener);
-      return () => {
-        listeners.delete(listener);
-      };
+      return () => { listeners.delete(listener); };
     },
     focus: lifetime.focus,
     refresh() {
       const visit = lifetime.capture();
       if (visit) void load(visit);
     },
-    accept(offerId: string) {
-      executeAction(offerId, "accept");
-    },
-    decline(offerId: string) {
-      executeAction(offerId, "decline");
-    },
-    recover() {
-      executeAction(null, "recover");
-    },
+    accept(offerId: string) { executeAction("accept", offerId); },
+    decline(offerId: string) { executeAction("decline", offerId); },
+    recover() { executeAction("recover"); },
   };
 }
