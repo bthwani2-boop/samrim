@@ -41,11 +41,12 @@ function parseXml(source: string, counts: { nodes: number; text: number }): XmlN
     counts.nodes++;
     if (counts.nodes > xmlNodeLimit || stack.length >= xmlDepthLimit) fail("XLSX_LIMIT");
     const node: XmlNode = { name: tag.name, attributes: tag.attributes, children: [], text: "" };
-    if (stack.length === 0) {
+    const parent = stack.at(-1);
+    if (!parent) {
       if (root) fail("XLSX_FORMAT");
       root = node;
     } else {
-      stack[stack.length - 1]!.children.push(node);
+      parent.children.push(node);
     }
     stack.push(node);
   });
@@ -53,7 +54,8 @@ function parseXml(source: string, counts: { nodes: number; text: number }): XmlN
   parser.on("text", text => {
     counts.text += text.length;
     if (counts.text > xmlTextLimit) fail("XLSX_LIMIT");
-    if (stack.length) stack[stack.length - 1]!.text += text;
+    const top = stack.at(-1);
+    if (top) top.text += text;
     else if (text.trim() !== "") fail("XLSX_FORMAT");
   });
   try {
@@ -80,6 +82,18 @@ function onlyChild(node: XmlNode, name: string, required = true): XmlNode | unde
   const matches = children(node, name);
   if (matches.length > 1 || (required && matches.length !== 1)) fail("XLSX_FORMAT");
   return matches[0];
+}
+
+function requiredChild(node: XmlNode, name: string): XmlNode {
+  const match = onlyChild(node, name, true);
+  if (!match) fail("XLSX_FORMAT");
+  return match;
+}
+
+function requiredXmlPart(xmlParts: ReadonlyMap<string, XmlNode>, path: string): XmlNode {
+  const part = xmlParts.get(path);
+  if (!part) fail("XLSX_FORMAT");
+  return part;
 }
 
 function attribute(node: XmlNode, name: string): string | undefined {
@@ -174,9 +188,8 @@ function sharedStrings(root: XmlNode | undefined): string[] {
       if (child.name === "t") pieces.push(textValue(child));
       else if (child.name === "r") {
         noUnknownChildren(child, new Set(["rPr", "t"]));
-        const texts = children(child, "t");
-        if (texts.length !== 1) fail("XLSX_FORMAT");
-        pieces.push(textValue(texts[0]!));
+        const textNode = requiredChild(child, "t");
+        pieces.push(textValue(textNode));
       } else fail("XLSX_FORMAT");
     }
     return pieces.join("");
@@ -190,9 +203,8 @@ function inlineString(node: XmlNode): string {
     if (child.name === "t") pieces.push(textValue(child));
     else if (child.name === "r") {
       noUnknownChildren(child, new Set(["rPr", "t"]));
-      const texts = children(child, "t");
-      if (texts.length !== 1) fail("XLSX_FORMAT");
-      pieces.push(textValue(texts[0]!));
+      const textNode = requiredChild(child, "t");
+      pieces.push(textValue(textNode));
     } else fail("XLSX_FORMAT");
   }
   return pieces.join("");
@@ -202,7 +214,7 @@ function worksheetRecords(root: XmlNode, strings: readonly string[]): CatalogImp
   if (root.name !== "worksheet") fail("XLSX_FORMAT");
   const allowedSheetChildren = new Set(["dimension", "sheetViews", "sheetFormatPr", "cols", "sheetData", "autoFilter", "pageMargins", "pageSetup", "headerFooter"]);
   noUnknownChildren(root, allowedSheetChildren);
-  const data = onlyChild(root, "sheetData")!;
+  const data = requiredChild(root, "sheetData");
   noUnknownChildren(data, new Set(["row"]));
   if (data.children.length < 2) fail("XLSX_HEADER");
   if (data.children.length > 5001) fail("XLSX_LIMIT");
@@ -220,9 +232,10 @@ function worksheetRecords(root: XmlNode, strings: readonly string[]): CatalogImp
       const ref = attribute(cell, "r");
       const match = ref?.match(/^([A-Z]{1,3})([1-9][0-9]*)$/u);
       const cellRow = match ? Number(match[2]) : NaN;
-      if (!match || cellRow !== row) fail("XLSX_FORMAT");
+      const colLetters = match?.[1];
+      if (!match || !colLetters || cellRow !== row) fail("XLSX_FORMAT");
       let column = 0;
-      for (const char of match[1]!) column = column * 26 + char.charCodeAt(0) - 64;
+      for (const char of colLetters) column = column * 26 + char.charCodeAt(0) - 64;
       if (column < 1 || column > 3 || seen.has(column)) fail("XLSX_FORMAT");
       seen.add(column);
       const type = attribute(cell, "t") ?? "n";
@@ -238,8 +251,9 @@ function worksheetRecords(root: XmlNode, strings: readonly string[]): CatalogImp
         if (type === "s") {
           if (!/^(0|[1-9][0-9]*)$/u.test(value)) fail("XLSX_FORMAT");
           const index = Number(value);
-          if (!Number.isSafeInteger(index) || index >= strings.length) fail("XLSX_FORMAT");
-          cells[column - 1] = strings[index]!;
+          const shared = strings[index];
+          if (!Number.isSafeInteger(index) || shared === undefined) fail("XLSX_FORMAT");
+          cells[column - 1] = shared;
         } else if (type === "n" || type === "str") {
           cells[column - 1] = value;
         } else fail("XLSX_FORMAT");
@@ -248,7 +262,7 @@ function worksheetRecords(root: XmlNode, strings: readonly string[]): CatalogImp
     records.push({ row, cells });
   }
   const header = records.shift();
-  if (!header || header.row !== 1 || header.cells.length !== 3 ||
+  if (header?.row !== 1 || header.cells.length !== 3 ||
       header.cells[0] !== "name" || header.cells[1] !== "price_yer" || header.cells[2] !== "stock_units") fail("XLSX_HEADER");
   if (records.length === 0) fail("XLSX_HEADER");
   return records;
@@ -257,10 +271,10 @@ function worksheetRecords(root: XmlNode, strings: readonly string[]): CatalogImp
 function validateWorkbook(root: XmlNode, rels: readonly Relationship[]): string {
   if (root.name !== "workbook") fail("XLSX_FORMAT");
   noUnknownChildren(root, new Set(["fileVersion", "workbookPr", "bookViews", "sheets", "calcPr"]));
-  const sheets = onlyChild(root, "sheets")!;
+  const sheets = requiredChild(root, "sheets");
   noUnknownChildren(sheets, new Set(["sheet"]));
-  if (sheets.children.length !== 1) fail("XLSX_FORMAT");
-  const sheet = sheets.children[0]!;
+  const sheet = sheets.children[0];
+  if (sheets.children.length !== 1 || !sheet) fail("XLSX_FORMAT");
   const sheetId = attribute(sheet, "r:id");
   if (!sheetId || (attribute(sheet, "state") !== undefined && attribute(sheet, "state") !== "visible")) fail("XLSX_FORMAT");
   const worksheetTarget = relationshipTarget(rels, "worksheet", true);
@@ -347,14 +361,14 @@ export async function previewCatalogXlsx(
     }
 
     const fileNames = new Set(entries.keys());
-    packageContentTypes(xmlParts.get("[Content_Types].xml")!, fileNames);
-    const rootRels = relationships(xmlParts.get("_rels/.rels")!, new Set(["officeDocument", "core-properties", "extended-properties"]));
+    packageContentTypes(requiredXmlPart(xmlParts, "[Content_Types].xml"), fileNames);
+    const rootRels = relationships(requiredXmlPart(xmlParts, "_rels/.rels"), new Set(["officeDocument", "core-properties", "extended-properties"]));
     validateRootRelationships(rootRels);
     for (const [type, path] of [["core-properties", "docProps/core.xml"], ["extended-properties", "docProps/app.xml"]] as const) {
       if ((relationshipTarget(rootRels, type) !== undefined) !== entries.has(path)) fail("XLSX_FORMAT");
     }
-    const workbookRels = relationships(xmlParts.get("xl/_rels/workbook.xml.rels")!, new Set(["worksheet", "sharedStrings", "styles", "theme"]));
-    workbookSheetPath = validateWorkbook(xmlParts.get("xl/workbook.xml")!, workbookRels);
+    const workbookRels = relationships(requiredXmlPart(xmlParts, "xl/_rels/workbook.xml.rels"), new Set(["worksheet", "sharedStrings", "styles", "theme"]));
+    workbookSheetPath = validateWorkbook(requiredXmlPart(xmlParts, "xl/workbook.xml"), workbookRels);
     if (!entries.has(workbookSheetPath) || !xmlParts.has(workbookSheetPath)) fail("XLSX_FORMAT");
     const worksheets = [...entries.keys()].filter(path => /^xl\/worksheets\/sheet[1-9][0-9]*\.xml$/u.test(path));
     if (worksheets.length !== 1 || worksheets[0] !== workbookSheetPath) fail("XLSX_FORMAT");
@@ -367,7 +381,7 @@ export async function previewCatalogXlsx(
     if ((sharedPath !== undefined) !== entries.has("xl/sharedStrings.xml")) fail("XLSX_FORMAT");
     if ((stylesTarget !== undefined) !== entries.has("xl/styles.xml") || (themeTarget !== undefined) !== entries.has("xl/theme/theme1.xml")) fail("XLSX_FORMAT");
     const strings = sharedStrings(sharedPath ? xmlParts.get(sharedPath) : undefined);
-    const records = worksheetRecords(xmlParts.get(workbookSheetPath)!, strings);
+    const records = worksheetRecords(requiredXmlPart(xmlParts, workbookSheetPath), strings);
     check();
     return previewCatalogRecords(records);
   } catch (cause) {

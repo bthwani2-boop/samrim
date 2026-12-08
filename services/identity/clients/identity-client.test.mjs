@@ -958,7 +958,6 @@ test("background cancellation cannot discard an acknowledged persistent rotation
   const controller = new AbortController();
   const refresh = Buffer.alloc(32, 35).toString("base64url");
   const newer = Buffer.alloc(32, 36).toString("base64url");
-  const context = familyContext();
   const rotated = { ...admission(), familyId, refreshToken: newer, refreshExpiresAt: expires() };
   let prepared = false;
   let committed = null;
