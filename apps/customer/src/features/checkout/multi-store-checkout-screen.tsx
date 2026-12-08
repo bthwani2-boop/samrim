@@ -1,4 +1,4 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { Pressable, ScrollView, Text } from "react-native";

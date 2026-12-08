@@ -13,7 +13,7 @@ const app = "apps/customer/";
 const inputs = [
   "governance/platform.md",
   "packages/design-system/package.json",
-  "packages/tamagui-config/package.json",
+  "packages/expo-experience/package.json",
   "apps/control-panel/package.json",
   "apps/control-panel/next.config.mjs",
   ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
@@ -202,7 +202,7 @@ test("actual Metro configs keep shared source watch coverage without crawling th
 test("appearance requires the shared factory, persistent key and native storage", () => {
   for (const [change, expected] of [
     [text => "/*\n" + text + "\n*/\nexport default null;", /shared appearance owner/],
-    [replace('from "@bthwani/tamagui-config/appearance"', 'from "./other"'), /shared appearance owner/],
+    [replace('from "@bthwani/expo-experience/appearance"', 'from "./other"'), /shared appearance owner/],
     [replace("export default createMobileAppearanceRoot(", "export default other("), /shared appearance owner/],
     [replace('"bthwani.stage4.customer.theme"', '"other"'), /preference key changed/],
     [replace('from "expo-secure-store"', 'from "./other"'), /persistent native appearance storage/],
@@ -227,7 +227,7 @@ test("package and route admission rejects missing or duplicated owners", () => {
     [pkg => { pkg.dependencies.expo = null; }, /missing native renderer/],
     [pkg => { pkg.dependencies["react-native"] = null; }, /missing native renderer/],
     [pkg => { pkg.dependencies["expo-router"] = null; }, /missing native renderer/],
-    [pkg => { pkg.dependencies["@bthwani/tamagui-config"] = "other"; }, /Expected values/],
+    [pkg => { pkg.dependencies["@bthwani/expo-experience"] = "other"; }, /Expected values/],
   ]) json(app + "package.json", change, expected);
   for (const [path, action, expected] of [
     ["app/(tabs)/index.tsx", "delete", /Missing app entry/],
@@ -262,9 +262,9 @@ test("shared presentation and Operator owners reject retired exports and paths",
   for (const [path, change, expected] of [
     ["packages/design-system/package.json", pkg => { pkg.exports["./theme"] = "other"; }, /Expected values/],
     ["packages/design-system/package.json", pkg => { pkg.exports["./web/css-projection"] = "other"; }, /Expected values/],
-    ["packages/tamagui-config/package.json", pkg => { pkg.exports["./appearance"] = "other"; }, /Expected values/],
-    ["packages/tamagui-config/package.json", pkg => { pkg.exports["./preview"] = "other"; }, /Retired presentation probe/],
-    ["packages/tamagui-config/package.json", pkg => { pkg.dependencies["@bthwani/design-system"] = "other"; }, /Expected values/],
+    ["packages/expo-experience/package.json", pkg => { pkg.exports["./appearance"] = "other"; }, /Expected values/],
+    ["packages/expo-experience/package.json", pkg => { pkg.exports["./preview"] = "other"; }, /Retired presentation probe/],
+    ["packages/expo-experience/package.json", pkg => { pkg.dependencies["@bthwani/design-system"] = "other"; }, /Expected values/],
     ["apps/control-panel/package.json", pkg => { pkg.name = "other"; }, /Expected values/],
     ["apps/control-panel/package.json", pkg => { pkg.private = false; }, /Expected values/],
     ["apps/control-panel/package.json", pkg => { delete pkg.dependencies.antd; }, /Operator renderer dependencies missing/],
@@ -364,7 +364,7 @@ test("Customer CSR retains every existing route title without server metadata or
   }
   assert.ok(!existsSync(join(folder, "+html.tsx")));
   assert.ok(!existsSync(join(folder, "+middleware.ts")));
-  assert.ok(!existsSync(join(root, "packages/tamagui-config/src/web-document.tsx")));
+  assert.ok(!existsSync(join(root, "packages/expo-experience/src/web-document.tsx")));
 });
 
 test("Merchant SPA routes retain their client titles without server metadata or middleware", () => {

@@ -23,7 +23,7 @@ samrim/
 │   └── wlt/
 ├── packages/
 │   ├── design-system/
-│   ├── tamagui-config/
+│   ├── expo-experience/
 │   ├── device-readiness/
 │   └── http-json/
 ├── governance/
@@ -82,7 +82,7 @@ The native workspace, owner manifests and actual tool configuration remain the e
 | services/{identity,dsh,wlt}/ | Three canonical business-service source owners |
 | apps/{customer,merchant,captain,control-panel}/ | Four actor presentation hosts; control-panel is Operator |
 | packages/design-system/ | Authored brand and semantic color source with reproducible browser CSS projection |
-| packages/tamagui-config/ | Expo renderer configuration and minimal native appearance controller consuming brand semantics |
+| packages/expo-experience/ | Shared Expo/React Native experience foundation (appearance, navigation, notifications, interaction) consuming brand semantics |
 | packages/device-readiness/ | Shared technical device and route-readiness behavior |
 | packages/http-json/ | Shared domain-neutral HTTP/JSON transport mechanics |
 | packages/<purpose>/ | Domain-neutral public source with actual multi-owner consumers; no business-owner dependency |
@@ -188,7 +188,7 @@ Prefer a flat feature when related files are easy to discover and change togethe
 - App-local src/components/ and src/providers/ are optional, justified by reuse. Prefer feature locality; avoid feature cycles. Actual cross-app reuse belongs to a domain-neutral package with a private manifest, explicit public exports and at least two actual source-owner consumers.
 - Operator route composition is apps/control-panel/app/(workspace)/. Owner-facing clients belong to the corresponding service public clients; application source composes presentation and uses the original owner contracts. Under [direct owner access](governance/architecture.md#cross-owner-consistency-and-boundaries), Next app/api/ and Expo +api.ts business/session forwarding handlers are transitional removal debt, not legal placement for new or expanded BFF capabilities. Transfer protections and consumers before deleting existing routes and associated server transport; no renamed relay, app-private owner SDK, or Expo import of Operator server source.
 - Apps import their own code and approved public package/owner client exports only. No bare app-package imports, app-to-app private paths, relative escapes, private backend/database/contracts/clients subpaths, private renderer imports or computed-import bypasses. Shared packages do not become business engines.
-- Brand roles originate in design-system; Expo consumes through tamagui-config, Operator through Ant Design projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro tooling remains the owner of resolved configuration.
+- Brand roles originate in design-system; Expo consumes through expo-experience, Operator through Ant Design projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro tooling remains the owner of resolved configuration.
 
 Use existing [application boundaries](tools/mobile/verify-application-boundaries.mjs) and [registered app identity](tools/mobile/verify-app-identity.mjs) checks. The application boundary guard uses native Babel AST analysis and owner package exports; its source and directory coverage includes untracked authored source but is not complete dynamic dependency, binary or runtime authorization proof.
 

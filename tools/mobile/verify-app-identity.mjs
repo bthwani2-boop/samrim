@@ -62,7 +62,8 @@ const retiredPaths = [
 	"packages/design-system/src/theme",
 	"packages/design-system/src/native",
 	"packages/design-system/src/semantics/studio-palette.ts",
-	"packages/tamagui-config/src/preview.tsx",
+	"packages/expo-experience/src/preview.tsx",
+	"packages/tamagui-config",
 	"tools/mobile/create-bthwani-metro-config.cjs",
 ];
 
@@ -300,7 +301,7 @@ function verifyAppearance(source, name) {
 	const body = statements(source);
 	const binding = namedImport(
 		body,
-		"@bthwani/tamagui-config/appearance",
+		"@bthwani/expo-experience/appearance",
 		"createMobileAppearanceRoot",
 	);
 	const secureStore = body
@@ -373,7 +374,7 @@ function verifyMobile(read, name, checkout) {
 	const pkg = read.json(base + "/package.json");
 	assert.equal(pkg.name, "@bthwani/" + name);
 	assert.equal(pkg.private, true);
-	assert.equal(pkg.dependencies["@bthwani/tamagui-config"], "workspace:*");
+	assert.equal(pkg.dependencies["@bthwani/expo-experience"], "workspace:*");
 	assert.ok(
 		pkg.dependencies.expo &&
 			pkg.dependencies["react-native"] &&
@@ -412,7 +413,7 @@ function verifyMobile(read, name, checkout) {
 
 function verifySharedOwners(read) {
 	const design = read.json("packages/design-system/package.json");
-	const renderer = read.json("packages/tamagui-config/package.json");
+	const renderer = read.json("packages/expo-experience/package.json");
 	assert.equal(design.exports["./theme"], "./src/semantics/themes.ts");
 	assert.equal(
 		design.exports["./web/css-projection"],

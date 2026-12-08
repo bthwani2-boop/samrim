@@ -188,7 +188,7 @@ test("native workspace admission rejects missing local dependency owners", t => 
 test("native workspace admission rejects misdirected local dependency links", t => {
   const base = workspaceFixture(t);
   const lock = readFileSync(join(base, "pnpm-lock.yaml"), "utf8");
-  const changed = lock.replace("link:../../packages/http-json", "link:../../packages/tamagui-config");
+  const changed = lock.replace("link:../../packages/http-json", "link:../../packages/expo-experience");
   assert.notEqual(changed, lock);
   put(base, "pnpm-lock.yaml", changed);
   assert.throws(() => verifyWorkspace(base), /Missing or mismatched native workspace dependency: .*@bthwani\/http-json/);

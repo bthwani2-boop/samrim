@@ -1,10 +1,10 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { NotificationKind } from "@bthwani/dsh";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { NotificationInboxPanel } from "@bthwani/expo-experience/notification-inbox";
+import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/expo-experience/notification-inbox-state";
+import { DeviceNotificationSettings } from "@bthwani/expo-experience/notification-settings";
 import { createIdentityExpiryClock } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { NotificationInboxPanel } from "@bthwani/tamagui-config/notification-inbox";
-import { createNotificationInbox, emptyNotificationInbox, type InboxState } from "@bthwani/tamagui-config/notification-inbox-state";
-import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, ScrollView, Text } from "react-native";

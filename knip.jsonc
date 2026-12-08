@@ -18,8 +18,6 @@
   },
   "ignore": [
     // Type declaration for the CJS Expo config helper.
-    "tools/mobile/define-bthwani-expo-app.d.cts",
-    // Metro resolves the native override from "./animations".
-    "packages/tamagui-config/src/animations.native.ts"
+    "tools/mobile/define-bthwani-expo-app.d.cts"
   ]
 }

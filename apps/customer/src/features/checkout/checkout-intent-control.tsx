@@ -1,5 +1,5 @@
 import type { CustomerCheckoutIntentReceipt, CustomerCheckoutReviewInput } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";

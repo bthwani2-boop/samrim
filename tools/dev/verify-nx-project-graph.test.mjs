@@ -182,7 +182,7 @@ test("shared HTTP JSON source selects the complete owner and application consume
   // The shared deadline now has two additional direct package consumers.
   // Keep the expectation independent of Nx's affected output, including the
   // owner Go checks and excluding the unrelated design-system test target.
-  const sharedConsumers = ["@bthwani/device-readiness", "@bthwani/tamagui-config"];
+  const sharedConsumers = ["@bthwani/device-readiness", "@bthwani/expo-experience"];
   expectAffected([["packages/http-json/src/index.ts", [
     ...surfaces, ...sharedConsumers, "@bthwani/dsh", "@bthwani/http-json", "@bthwani/identity", "@bthwani/wlt", ...goProjects,
   ]]]);
@@ -208,10 +208,8 @@ test("design verification follows all direct renderer and manifest consumers", (
     "apps/control-panel/app/layout.tsx",
     "apps/control-panel/src/providers/operator-appearance-provider.tsx",
     "apps/control-panel/src/providers/operator-theme.ts",
-    "packages/tamagui-config/src/index.ts",
-    "packages/tamagui-config/src/appearance.tsx",
-    "packages/tamagui-config/src/animations.ts",
-    "packages/tamagui-config/src/animations.native.ts",
+    "packages/expo-experience/src/index.ts",
+    "packages/expo-experience/src/appearance.tsx",
     "apps/customer/package.json",
     "apps/merchant/package.json",
     "apps/captain/package.json",

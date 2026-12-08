@@ -1,5 +1,5 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";

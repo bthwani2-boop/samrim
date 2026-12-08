@@ -1,4 +1,4 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";

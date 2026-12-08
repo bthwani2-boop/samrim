@@ -1,5 +1,5 @@
 import type { CustomerCheckoutIntentReceipt } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import { formatExactYer } from "../../components/format-exact-yer";

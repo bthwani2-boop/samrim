@@ -1,5 +1,5 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";

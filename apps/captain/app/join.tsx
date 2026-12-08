@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import CaptainInterestScreen from "../src/features/join/captain-interest-screen";
 
 const pageTitle = "بثواني — الانضمام ككابتن";

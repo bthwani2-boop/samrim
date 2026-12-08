@@ -1,5 +1,5 @@
 import { type CustomerCartDirectory, type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, checkoutCompositionMaxChildren } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";

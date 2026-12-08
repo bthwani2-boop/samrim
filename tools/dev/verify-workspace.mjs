@@ -12,7 +12,7 @@ import { resolvePinnedGo, sourceEnvironment } from "./check-go.mjs";
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const owners = ["identity", "dsh", "wlt"];
 const apps = ["customer", "merchant", "captain", "control-panel"];
-const packages = ["design-system", "tamagui-config"];
+const packages = ["design-system", "expo-experience"];
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const stable = /^\d+\.\d+\.\d+$/;
 const namedDomain = name => /^[a-z][a-z0-9]*$/.test(name) && !["misc", "legacy", "partners"].includes(name);

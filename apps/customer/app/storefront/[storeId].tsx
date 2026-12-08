@@ -1,5 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { type Href, Redirect, useLocalSearchParams } from "expo-router";
 import { Platform } from "react-native";
 import { readStoreBrowseScope } from "../../src/features/stores/store-browse";

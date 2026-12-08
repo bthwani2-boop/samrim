@@ -1,7 +1,7 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { identitySessionClock } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";

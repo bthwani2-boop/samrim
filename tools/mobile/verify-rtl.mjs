@@ -13,7 +13,7 @@ const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
 const spaDocuments = apps.map(app => "apps/" + app + "/public/index.html");
 const retiredServerDocuments = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
-const retiredDocumentOwner = "packages/tamagui-config/src/web-document.tsx";
+const retiredDocumentOwner = "packages/expo-experience/src/web-document.tsx";
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
@@ -394,7 +394,7 @@ export function verifyRtl(checkout = checkoutRoot) {
       });
     } else if (entry) issues.push(document + ": expected native SPA document file");
   }
-  const manifest = join(root, "packages", "tamagui-config", "package.json");
+  const manifest = join(root, "packages", "expo-experience", "package.json");
   const manifestEntry = inspect(manifest);
   if (manifestEntry && !manifestEntry.isFile()) issues.push(name(manifest) + ": expected document owner manifest file");
   if (manifestEntry?.isFile()) read(manifest, source => {
@@ -403,7 +403,7 @@ export function verifyRtl(checkout = checkoutRoot) {
     } catch { /* invalid manifest */ }
     return [name(manifest) + ": retired Expo server document export must remain absent"];
   });
-  scanOwners("packages", "src", ["design-system", "tamagui-config"]);
+  scanOwners("packages", "src", ["design-system", "expo-experience"]);
   scanOwners("services", "clients");
   for (const doc of spaDocuments) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
   return { filesChecked, issues: [...new Set(issues)] };

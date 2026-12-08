@@ -1,8 +1,8 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainPhoneType, CaptainVehicleType } from "@bthwani/dsh";
 import { resolveDshBrowserOrigin } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";

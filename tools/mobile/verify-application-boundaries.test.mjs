@@ -198,7 +198,7 @@ function fixture(t) {
     pkg("services/" + service, service, { ".": "./clients/index.ts" });
     put("services/" + service + "/clients/index.ts", "export const client = 1;");
   }
-  for (const name of ["design-system", "tamagui-config"]) {
+  for (const name of ["design-system", "expo-experience"]) {
     pkg("packages/" + name, name, { ".": "./src/index.ts" });
     put("packages/" + name + "/src/index.ts", "export const value = 1;");
   }
@@ -211,7 +211,7 @@ test("admits exact public exports, native config and legal feature placement", t
   pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./theme.css": "./theme.css" });
   put("packages/design-system/theme.css", ":root {}");
   put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
-  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/tamagui-config"; import "react-native";');
+  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/expo-experience"; import "react-native";');
   put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "antd";');
   assert.deepEqual(check().issues, []);
 });
@@ -225,11 +225,11 @@ test("rejects all owner escapes, private subpaths, app aliases and renderer conf
     'import "apps/merchant/app";', 'import "#private";', 'import "file:///tmp/a";',
     'import "C:/private";', 'import "/tmp/private";', 'import "antd";', 'import "next/navigation";',
   ].join("\n"));
-  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/tamagui-config"; import "expo-router";');
+  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/expo-experience"; import "expo-router";');
   put("packages/design-system/src/index.ts", 'import "@bthwani/wlt"; import "react-native"; import "antd";');
   put("services/dsh/clients/index.ts", 'import "@bthwani/identity/private"; import "react-native";');
   const { issues } = check();
-  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/tamagui-config","expo-router","@bthwani/wlt"]) {
+  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/expo-experience","expo-router","@bthwani/wlt"]) {
     assert.ok(issues.some(x => x.includes(value)), value);
   }
 });

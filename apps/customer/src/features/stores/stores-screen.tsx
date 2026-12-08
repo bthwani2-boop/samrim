@@ -1,6 +1,6 @@
 import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type MarketplaceOffer, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
 import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Text as NativeText, Platform, Pressable, ScrollView, TextInput, View } from "react-native";

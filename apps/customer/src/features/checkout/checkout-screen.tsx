@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { createIdentityExpiryClock } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { Pressable, ScrollView, Text, View } from "react-native";

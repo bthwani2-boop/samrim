@@ -1,5 +1,5 @@
 import { getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, type PublicOffer, type PublicStoreDetail as StoreReceipt } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";

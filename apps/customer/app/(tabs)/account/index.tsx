@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import Screen from "../../../src/features/account/account-screen";
 
 const pageTitle = "بثواني — حسابي";

@@ -1,4 +1,4 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import * as Location from "expo-location";
 import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, SafeAreaView, Text, View } from "react-native";

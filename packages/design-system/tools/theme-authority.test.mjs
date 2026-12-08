@@ -111,20 +111,17 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
   assert.match(provider, /from "@bthwani\/design-system\/theme"/);
   assert.match(provider, /direction="rtl"/);
   assert.match(provider, /locale=\{arEG\}/);
-  const renderer = read("packages/tamagui-config/src/index.ts");
+  const renderer = read("packages/expo-experience/src/index.ts");
   assert.match(renderer, /from "@bthwani\/design-system\/theme"/);
-  assert.match(renderer, /import \{ animations \} from "\.\/animations"/);
-  assert.match(renderer, /^\s+animations,/m);
-  assert.doesNotMatch(renderer, /\.\.\.defaultConfig\.themes\s*,/);
-  assert.match(read("packages/tamagui-config/src/animations.ts"), /from "@tamagui\/config\/animations-css"/);
-  assert.match(read("packages/tamagui-config/src/animations.native.ts"), /from "@tamagui\/config\/animations-rn"/);
-  assert.equal(exists("packages/tamagui-config/src/animations.web.ts"), false, "Web and SSR must share the same animation owner");
-  const appearance = read("packages/tamagui-config/src/appearance.tsx");
+  assert.doesNotMatch(renderer, /from "(?:@tamagui\/|tamagui)/);
+  assert.equal(exists("packages/tamagui-config/package.json"), false, "Retired Tamagui package must remain absent");
+  const appearance = read("packages/expo-experience/src/appearance.tsx");
   assert.doesNotMatch(appearance, /if\s*\(\s*!ready\s*\)\s*return null/);
-  assert.doesNotMatch(appearance, /from "@expo\/ui"/);
+  assert.doesNotMatch(appearance, /from "(?:@tamagui\/|tamagui)/);
   for (const app of ["customer", "merchant", "captain"]) {
     const pkg = JSON.parse(read("apps/" + app + "/package.json"));
-    assert.equal(pkg.dependencies["@bthwani/tamagui-config"], "workspace:*");
+    assert.equal(pkg.dependencies["@bthwani/expo-experience"], "workspace:*");
+    assert.equal(pkg.dependencies["@bthwani/tamagui-config"], undefined);
     assert.equal(pkg.dependencies["@bthwani/design-system"], undefined);
   }
 });

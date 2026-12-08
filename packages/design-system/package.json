@@ -40,10 +40,8 @@
         "{workspaceRoot}/apps/control-panel/app/layout.tsx",
         "{workspaceRoot}/apps/control-panel/src/providers/operator-appearance-provider.tsx",
         "{workspaceRoot}/apps/control-panel/src/providers/operator-theme.ts",
-        "{workspaceRoot}/packages/tamagui-config/src/index.ts",
-        "{workspaceRoot}/packages/tamagui-config/src/appearance.tsx",
-        "{workspaceRoot}/packages/tamagui-config/src/animations.ts",
-        "{workspaceRoot}/packages/tamagui-config/src/animations.native.ts",
+        "{workspaceRoot}/packages/expo-experience/src/index.ts",
+        "{workspaceRoot}/packages/expo-experience/src/appearance.tsx",
         "{workspaceRoot}/apps/customer/package.json",
         "{workspaceRoot}/apps/merchant/package.json",
         "{workspaceRoot}/apps/captain/package.json"

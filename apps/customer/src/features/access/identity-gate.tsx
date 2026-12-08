@@ -1,6 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { isIdentityPhoneCode, normalizeYemeniMobile } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect, useLocalSearchParams, useRouter } from "expo-router";
 import { type ReactNode, useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, SafeAreaView, ScrollView, Text, TextInput, View } from "react-native";

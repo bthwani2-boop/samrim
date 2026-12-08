@@ -21,7 +21,7 @@
     "@bthwani/http-json": "workspace:*",
     "@bthwani/identity": "workspace:*",
     "@bthwani/recovery-lock": "workspace:*",
-    "@bthwani/tamagui-config": "workspace:*",
+    "@bthwani/expo-experience": "workspace:*",
     "@bthwani/wlt": "workspace:*",
     "@expo/metro-runtime": "58.0.18",
     "@expo/ui": "58.1.0",

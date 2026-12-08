@@ -1,14 +1,12 @@
 import { resolveTheme, type ThemePreference } from "@bthwani/design-system/theme";
 import * as React from "react";
 import { Appearance, Platform } from "react-native";
-import { TamaguiProvider } from "tamagui";
 import {
   type AppearanceStorage,
   createMobileAppearanceController,
   type MobileAppearanceController,
   type MobileAppearanceSnapshot,
 } from "./appearance-controller";
-import { tamaguiConfig } from "./index";
 
 const webStorage: AppearanceStorage = {
   getItem(key) {
@@ -85,14 +83,8 @@ export function createMobileAppearanceRoot(
   renderRoutes: (background: string) => React.ReactNode,
 ) {
   function Routes() {
-    const { themeName, theme } = useMobileAppearance();
-    // The native provider already creates the root Theme. A second full-app
-    // Theme would duplicate its context and interfere with root theme handling.
-    return (
-      <TamaguiProvider config={tamaguiConfig} defaultTheme={themeName}>
-        {renderRoutes(theme.background)}
-      </TamaguiProvider>
-    );
+    const { theme } = useMobileAppearance();
+    return renderRoutes(theme.background);
   }
 
   return function RootLayout() {

@@ -1,4 +1,4 @@
-import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
+import { usePrimaryNavigation } from "@bthwani/expo-experience/navigation";
 import { Tabs } from "expo-router";
 import CaptainProtectedRoute from "../../src/features/access/protected-route";
 

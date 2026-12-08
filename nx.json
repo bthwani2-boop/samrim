@@ -101,7 +101,7 @@
         "{workspaceRoot}/apps/control-panel/package.json",
         "{workspaceRoot}/packages/design-system/package.json",
         "{workspaceRoot}/packages/design-system/theme.css",
-        "{workspaceRoot}/packages/tamagui-config/package.json"
+        "{workspaceRoot}/packages/expo-experience/package.json"
       ]
     }
   },

@@ -1,6 +1,6 @@
 import type { MerchantCatalogStatus, MerchantOwnedStore } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import { Platform, Pressable, Text, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";

@@ -12,7 +12,7 @@ import { openRepositoryReader, readVerifiedFile, samePath } from "../security/ve
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
 const services = ["identity", "dsh", "wlt"];
-const rendererPackages = ["design-system", "tamagui-config"];
+const rendererPackages = ["design-system", "expo-experience"];
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const appSourceRoots = new Set(["app", "src", "tests"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".next-dev", ".nx", "dist", "coverage"]);
@@ -277,7 +277,8 @@ const inside = (base, target) => {
   const rel = relative(base, target);
   return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel);
 };
-const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/|@tamagui\/|tamagui(?:\/|$))/;
+const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/)/;
+const retiredRenderer = /^(?:@tamagui\/|tamagui(?:\/|$))/;
 const webRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
 
 export function verifyApplicationBoundaries(checkout) {
@@ -451,15 +452,16 @@ export function verifyApplicationBoundaries(checkout) {
         return;
       }
       if (owner.kind === "packages" && target.kind === "services") fail("shared source cannot consume a business owner");
-      if (name === "tamagui-config" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
+      if (name === "expo-experience" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
       if (!testOnly && owner.path !== target.path) consumers.get(key)?.add(owner.path);
     }
+    if (retiredRenderer.test(specifier)) fail("retired renderer");
     const native = nativeRenderer.test(specifier);
     const web = webRenderer.test(specifier);
     const expo = owner.kind === "apps" && owner.name !== "control-panel";
     if ((expo && web) || (owner.kind === "apps" && !expo && native) ||
       (owner.kind === "services" && (native || web)) ||
-      (owner.kind === "packages" && ((native && owner.name !== "tamagui-config") || web))) fail("incompatible renderer");
+      (owner.kind === "packages" && ((native && owner.name !== "expo-experience") || web))) fail("incompatible renderer");
   }
   function scan(owner, folder) {
     if (!directory(folder)) return;

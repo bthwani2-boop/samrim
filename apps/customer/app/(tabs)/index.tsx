@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import PublicStoresScreen from "../../src/features/stores/stores-screen";
 
 const pageTitle = "بثواني — الرئيسية";
