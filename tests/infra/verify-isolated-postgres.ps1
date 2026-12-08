@@ -32,6 +32,7 @@ $dshServingBinary = "$binary-dsh-serving"
 $dispatchBinary = "$binary-dispatch"
 $fulfillmentBinary = "$binary-fulfillment"
 $storeCaptainBinary = "$binary-storecaptain"
+$fulfillmentHTTPBinary = "$binary-fulfillment-http"
 $wltBinary = "$binary-wlt"
 $nativePassed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
@@ -105,7 +106,7 @@ function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) 
 }
 function Invoke-DshPostgresTest([string]$Binary,[string]$Package,[string]$DatabaseEnv,[string]$Test) {
     if ($DatabaseEnv -cnotin @('BTHWANI_DISPATCH_TEST_DATABASE_URL','BTHWANI_FULFILLMENT_TEST_DATABASE_URL','BTHWANI_STORECAPTAIN_TEST_DATABASE_URL') -or
-        $Test -cnotmatch '^Test(CaptainDispatchRealPostgres|FulfillmentCustodyAndCompletionRealPostgres|StoreCaptainMembershipRealPostgres)$') {
+        $Test -cnotmatch '^Test(CaptainDispatchRealPostgres|FulfillmentCustodyAndCompletionRealPostgres|StoreCaptainMembershipRealPostgres|FulfillmentRoutesJoinedPostgresHTTP)$') {
         throw 'Unadmitted DSH PostgreSQL owner test'
     }
     if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing DSH test binary: $Test" }
@@ -386,6 +387,10 @@ try {
                     & $goExecutable test -mod=readonly -c -o $entry.Binary $entry.Package
                     if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $entry.Binary -PathType Leaf)) { throw "DSH PostgreSQL test compilation failed: $($entry.Package)" }
                 }
+                $httpPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./cmd/dsh
+                if ($LASTEXITCODE -ne 0 -or @($httpPackage).Count -ne 1 -or !$httpPackage -or $httpPackage -match '\s') { throw 'Missing DSH HTTP test package identity' }
+                & $goExecutable test -mod=readonly -c -o $fulfillmentHTTPBinary ./cmd/dsh
+                if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fulfillmentHTTPBinary -PathType Leaf)) { throw 'DSH joined HTTP proof compilation failed' }
             }
         } finally { Pop-Location }
         Push-Location services/wlt/backend
@@ -580,6 +585,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         $null = Invoke-Pg 'postgres' $admin "ALTER ROLE bthwani_dsh_owner LOGIN PASSWORD '$fixturePassword';"
         Invoke-DshPostgresTest $dispatchBinary $dispatchPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestCaptainDispatchRealPostgres'
         Invoke-DshPostgresTest $fulfillmentBinary $fulfillmentPackage 'BTHWANI_FULFILLMENT_TEST_DATABASE_URL' 'TestFulfillmentCustodyAndCompletionRealPostgres'
+        Invoke-DshPostgresTest $fulfillmentHTTPBinary $httpPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestFulfillmentRoutesJoinedPostgresHTTP'
         Invoke-DshPostgresTest $storeCaptainBinary $storeCaptainPackage 'BTHWANI_STORECAPTAIN_TEST_DATABASE_URL' 'TestStoreCaptainMembershipRealPostgres'
         # Reuse the existing Customer Cart owner test and its two disposable CI
         # databases; no permanent serving connection, no additional container.
@@ -708,6 +714,7 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($dispatchBinary)) { [IO.File]::Delete($dispatchBinary) }
         if ([IO.File]::Exists($fulfillmentBinary)) { [IO.File]::Delete($fulfillmentBinary) }
         if ([IO.File]::Exists($storeCaptainBinary)) { [IO.File]::Delete($storeCaptainBinary) }
+        if ([IO.File]::Exists($fulfillmentHTTPBinary)) { [IO.File]::Delete($fulfillmentHTTPBinary) }
         if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }
