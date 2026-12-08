@@ -185,16 +185,30 @@ function admitPrivateOperation(url: URL, method: OwnerMethod): { name: Operation
   throw new DshPublicError(0, "DSH_ENDPOINT_UNSAFE");
 }
 
-async function readFailure(response: Response, policy: FailurePolicy, signal?: AbortSignal): Promise<string | undefined> {
-  try {
-    const body = await readBoundedOwnerJSON(response, policy.failureByteLimit ?? defaultTextLimit, policy.failureByteLimit, signal, "private-json");
-    if (!body || typeof body !== "object" || Array.isArray(body) ||
-      Object.keys(body).length !== 1 || !Object.hasOwn(body, policy.field)) return undefined;
-    const code = (body as Record<string, unknown>)[policy.field];
-    return typeof code === "string" && policy.statuses[response.status]?.includes(code) ? code : undefined;
-  } catch {
-    return undefined;
+/** Settle only evidence that can change the operation's contracted outcome.
+ * A server failure cannot establish whether a mutation committed. Unlisted
+ * statuses cannot establish an owner refusal. Their unread bodies remain
+ * with consumeOwnerResponse for disposal, not the bounded receipt decoder. */
+async function settlePrivateFailure(response: Response, policy: FailurePolicy, mutating: boolean,
+  assertCurrent: () => void, signal?: AbortSignal): Promise<never> {
+  assertCurrent();
+  const status = response.status;
+  if (mutating && status >= 500) throw new DshPublicError(status, "OPERATION_RESULT_UNKNOWN");
+
+  const permitted = policy.statuses[status];
+  if (permitted?.length) {
+    let code: unknown;
+    try {
+      const body = captureJsonRecord(await readBoundedOwnerJSON(response,
+        policy.failureByteLimit ?? defaultTextLimit, policy.failureByteLimit, signal, "private-json"), [policy.field]);
+      code = body?.[policy.field];
+    } catch { /* An incomplete or inadmissible receipt cannot establish a refusal. */ }
+    assertCurrent();
+    if (typeof code === "string" && permitted.includes(code)) throw wireDshOwnerRefusal(status, code);
   }
+  if (status >= 500) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
+  if (!mutating && policy.readUnavailable) throw new DshPublicError(status, "OWNER_UNAVAILABLE");
+  throw new DshPublicError(502, mutating ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_INVALID");
 }
 
 export async function privateOwnerRequest(
@@ -443,15 +457,7 @@ async function exchangePrivateOwner(
 
   return consumeOwnerResponse(response, async () => {
     stale();
-    if (!response.ok) {
-      const code = await readFailure(response, policy, signal);
-      stale();
-      if (mutating && response.status >= 500) throw new DshPublicError(response.status, "OPERATION_RESULT_UNKNOWN");
-      if (code !== undefined) throw wireDshOwnerRefusal(response.status, code);
-      if (response.status >= 500) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      if (!mutating && policy.readUnavailable) throw new DshPublicError(response.status, "OWNER_UNAVAILABLE");
-      throw invalid();
-    }
+    if (!response.ok) return settlePrivateFailure(response, policy, mutating, stale, signal);
     if (!acceptedStatuses.includes(response.status)) throw invalid();
 
     let result: unknown;

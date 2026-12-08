@@ -235,18 +235,71 @@ test("private owner rejection metadata cannot assert a forged conflict code", as
     { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
 });
 
-test("direct status-only owner rejections discard the unread body without waiting", async t => {
-  const calls = await ownerCalls();
-  for (const [name, call] of calls.filter(([name]) => ["cart", "captain standing", "guest interest", "merchant standing"].includes(name))) {
+test("only actionable rejection documents may acquire an owner response body", async t => {
+  for (const [name, call] of await ownerCalls()) {
+    const write = ["private write", "registration write", "guest interest"].includes(name);
+    const cases = name === "discovery"
+      ? [[404, 404, "NOT_FOUND"], [418, 418, "OWNER_READ_FAILED"]]
+      : name === "guest interest"
+        ? [[403, 403, "OPERATION_RESULT_UNKNOWN"], [500, 500, "OPERATION_RESULT_UNKNOWN"]]
+        : write
+          ? [[418, 502, "OPERATION_RESULT_UNKNOWN"], ...[500, 503, 504].map(status => [status, status, "OPERATION_RESULT_UNKNOWN"])]
+          : [[418, name === "registration read" ? 418 : 502,
+            name === "registration read" ? "OWNER_UNAVAILABLE" : "OWNER_RESPONSE_INVALID"]];
     await t.test(name, async child => {
-      let cancelled = 0;
-      const body = new ReadableStream({ cancel() { cancelled++; return new Promise(() => {}); } });
+      for (const [status, expectedStatus, code] of cases) {
+        let reads = 0, cancelled = 0, dispatched = 0;
+        const body = new ReadableStream({
+          pull(controller) { reads++; controller.close(); },
+          cancel() { cancelled++; return new Promise(() => {}); },
+        }, { highWaterMark: 0 });
+        child.mock.method(globalThis, "fetch", async () => {
+          dispatched++;
+          return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+        });
+        await assert.rejects(call(new AbortController().signal), { status: expectedStatus, code });
+        assert.equal(dispatched, 1);
+        assert.equal(reads, 0, "an unactionable error receipt must never be read");
+        assert.equal(cancelled, 1);
+        assert.equal(body.locked, false);
+        child.mock.restoreAll();
+      }
+    });
+  }
+});
+
+test("actionable private rejection receipts retain bounded reading, exact refusal and cancellation", async t => {
+  const expected = {
+    cart: ["error", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"],
+    "captain standing": ["error", "FORBIDDEN", "FORBIDDEN"],
+    "merchant standing": ["code", "STORE_OPERATION_FORBIDDEN", "STORE_ACCESS_DENIED"],
+  };
+  for (const [name, call] of (await ownerCalls()).filter(([name]) => Object.hasOwn(expected, name))) {
+    await t.test(name, async child => {
+      const [field, wireCode, presentedCode] = expected[name];
+      child.mock.method(globalThis, "fetch", async () => Response.json({ [field]: wireCode }, {
+        status: 403, headers: { "Cache-Control": "no-store" },
+      }));
+      await assert.rejects(call(new AbortController().signal), { status: 403, code: presentedCode });
+      child.mock.restoreAll();
+      const caller = new AbortController();
+      let reads = 0, cancelled = 0;
+      const body = new ReadableStream({
+        pull() { reads++; caller.abort(); },
+        cancel() { cancelled++; return new Promise(() => {}); },
+      }, { highWaterMark: 0 });
       child.mock.method(globalThis, "fetch", async () => new Response(body, {
         status: 403, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
       }));
-      await assert.rejects(call(new AbortController().signal));
+      await assert.rejects(call(caller.signal), { status: 0, code: "OWNER_RESPONSE_STALE" });
+      assert.equal(reads, 1);
       assert.equal(cancelled, 1);
       assert.equal(body.locked, false);
+      child.mock.restoreAll();
+      child.mock.method(globalThis, "fetch", async () => Response.json({ [field]: "FORGED_REFUSAL" }, {
+        status: 403, headers: { "Cache-Control": "no-store" },
+      }));
+      await assert.rejects(call(new AbortController().signal), { status: 502, code: "OWNER_RESPONSE_INVALID" });
     });
   }
 });
