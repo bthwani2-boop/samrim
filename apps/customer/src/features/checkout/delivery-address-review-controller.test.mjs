@@ -180,3 +180,87 @@ test("native undefined family remains explicitly bound and owner failure conceal
   assert.deepEqual(f.view,{...emptyDeliveryAddressReview,error:true});
   assert.equal(f.selections.at(-1),null);
 });
+
+
+test("a replacement chosen synchronously during cancellation owns the next dispatch and parent selection", async t => {
+  const c = { ...a, id: "addr-c", version: 3 };
+  const pending = deferred(), calls = [];
+  let third;
+  const f = fixture(t, {
+    list: async () => receipt([a,b,c]),
+    serviceability: async (_actor,_store,id,signal) => {
+      calls.push([id,signal]);
+      if (id === a.id) {
+        signal.addEventListener("abort", () => { third = f.visit.select(c); }, { once: true });
+        return pending.promise;
+      }
+      return result(id === b.id ? b : c);
+    },
+  });
+  await flush();
+  const first = f.visit.select(a);
+  await f.visit.select(b);
+  await third;
+  pending.resolve(result(a));
+  await first;
+  assert.deepEqual(calls.map(([id]) => id), [a.id,c.id]);
+  assert.equal(calls[0][1].aborted, true);
+  assert.equal(calls[1][1].aborted, false);
+  assert.equal(f.view.current.addressId, c.id);
+  assert.deepEqual(f.selections.at(-1), { id: c.id, version: c.version });
+});
+
+test("a cancellation callback retiring the visit prevents a replacement from restoring private state", async t => {
+  const pending = deferred(), calls = [];
+  const f = fixture(t, {
+    serviceability: async (_actor,_store,id,signal) => {
+      calls.push(id);
+      if (id === a.id) {
+        signal.addEventListener("abort", () => f.native.emit("blur"), { once: true });
+        return pending.promise;
+      }
+      return result(b);
+    },
+  });
+  await flush();
+  const first = f.visit.select(a);
+  await f.visit.select(b);
+  pending.resolve(result(a));
+  await first;
+  assert.deepEqual(calls, [a.id]);
+  assert.deepEqual(f.view, emptyDeliveryAddressReview);
+  assert.equal(f.selections.at(-1), null);
+  f.native.emit("focus");
+  await flush();
+  assert.deepEqual(f.view.page.items,[a,b]);
+  assert.equal(f.view.current,null);
+});
+
+test("a selection entered by a publication observer prevents the superseded receipt from reaching the parent", async t => {
+  const pending = deferred(), views = [], selections = [], calls = [];
+  let visit, nested;
+  const scope = createPrivatePresentationScope(() => true, entry => {
+    visit = openDeliveryAddressReview(entry,identity,{
+      list: async () => receipt(),
+      verify: async () => ({actorId:actor,familyId:family,sessionExpiresAt:new Date(Date.now()+100000).toISOString()}),
+      serviceability: async (_actor,_store,id) => {
+        calls.push(id);
+        return id === a.id ? result(a) : pending.promise;
+      },
+    }, view => {
+      views.push(view);
+      if (view.current?.addressId === a.id) nested = visit.select(b);
+    }, selection => selections.push(selection));
+    return visit.dispose;
+  });
+  t.after(() => scope.dispose());
+  scope.sync();
+  await flush();
+  await visit.select(a);
+  assert.deepEqual(calls,[a.id,b.id]);
+  assert.equal(selections.some(selection => selection?.id === a.id),false);
+  pending.resolve(result(b));
+  await nested;
+  assert.equal(views.at(-1).current.addressId,b.id);
+  assert.deepEqual(selections.at(-1),{id:b.id,version:b.version});
+});

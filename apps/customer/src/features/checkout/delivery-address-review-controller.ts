@@ -20,8 +20,12 @@ export const emptyDeliveryAddressReview: DeliveryAddressReviewViewState = Object
   page: null, selection: null, current: null, error: false, busy: false,
 });
 
-// One feature entry borrows the canonical foreground/evidence lifetime.
-// It owns only its address selection, pagination and owner requests.
+type Read = { controller: AbortController; pending: boolean };
+
+// One entry owns the latest read generation and its projection, including
+// after settlement. The shared foreground scope admits time; DSH admits
+// address pages and serviceability. Cancellation and publication are
+// synchronous reentry boundaries, never authority for a displaced read.
 export function openDeliveryAddressReview(
   scope: PrivatePresentationScope, identity: Scope, transport: Transport,
   publish: (view: DeliveryAddressReviewViewState) => void,
@@ -29,48 +33,89 @@ export function openDeliveryAddressReview(
 ) {
   const { actorId, storeId, familyId } = identity;
   const entry = new AbortController();
-  let request: AbortController | null = null;
+  let closed = false;
+  let latest: Read | undefined;
   let timer: ReturnType<typeof setInterval> | undefined;
   let checking = false;
   let view = emptyDeliveryAddressReview;
 
   function active() {
-    return !entry.signal.aborted && scope.isCurrent();
+    if (closed) return false;
+    const visible = scope.isCurrent();
+    return !closed && visible;
+  }
+  function owns(read: Read) {
+    return latest === read && active() && latest === read;
+  }
+  function reading(read: Read) {
+    return owns(read) && read.pending && !read.controller.signal.aborted;
+  }
+  function retire(read: Read | undefined) {
+    if (!read?.pending) return;
+    read.pending = false;
+    read.controller.abort();
   }
   function update(next: DeliveryAddressReviewViewState) {
-    view = next;
-    publish(next);
+    view = Object.freeze(next);
+    publish(view);
   }
   function stop(error = false) {
-    if (entry.signal.aborted) return;
-    entry.abort();
-    request?.abort();
-    request = null;
+    if (closed) return;
+    closed = true;
+    const previous = latest;
+    latest = undefined;
     clearInterval(timer);
-    update({ ...emptyDeliveryAddressReview, error });
-    onSelectionChange?.(null);
+    // Withdraw the projection and parent selection before abort callbacks
+    // can enter a successor visit. No private result can now be admitted.
+    try {
+      update({ ...emptyDeliveryAddressReview, error });
+      onSelectionChange?.(null);
+    } finally {
+      try { retire(previous); }
+      finally { entry.abort(); }
+    }
   }
-  function admit(expiresAt: number | null) {
-    if (!active()) return false;
-    if (expiresAt !== null && scope.admitExpiry(expiresAt)) return true;
-    stop(true);
-    return false;
+  function admit(expiresAt: number | null, read?: Read) {
+    const current = () => read ? reading(read) : active();
+    if (!current()) return false;
+    const admitted = expiresAt !== null && scope.admitExpiry(expiresAt);
+    if (!current()) return false;
+    if (!admitted) { stop(true); return false; }
+    return true;
   }
   function matches(receipt: { page: CustomerAddressPage; familyId: string | undefined }) {
     return receipt.page.actorId === actorId && receipt.familyId === familyId;
   }
-  async function load() {
-    if (!active()) return;
+
+  // Reserve the replacement before any observer or cancellation can reenter.
+  function reserve(next: DeliveryAddressReviewViewState, clearSelection: boolean) {
+    const previous = latest;
+    const read: Read = { controller: new AbortController(), pending: true };
+    latest = read;
     try {
-      const receipt = await transport.list(entry.signal, actorId, undefined, familyId);
-      if (!active()) return;
+      update(next);
+      if (clearSelection && reading(read)) onSelectionChange?.(null);
+    } finally { retire(previous); }
+    return read;
+  }
+
+  async function load(page: DeliveryAddressReviewViewState["page"]) {
+    if (!active() || latest?.pending) return;
+    const read = reserve({ ...view, busy: true }, page === null);
+    try {
+      if (!reading(read)) return;
+      const receipt = await transport.list(read.controller.signal, actorId, page?.next, familyId);
+      if (!reading(read)) return;
       if (!matches(receipt)) { stop(true); return; }
-      if (!admit(receipt.expiresAt)) return;
-      update({ ...emptyDeliveryAddressReview, page: { items: receipt.page.items, next: receipt.page.nextCursor } });
+      if (!admit(receipt.expiresAt, read)) return;
+      const items = page ? Object.freeze([...page.items, ...receipt.page.items]) : receipt.page.items;
+      read.pending = false;
+      update({ ...view, page: Object.freeze({ items, next: receipt.page.nextCursor }), busy: false });
     } catch {
-      if (active()) stop(true);
+      if (reading(read)) stop(true);
     }
   }
+
   async function verify() {
     if (!active() || checking) return;
     checking = true;
@@ -81,66 +126,43 @@ export function openDeliveryAddressReview(
       admit(identitySessionExpiryMilliseconds(session.sessionExpiresAt));
     } catch {
       if (active()) stop(true);
-    } finally {
-      checking = false;
-    }
+    } finally { checking = false; }
   }
-  function owns(controller: AbortController) {
-    return active() && request === controller && !controller.signal.aborted;
-  }
+
   async function select(address: CustomerAddress) {
     if (!active() || !view.page?.items.includes(address)) return;
-    request?.abort();
-    const controller = new AbortController();
-    request = controller;
-    update({ ...view, selection: address, current: null, error: false, busy: true });
-    onSelectionChange?.(null);
+    const read = reserve({ ...view, selection: address, current: null, error: false, busy: true }, true);
     try {
-      if (!owns(controller)) return;
-      const receipt = await transport.serviceability(actorId, storeId, address.id, controller.signal, familyId);
-      if (!owns(controller)) return;
+      if (!reading(read)) return;
+      const receipt = await transport.serviceability(actorId, storeId, address.id, read.controller.signal, familyId);
+      if (!reading(read)) return;
       const value = receipt.value;
       if (value.actorId !== actorId || value.storeId !== storeId || value.addressId !== address.id ||
           (value.evidence && (value.evidence.addressVersion !== address.version || value.evidence.addressCityId !== address.cityId))) {
         stop(true);
         return;
       }
-      if (!admit(receipt.expiresAt) || !owns(controller)) return;
+      if (!admit(receipt.expiresAt, read)) return;
+      // Keep the settled generation as the owner even after its slot is
+      // available. A reentrant selection from publish supersedes it.
+      read.pending = false;
       update({ ...view, current: value, busy: false });
-      if (value.evidence && owns(controller)) onSelectionChange?.({ id: address.id, version: address.version });
+      if (value.evidence && owns(read)) onSelectionChange?.({ id: address.id, version: address.version });
     } catch {
-      if (owns(controller)) stop(true);
-    } finally {
-      if (request === controller) request = null;
-    }
-  }
-  async function more() {
-    const page = view.page;
-    if (!active() || request || !page?.next) return;
-    const controller = new AbortController();
-    request = controller;
-    update({ ...view, busy: true });
-    try {
-      if (!owns(controller)) return;
-      const receipt = await transport.list(controller.signal, actorId, page.next, familyId);
-      if (!owns(controller)) return;
-      if (!matches(receipt)) { stop(true); return; }
-      if (!admit(receipt.expiresAt) || !owns(controller)) return;
-      update({ ...view, page: { items: [...page.items, ...receipt.page.items], next: receipt.page.nextCursor }, busy: false });
-    } catch {
-      if (owns(controller)) stop(true);
-    } finally {
-      if (request === controller) request = null;
+      if (owns(read)) stop(true);
     }
   }
 
   if (active()) {
-    publish(view);
-    onSelectionChange?.(null);
     timer = setInterval(() => void verify(), 15000);
-    void load();
-  } else {
-    entry.abort();
-  }
-  return { select, more, dispose: () => stop() };
+    void load(null);
+  } else stop();
+  return {
+    select,
+    more: async () => {
+      if (!active() || latest?.pending || !view.page?.next) return;
+      await load(view.page);
+    },
+    dispose: () => stop(),
+  };
 }
