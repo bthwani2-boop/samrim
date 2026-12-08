@@ -139,6 +139,7 @@ BEGIN
     IF NOT FOUND OR intent_row.store_id <> p_store_id OR intent_row.fulfillment_mode <> 'BTHWANI_CAPTAIN' THEN
         RAISE EXCEPTION 'order store or fulfillment mode mismatch' USING ERRCODE = '42501';
     END IF;
+    PERFORM __SCHEMA__.require_approved_platform_captain(assign_row.captain_actor_id);
     INSERT INTO __SCHEMA__.store_handoff_confirmations(
         assignment_id, order_id, store_id, confirmed_by_actor_id, operation_id, item_count
     ) VALUES (
@@ -191,6 +192,7 @@ BEGIN
     IF NOT EXISTS (SELECT 1 FROM __SCHEMA__.store_handoff_confirmations WHERE assignment_id = p_assignment_id) THEN
         RAISE EXCEPTION 'store handoff confirmation required before captain pickup' USING ERRCODE = '23514';
     END IF;
+    PERFORM __SCHEMA__.require_approved_platform_captain(p_captain_actor_id);
     INSERT INTO __SCHEMA__.captain_pickup_completions(
         assignment_id, order_id, captain_actor_id, operation_id, proof_digest
     ) VALUES (

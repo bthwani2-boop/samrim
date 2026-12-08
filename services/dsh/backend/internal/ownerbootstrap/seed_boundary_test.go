@@ -136,6 +136,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 			"captain_standing_blocked(text)", "invite_store_captain(text,text,text,text,text,text,timestamp with time zone)",
 			"accept_store_captain_invitation(text,text,text)", "decline_store_captain_invitation(text,text,text)",
 			"change_store_captain_membership(text,text,bigint,text,text,text,text)",
+			"require_approved_platform_captain(text)",
 			"issue_dispatch_offer(text,text,text,text,text,timestamp with time zone)",
 			"accept_dispatch_offer(text,text,text,text)", "decline_dispatch_offer(text,text,text)",
 			"release_delivery_assignment(text,text,text,text)", "confirm_store_handoff(text,text,text,text,text,integer)",

@@ -8,6 +8,24 @@ CREATE TABLE __SCHEMA__.captain_standing (
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
+-- The standing owner supplies one transactional platform-eligibility gate.
+-- FOR SHARE fences a new mission/custody decision against suspension or
+-- revocation until its transaction commits. Historical replay and existing
+-- custody resolution must not call this fresh-decision gate.
+CREATE FUNCTION __SCHEMA__.require_approved_platform_captain(p_captain_actor_id text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog AS $approved$
+DECLARE
+    current_status text;
+BEGIN
+    SELECT status INTO current_status FROM __SCHEMA__.captain_standing
+    WHERE actor_id = p_captain_actor_id FOR SHARE;
+    IF NOT FOUND OR current_status <> 'APPROVED' THEN
+        RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
+    END IF;
+END;
+$approved$;
+REVOKE ALL ON FUNCTION __SCHEMA__.require_approved_platform_captain(text) FROM PUBLIC;
+
 CREATE TABLE __SCHEMA__.captain_standing_commands (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,
     operation_id text NOT NULL CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),

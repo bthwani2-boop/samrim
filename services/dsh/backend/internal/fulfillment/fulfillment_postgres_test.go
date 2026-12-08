@@ -148,12 +148,45 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 	} else {
 		assertSQLState(t, err, "23514")
 	}
+
+	// An uncommitted standing change must fence the entire new custody
+	// decision. The losing probe rolls back even on an unexpected success.
+	assertStandingFence := func(name, command string, args ...any) {
+		t.Helper()
+		t.Run(name, func(t *testing.T) {
+			hold, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer hold.Rollback()
+			if _, err := hold.ExecContext(ctx, "UPDATE "+schema+".captain_standing SET status='SUSPENDED',version=3 WHERE actor_id='captain-a'"); err != nil {
+				t.Fatal(err)
+			}
+			probe, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer probe.Rollback()
+			if _, err := probe.ExecContext(ctx, "SET LOCAL lock_timeout='200ms'"); err != nil {
+				t.Fatal(err)
+			}
+			var state string
+			err = probe.QueryRowContext(ctx, command, args...).Scan(&state)
+			var pqErr *pq.Error
+			if !errors.As(err, &pqErr) || string(pqErr.Code) != "55P03" {
+				t.Errorf("fresh custody did not serialize: state=%s err=%v", state, err)
+			}
+		})
+	}
+	assertStandingFence("handoff serializes with standing change", "SELECT "+schema+".confirm_store_handoff($1,$2,$3,$4,$5,$6)", "assign-handoff-1", deliveryOrder, "store-a", "merchant-1", "op-sh-probe", 3)
 	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "HANDOFF_CONFIRMED" {
 		t.Fatalf("confirm store handoff: %s %v", res, err)
 	}
 	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "REPLAYED" {
 		t.Fatalf("confirm store handoff replay: %s %v", res, err)
 	}
+
+	assertStandingFence("pickup serializes with standing change", "SELECT "+schema+".complete_captain_pickup($1,$2,$3,$4)", "assign-handoff-1", "captain-a", "op-pick-probe", pickupProof)
 
 	// 3. Wrong Captain rejected; assigned Captain completes custody transfer + replay.
 	if _, err := fulf.CompleteCaptainPickup(ctx, "assign-handoff-1", "captain-b", "op-pick-wrong", pickupProof); err == nil {

@@ -110,7 +110,6 @@ CREATE FUNCTION __SCHEMA__.issue_dispatch_offer(
 DECLARE
     prior __SCHEMA__.dispatch_offers%ROWTYPE;
     order_mode text;
-    captain_status text;
     decision_at timestamptz;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -151,11 +150,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE order_id = p_order_id) THEN
         RAISE EXCEPTION 'order already has an active assignment' USING ERRCODE = '23505';
     END IF;
-    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing
-    WHERE actor_id = p_captain_actor_id FOR SHARE;
-    IF NOT FOUND OR captain_status <> 'APPROVED' THEN
-        RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
-    END IF;
+    PERFORM __SCHEMA__.require_approved_platform_captain(p_captain_actor_id);
     IF EXISTS (SELECT 1 FROM __SCHEMA__.active_delivery_assignments WHERE captain_actor_id = p_captain_actor_id) THEN
         RAISE EXCEPTION 'captain already has an active assignment' USING ERRCODE = '23505';
     END IF;
@@ -184,7 +179,6 @@ CREATE FUNCTION __SCHEMA__.accept_dispatch_offer(
 DECLARE
     offer_row __SCHEMA__.dispatch_offers%ROWTYPE;
     prior_assign __SCHEMA__.delivery_assignments%ROWTYPE;
-    captain_status text;
     decision_at timestamptz;
 BEGIN
     IF current_setting('transaction_isolation') <> 'read committed' THEN
@@ -216,11 +210,7 @@ BEGIN
     IF EXISTS (SELECT 1 FROM __SCHEMA__.delivery_assignments WHERE assignment_id = p_assignment_id) THEN
         RAISE EXCEPTION 'assignment id already used' USING ERRCODE = '23505';
     END IF;
-    SELECT status INTO captain_status FROM __SCHEMA__.captain_standing
-    WHERE actor_id = p_captain_actor_id FOR SHARE;
-    IF NOT FOUND OR captain_status <> 'APPROVED' THEN
-        RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
-    END IF;
+    PERFORM __SCHEMA__.require_approved_platform_captain(p_captain_actor_id);
     IF EXISTS (SELECT 1 FROM __SCHEMA__.dispatch_offer_outcomes WHERE offer_id = p_offer_id) THEN
         RAISE EXCEPTION 'dispatch offer already resolved' USING ERRCODE = '23505';
     END IF;

@@ -15,6 +15,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/captainstanding"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dispatch"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
@@ -170,21 +171,69 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff-bad","itemCount":1}`, http.StatusForbidden)
 	call(http.MethodPost, "/v1/stores/store-http/orders/"+pickupOrderID+"/handoff-confirmations", merchantToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff-wrong-ord","itemCount":1}`, http.StatusConflict)
+	// An already-issued Identity fixture remains valid while DSH changes
+	// standing. The actual DSH standing repository must fence fresh custody.
+	standingOwner, err := captainstanding.NewPostgresRepository(db, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	changeStanding := func(status captainstanding.Status, version int64, op string) {
+		t.Helper()
+		current, err := standingOwner.Change(ctx, captainstanding.Change{
+			ActorID: "captain-http", Status: status, ExpectedVersion: version, OperationID: op,
+			Reason: "isolated custody boundary", ActingActorID: "operator-http",
+		}, func(context.Context) error { return nil })
+		if err != nil || current.Status != status || current.Version != version+1 {
+			t.Fatalf("canonical standing change: %+v %v", current, err)
+		}
+	}
+	assertCount := func(table string, want int) {
+		t.Helper()
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+"."+table+" WHERE assignment_id=$1", "assign-http-fulfillment").Scan(&count); err != nil || count != want {
+			t.Fatalf("durable %s count=%d want=%d err=%v", table, count, want, err)
+		}
+	}
+	changeStanding(captainstanding.Suspended, 2, "operation-standing-suspend-1")
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
+		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusConflict)
+	assertCount("store_handoff_confirmations", 0)
+	changeStanding(captainstanding.Approved, 3, "operation-standing-resume-1")
 	handoff := call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusOK)
 	if handoff["state"] != "HANDOFF_CONFIRMED" {
 		t.Fatalf("unexpected handoff state: %v", handoff)
 	}
+	changeStanding(captainstanding.Suspended, 4, "operation-standing-suspend-2")
+	replayedHandoff := call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
+		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusOK)
+	if replayedHandoff["state"] != "REPLAYED" {
+		t.Fatalf("historical handoff: %v", replayedHandoff)
+	}
+	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
+		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusConflict)
+	assertCount("captain_pickup_completions", 0)
+	changeStanding(captainstanding.Approved, 5, "operation-standing-resume-2")
 	pickup := call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
 		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusOK)
 	if pickup["state"] != "PICKED_UP" {
 		t.Fatalf("unexpected pickup state: %v", pickup)
 	}
+	changeStanding(captainstanding.Suspended, 6, "operation-standing-suspend-3")
+	replayedPickup := call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
+		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusOK)
+	if replayedPickup["state"] != "REPLAYED" {
+		t.Fatalf("historical pickup: %v", replayedPickup)
+	}
+	assertCount("captain_pickup_completions", 1)
+	// Existing custody is not erased by suspension; the admitted actor
+	// remains responsible for its terminal outcome.
 	delivery := call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", captainToken,
 		`{"outcome":"DELIVERED","operationId":"operation-http-delivery","proofDigest":"2222222222222222222222222222222222222222222222222222222222222222","notes":"تم التسليم"}`, http.StatusOK)
 	if delivery["state"] != "DELIVERED" {
 		t.Fatalf("unexpected delivery state: %v", delivery)
 	}
+	changeStanding(captainstanding.Approved, 7, "operation-standing-resume-3")
 	// Customer self-pickup: foreign Merchant rejected; owning Merchant succeeds + replays.
 	call(http.MethodPost, "/v1/stores/store-http/orders/"+pickupOrderID+"/customer-pickup", foreignMerchantToken,
 		`{"customerActorId":"customer-http","operationId":"operation-http-cp-bad","proofDigest":"3333333333333333333333333333333333333333333333333333333333333333"}`, http.StatusForbidden)

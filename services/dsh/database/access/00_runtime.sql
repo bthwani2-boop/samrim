@@ -107,7 +107,8 @@ GRANT EXECUTE ON FUNCTION __SCHEMA__.captain_standing_blocked(text),
     __SCHEMA__.decline_store_captain_invitation(text,text,text),
     __SCHEMA__.change_store_captain_membership(text,text,bigint,text,text,text,text)
 TO bthwani_dsh_runtime;
-GRANT EXECUTE ON FUNCTION __SCHEMA__.issue_dispatch_offer(text,text,text,text,text,timestamptz),
+GRANT EXECUTE ON FUNCTION __SCHEMA__.require_approved_platform_captain(text),
+    __SCHEMA__.issue_dispatch_offer(text,text,text,text,text,timestamptz),
     __SCHEMA__.accept_dispatch_offer(text,text,text,text),
     __SCHEMA__.decline_dispatch_offer(text,text,text),
     __SCHEMA__.release_delivery_assignment(text,text,text,text),

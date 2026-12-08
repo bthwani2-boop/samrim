@@ -3,7 +3,7 @@ paths:
     post:
       operationId: confirmMerchantStoreOrderHandoff
       summary: Confirm Store-side handoff of an assigned delivery order
-      description: DSH independently verifies the current Identity Merchant bearer or operation-bound browser grant and Store authority, then records an immutable Store handoff confirmation before Captain pickup. Exact operation replay returns REPLAYED.
+      description: DSH verifies current Identity Merchant and Store authority. A new handoff confirmation requires the active assignment and current APPROVED platform Captain standing, serialized with standing changes. An exact authorized historical replay returns REPLAYED without creating a new handoff.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -39,7 +39,7 @@ paths:
     post:
       operationId: completeCurrentCaptainOrderPickup
       summary: Complete Captain pickup and transfer custody for an active delivery assignment
-      description: DSH verifies the current Identity Captain and records immutable custody transfer after Store handoff confirmation. Exact operation replay returns REPLAYED.
+      description: DSH verifies the current Identity Captain. A new custody transfer requires an active assignment, Store handoff confirmation, and current APPROVED DSH standing serialized with standing changes. An exact authorized historical replay returns REPLAYED without transferring custody again.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

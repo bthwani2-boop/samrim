@@ -27,14 +27,14 @@ var reviewedFreshBaseline = map[string]string{
 	"40_customer_cart.sql":                  "0637cb9e41c755c437e75e19d7e9c0fe4df6fd6eb5c09c218dae711cd99737ef",
 	"45_customer_addresses.sql":             "362d3664b50a1e4d9487d0095b5bc151d14a8bc3117309885c0a4bf1cee05f40",
 	"46_customer_favorites.sql":             "20efda08fda9158cf9907216ef2011d7fc7af28e146831ed6f2f795a12aea860",
-	"50_captains.sql":                       "9f30e39044a49841fcbdfbb27d9f76602c6b02f6a7023c91335abde5538ef2b7",
+	"50_captains.sql":                       "6736ff556e1dd58a92fc90215b6c5f8348c2fcccbf997f72590f581887540f4c",
 	"55_store_captain_membership.sql":       "e5f355aed7c33d8c8feb14c767242422eabd228d5767328a160044779ebde9f9",
 	"60_employees.sql":                      "a55d127484a7618aca43e2de0569a07ab11788e850b46e439f38dd67770a4717",
 	"70_notifications.sql":                  "99e0030a5dbbc58231a79d17c88af7011015ba36987af35872864d087d9ce8d1",
 	"80_checkout.sql":                       "9dd53eab70373f28ad76b407303f90af33bfdd09fb5a55426b75d0d9f043116d",
 	"90_orders.sql":                         "842a1e173b05b69fdf37d1a4a7ab77ca3824dbc0d70a12a0e16fa663521c7a71",
-	"95_fulfillment_dispatch.sql":           "90b7d47dfbe821b7807ef6f627076b2ba99208606027d95983bcb318c758bfa7",
-	"96_fulfillment_custody_completion.sql": "31817b552309af7045d56d2cedf153ab7fa0922d3dc5d2d07917b8253a791c4b",
+	"95_fulfillment_dispatch.sql":           "8faec7c1cdeeb36e81a9dd6b98fba2b47eee84530385783f2709009ce3525988",
+	"96_fulfillment_custody_completion.sql": "366a3066bd9459d007e27e63ec5768c65b11814d267b7fe759bc18cca2d6f1bb",
 }
 
 type freshBaselineSource struct{ name, sql string }
