@@ -105,8 +105,8 @@ GRANT EXECUTE ON FUNCTION __SCHEMA__.captain_standing_lock_key(text),
     __SCHEMA__.captain_standing_for_eligibility(text),
     __SCHEMA__.captain_standing_blocked(text),
     __SCHEMA__.invite_store_captain(text,text,text,text,text,text,timestamptz),
-    __SCHEMA__.accept_store_captain_invitation(text,text,text),
-    __SCHEMA__.decline_store_captain_invitation(text,text,text),
+    __SCHEMA__.settle_expired_store_captain_invitations(text,text),
+    __SCHEMA__.decide_store_captain_invitation(text,text,text,text),
     __SCHEMA__.change_store_captain_membership(text,text,bigint,text,text,text,text)
 TO bthwani_dsh_runtime;
 GRANT EXECUTE ON FUNCTION __SCHEMA__.require_approved_platform_captain(text),

@@ -91,20 +91,31 @@ func (s *Store) Invite(ctx context.Context, invitationID, storeID, captainActorI
 		invitationID, storeID, captainActorID, invitedBy, operationID, labelName, expiresAt.UTC())
 }
 
+var errInvitationExpired = errors.New("store captain invitation expired")
+
 func (s *Store) AcceptInvitation(ctx context.Context, invitationID, captainActorID, operationID string) (string, error) {
-	if !idPattern.MatchString(invitationID) || !validActorID(captainActorID) || !idPattern.MatchString(operationID) {
-		return "", errors.New("invalid store captain accept input")
-	}
-	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.accept_store_captain_invitation($1,$2,$3)", s.schema),
-		invitationID, captainActorID, operationID)
+	return s.decideInvitation(ctx, invitationID, captainActorID, operationID, "ACCEPTED")
 }
 
 func (s *Store) DeclineInvitation(ctx context.Context, invitationID, captainActorID, operationID string) (string, error) {
+	return s.decideInvitation(ctx, invitationID, captainActorID, operationID, "DECLINED")
+}
+
+func (s *Store) decideInvitation(ctx context.Context, invitationID, captainActorID, operationID, decision string) (string, error) {
 	if !idPattern.MatchString(invitationID) || !validActorID(captainActorID) || !idPattern.MatchString(operationID) {
-		return "", errors.New("invalid store captain decline input")
+		return "", errors.New("invalid store captain decision input")
 	}
-	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.decline_store_captain_invitation($1,$2,$3)", s.schema),
-		invitationID, captainActorID, operationID)
+	state, err := s.execCommand(ctx, fmt.Sprintf("SELECT %s.decide_store_captain_invitation($1,$2,$3,$4)", s.schema),
+		invitationID, captainActorID, operationID, decision)
+	if err != nil {
+		return "", err
+	}
+	// The database's expiry fact has committed before this refusal is exposed.
+	// A failed/unknown commit must never be reclassified as a confirmed expiry.
+	if state == "EXPIRED" {
+		return "", errInvitationExpired
+	}
+	return state, nil
 }
 
 func (s *Store) ChangeMembership(ctx context.Context, storeID, captainActorID string, expectedVersion int64, newStatus, actingActorID, operationID, reason string) (string, error) {

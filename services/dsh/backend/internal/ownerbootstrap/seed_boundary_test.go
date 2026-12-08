@@ -135,7 +135,7 @@ func TestOwnerBackedPersistentSyntheticRegistrationSeed(t *testing.T) {
 		for _, signature := range []string{
 			"captain_standing_lock_key(text)", "captain_standing_for_eligibility(text)",
 			"captain_standing_blocked(text)", "invite_store_captain(text,text,text,text,text,text,timestamp with time zone)",
-			"accept_store_captain_invitation(text,text,text)", "decline_store_captain_invitation(text,text,text)",
+			"settle_expired_store_captain_invitations(text,text)", "decide_store_captain_invitation(text,text,text,text)",
 			"change_store_captain_membership(text,text,bigint,text,text,text,text)",
 			"require_approved_platform_captain(text)",
 			"issue_dispatch_offer(text,text,text,text,text,timestamp with time zone)",

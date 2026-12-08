@@ -4,6 +4,8 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"net/http"
+	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
@@ -115,7 +117,7 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 			t.Fatal(err)
 		}
 		t.Run("accept", func(t *testing.T) {
-			assertFenced(t, "SELECT __SCHEMA__.accept_store_captain_invitation($1,$2,$3)", "inv-fenced-B", "captain-fenced", "op-fenced-accept-B")
+			assertFenced(t, "SELECT __SCHEMA__.decide_store_captain_invitation($1,$2,$3,$4)", "inv-fenced-B", "captain-fenced", "op-fenced-accept-B", "ACCEPTED")
 		})
 		t.Run("restore", func(t *testing.T) {
 			assertFenced(t, "SELECT __SCHEMA__.change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)", "store-a", "captain-fenced", 2, "ACTIVE", "merchant-1", "op-fenced-restore-A", "restore")
@@ -185,6 +187,109 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 			t.Fatal("Store affiliation granted platform approval")
 		} else {
 			assertSQLState(t, err, "23514")
+		}
+	})
+
+	// Expiry is a durable owner fact, not a new command by the Captain.
+	t.Run("expired_invitation_lifecycle", func(t *testing.T) {
+		seedExpired := func(t *testing.T, id, actor, op string) {
+			t.Helper()
+			_, err := db.ExecContext(ctx, "INSERT INTO "+schema+".store_captain_invitations(invitation_id,store_id,captain_actor_id,invited_by_actor_id,operation_id,label_name,invited_at,expires_at) VALUES($1,'store-a',$2,'merchant-1',$3,'Ali',clock_timestamp()-interval '2 minutes',clock_timestamp()-interval '1 minute')", id, actor, op)
+			if err != nil {
+				t.Fatal(err)
+			}
+		}
+		assertExpired := func(t *testing.T, id string) {
+			t.Helper()
+			var outcome string
+			var op, actor sql.NullString
+			var validTime bool
+			err := db.QueryRowContext(ctx, "SELECT o.outcome,o.operation_id,o.acting_actor_id,o.recorded_at >= i.expires_at FROM "+schema+".store_captain_invitation_outcomes o JOIN "+schema+".store_captain_invitations i USING(invitation_id) WHERE o.invitation_id=$1", id).Scan(&outcome, &op, &actor, &validTime)
+			if err != nil || outcome != "EXPIRED" || op.Valid || actor.Valid || !validTime {
+				t.Errorf("expiry fact %s: outcome=%q operation=%+v actor=%+v time=%t err=%v", id, outcome, op, actor, validTime, err)
+			}
+		}
+		for _, kind := range []string{"accept", "decline", "renew"} {
+			t.Run(kind, func(t *testing.T) {
+				id, actor, op := "inv-expired-"+kind, "captain-expired-"+kind, "op-expired-"+kind
+				seedExpired(t, id, actor, op)
+				list, err := store.ListOpenInvitationsForCaptain(ctx, actor)
+				if err != nil || len(list) != 0 {
+					t.Fatalf("expired invitation presented: %+v %v", list, err)
+				}
+				if _, err := store.DeclineInvitation(ctx, id, "captain-foreign", "op-foreign-expiry"); err == nil {
+					t.Fatal("foreign Captain resolved invitation")
+				} else {
+					assertSQLState(t, err, "42501")
+				}
+				switch kind {
+				case "accept":
+					if state, err := store.AcceptInvitation(ctx, id, actor, "op-expired-accept-attempt"); !errors.Is(err, errInvitationExpired) {
+						t.Errorf("expired accept admitted: %s", state)
+					}
+				case "decline":
+					if state, err := store.DeclineInvitation(ctx, id, actor, "op-expired-decline-attempt"); !errors.Is(err, errInvitationExpired) {
+						t.Errorf("expired decline admitted: %s", state)
+					}
+				case "renew":
+					if state, err := store.Invite(ctx, "inv-expired-renew-new", "store-a", actor, "merchant-1", "op-renew-new", "Ali", future); err != nil || state != "INVITED" {
+						t.Fatalf("renew: %s %v", state, err)
+					}
+				}
+				assertExpired(t, id)
+				if _, err := store.DeclineInvitation(ctx, id, actor, "op-expired-repeat"); !errors.Is(err, errInvitationExpired) {
+					t.Error("expired decision became fresh command")
+				}
+				assertExpired(t, id)
+				if list, err := store.ListActiveMembershipsForCaptain(ctx, actor); err != nil || len(list) != 0 {
+					t.Errorf("expiry granted membership: %+v %v", list, err)
+				}
+			})
+		}
+		t.Run("competing_http_decisions", func(t *testing.T) {
+			const id = "inv-expired-http"
+			const actor = "captain-expired-http"
+			seedExpired(t, id, actor, "op-expired-http")
+			type response struct {
+				code int
+				body string
+			}
+			out := make(chan response, 2)
+			for _, decision := range []string{"accept", "decline"} {
+				go func(decision string) {
+					h := NewHTTPHandler(&stubVerifier{captainActor: actor, captainStatus: http.StatusOK}, store)
+					req := httptest.NewRequest(http.MethodPost, "/v1/captains/me/store-invitations/"+id+"/"+decision, strings.NewReader(`{"operationId":"op-http-expired-`+decision+`"}`))
+					req.Header.Set("Content-Type", "application/json")
+					rec := httptest.NewRecorder()
+					h.ServeHTTP(rec, req)
+					out <- response{rec.Code, rec.Body.String()}
+				}(decision)
+			}
+			for i := 0; i < 2; i++ {
+				result := <-out
+				if result.code != http.StatusConflict || !strings.Contains(result.body, `"error":"MEMBERSHIP_CONFLICT"`) {
+					t.Errorf("expired HTTP decision: %d %s", result.code, result.body)
+				}
+			}
+			assertExpired(t, id)
+			var count int
+			if err := db.QueryRowContext(ctx, "SELECT count(*) FROM "+schema+".store_captain_invitation_outcomes WHERE invitation_id=$1", id).Scan(&count); err != nil || count != 1 {
+				t.Fatalf("expiry count=%d err=%v", count, err)
+			}
+		})
+		// Historical valid decline replays after its deadline, but cannot
+		// be replaced by a different command or converted to acceptance.
+		seedExpired(t, "inv-expired-history", "captain-expired-history", "op-expired-history")
+		exec(`INSERT INTO __SCHEMA__.store_captain_invitation_outcomes(invitation_id,outcome,operation_id,acting_actor_id,recorded_at)
+		SELECT invitation_id,'DECLINED','op-history-decline',captain_actor_id,invited_at
+		FROM __SCHEMA__.store_captain_invitations WHERE invitation_id='inv-expired-history'`)
+		if state, err := store.DeclineInvitation(ctx, "inv-expired-history", "captain-expired-history", "op-history-decline"); err != nil || state != "REPLAYED" {
+			t.Fatalf("historical replay: %s %v", state, err)
+		}
+		if _, err := store.AcceptInvitation(ctx, "inv-expired-history", "captain-expired-history", "op-history-decline"); err == nil {
+			t.Fatal("historical refusal changed to accept")
+		} else {
+			assertSQLState(t, err, "23505")
 		}
 	})
 

@@ -106,6 +106,10 @@ func writeAuthStatus(w http.ResponseWriter, status int) {
 }
 
 func writeSQLFailure(w http.ResponseWriter, err error) {
+	if errors.Is(err, errInvitationExpired) {
+		writeError(w, http.StatusConflict, "MEMBERSHIP_CONFLICT")
+		return
+	}
 	var pqErr *pq.Error
 	if errors.As(err, &pqErr) {
 		switch string(pqErr.Code) {
