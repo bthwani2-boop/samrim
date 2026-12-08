@@ -607,3 +607,166 @@ test("a dispatched view interaction settles from fresh owner evidence, not its s
     });
   }
 });
+
+
+test("corrupt Identity expiry time denies initial, explicit and automatic inbox reads", async t => {
+  for (const invalid of [NaN, Infinity, -Infinity, new Error("clock failed")]) {
+    await t.test(String(invalid), async t => {
+      t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+      let clock = invalid;
+      let reads = 0;
+      const f = fixture(t, {
+        expiryNow: () => { if (clock instanceof Error) throw clock; return clock; },
+        read: async () => { reads++; return { expiresAt: 60000, value: receipt().value }; },
+      });
+      f.inbox.sync();
+      await f.inbox.refresh();
+      assert.equal(reads, 0);
+      assert.equal(f.state().view, null);
+      assert.equal(f.state().busy, false);
+      assert.ok(f.state().message);
+      clock = 1000;
+      await f.inbox.refresh();
+      assert.ok(f.inbox.isCurrent(f.state().view));
+      clock = invalid;
+      t.mock.timers.tick(15000);
+      await turn();
+      assert.equal(reads, 1);
+      assert.equal(f.state().view, null);
+      assert.equal(f.state().busy, false);
+      assert.ok(f.state().message);
+    });
+  }
+});
+
+test("foreground reconciliation retires an elapsed view before its delayed timer", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "Date"], now: 1000 });
+  let clock = 1000, reads = 0, release;
+  const f = fixture(t, {
+    expiryNow: () => clock,
+    read: async () => ++reads === 1
+      ? { expiresAt: 2000, value: receipt().value }
+      : new Promise(resolve => { release = resolve; }),
+  });
+  await f.inbox.refresh();
+  const previous = f.state().view;
+  clock = 2000;
+  f.inbox.sync();
+  assert.equal(reads, 2);
+  assert.equal(f.inbox.isCurrent(previous), false);
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, true);
+  f.inbox.sync();
+  t.mock.timers.tick(1000);
+  assert.equal(reads, 2);
+  release({ expiresAt: 60000, value: receipt(true).value });
+  await turn();
+  assert.ok(f.inbox.isCurrent(f.state().view));
+  assert.equal(f.state().view.page.items[0].read, true);
+});
+
+test("pending foreground reconciliation refuses invalid Identity time and aborts late readback", async t => {
+  let clock = 1000, reads = 0, release, signal;
+  const f = fixture(t, {
+    expiryNow: () => clock,
+    read: async activeSignal => {
+      reads++;
+      signal = activeSignal;
+      return new Promise(resolve => { release = resolve; });
+    },
+  });
+  f.inbox.sync();
+  assert.equal(reads, 1);
+  clock = NaN;
+  f.inbox.sync();
+  assert.equal(signal.aborted, true);
+  assert.equal(f.state().view, null);
+  assert.equal(f.state().busy, false);
+  assert.ok(f.state().message);
+  release({ expiresAt: 60000, value: receipt().value });
+  await turn();
+  assert.equal(f.state().view, null);
+  assert.equal(reads, 1);
+});
+
+test("a newer hidden generation supersedes an initial observation even before any request exists", async t => {
+  for (const action of ["sync", "refresh"]) {
+    let state = emptyNotificationInbox, reads = 0, interrupt = true;
+    const inbox = createNotificationInbox({
+      active: () => {
+        if (interrupt) { interrupt = false; inbox.hide(); }
+        return true;
+      },
+      expiryNow: () => 1000,
+      read: async () => { reads++; return { expiresAt: 60000, value: receipt().value }; },
+      acknowledge: async () => assert.fail("unexpected command"),
+    }, next => { state = next; });
+    t.after(() => inbox.stop());
+    await inbox[action]();
+    await turn();
+    assert.equal(reads, 0, action);
+    assert.equal(state.view, null);
+    await inbox.refresh();
+    assert.equal(reads, 1);
+    assert.ok(inbox.isCurrent(state.view));
+  }
+});
+
+test("invalid time during busy publication cannot dispatch a private operation", async t => {
+  for (const action of ["refresh", "mark", "more", "latest"]) {
+    await t.test(action, async t => {
+      let clock = 1000, reads = 0, writes = 0, interrupt = false;
+      let state = emptyNotificationInbox;
+      const inbox = createNotificationInbox({
+        active: () => true, expiryNow: () => clock,
+        read: async () => { reads++; return { expiresAt: 60000, value: receipt(false, actor, id).value }; },
+        acknowledge: async () => { writes++; return { expiresAt: 60000, value: { actorId: actor, id, read: true } }; },
+      }, next => {
+        state = next;
+        if (interrupt && next.busy) clock = NaN;
+      });
+      t.after(() => inbox.stop());
+      await inbox.refresh();
+      const original = state.view;
+      interrupt = true;
+      if (action === "refresh") await inbox.refresh();
+      else if (action === "mark") await inbox.mark(original, id);
+      else await inbox[action](original);
+      assert.equal(reads, 1);
+      assert.equal(writes, 0);
+      assert.equal(state.view, null);
+      assert.equal(state.busy, false);
+    });
+  }
+});
+
+
+test("each acknowledgement and readback must carry its own finite expiry evidence", async t => {
+  for (const badExpiry of [undefined, NaN, Infinity, -Infinity]) {
+    for (const stage of ["acknowledgement", "readback"]) {
+      await t.test(stage + "/" + String(badExpiry), async t => {
+        let reads = 0, writes = 0;
+        const f = fixture(t, {
+          expiryNow: () => 1000,
+          read: async () => {
+            reads++;
+            return { expiresAt: reads > 1 && stage === "readback" ? badExpiry : 60000,
+              value: receipt(writes > 0).value };
+          },
+          acknowledge: async () => {
+            writes++;
+            return { expiresAt: stage === "acknowledgement" ? badExpiry : 60000,
+              value: { actorId: actor, id, read: true } };
+          },
+        });
+        await f.inbox.refresh();
+        await f.inbox.mark(f.state().view, id);
+        assert.equal(writes, 1);
+        assert.equal(reads, stage === "acknowledgement" ? 1 : 2);
+        assert.equal(f.state().view, null);
+        assert.equal(f.state().busy, false);
+        assert.ok(f.state().message);
+      });
+    }
+  }
+});
