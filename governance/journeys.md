@@ -219,6 +219,47 @@ Apply [finance](finance.md). Verify assignment versus destination change, intake
 
 The actual scenario fields are the canonical proof mappings; do not maintain parallel actor/capability/owner/status matrices. Supporting and exception lanes are not new admitted capabilities.
 
+## Cross-owner order and fulfillment sequence
+
+*Target cross-owner handoff contract for `SINGLE_STORE_ORDER_CREATION` and `BTHWANI_CAPTAIN_DELIVERY` — not runtime or journey closure proof.*
+
+```mermaid
+sequenceDiagram
+  actor C as Customer
+  participant ID as Identity
+  participant DSH as DSH
+  participant WLT as WLT
+  actor M as Merchant
+  actor K as Captain
+
+  C->>ID: Authenticate session / browser owner grant
+  ID-->>C: Verified actor + scoped grant
+  C->>DSH: Submit checkout review & immutable intent (operationId)
+  DSH->>ID: Verify current Customer authority
+  DSH->>DSH: Revalidate Store, catalog, stock, serviceability & commit intent
+  DSH-->>C: Authoritative quote & stable checkoutId
+
+  C->>WLT: Request payment allocation (Wallet / COD / Mixed)
+  WLT->>ID: Verify current Customer authority
+  WLT->>DSH: Independently verify checkout intent & standing
+  alt Allocation committed
+    WLT-->>DSH: Durable allocation evidence
+    DSH->>DSH: Confirm single immutable Order snapshot
+    DSH-->>C: Confirmed Order readback
+    DSH-->>M: Same Order readback (CREATED)
+  else Timeout / Unknown outcome
+    C->>WLT: Re-read by original operationId (no blind retry/refund)
+    C->>DSH: Re-read checkout / Order by original operationId
+  end
+
+  M->>DSH: ACCEPT -> START_PREPARATION -> MARK_READY
+  K->>DSH: Accept dispatch offer (atomic assignment)
+  K->>WLT: Verify / reserve COD coverage (when cash > 0)
+  M->>DSH: Custody handoff to Captain
+  K->>DSH: Confirm final delivery proof
+  DSH-->>WLT: Qualifying completion evidence for settlement
+```
+
 ## End-to-end acceptance and provenance
 
 For every affected interface prove applicable loading, empty, ready, pending, success, forbidden, offline, conflict, reconciliation_required and error states or justify inapplicability. Exercise actual intent, current authorization, canonical mutation, cross-owner handoff, correct next surface, failure/retry/unknown outcome, restart/resume and persisted readback. Verify separate actor/Store isolation and actual affected Web/Android/iOS surfaces as applicable; apply [engineering](engineering.md) and [safety](safety.md). A structural check, mock, screenshot, historical source or independent constituent test does not close a journey. Keep evidence at the owning sources, tests, native CI and authorized work items.

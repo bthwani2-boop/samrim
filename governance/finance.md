@@ -132,6 +132,47 @@ WLT owns monetary attribution; DSH owns qualifying Order/line/quantity/fulfillme
 
 Contribution margin = qualifying platform-earned revenue less attributable variable costs borne by platform (applicable Captain expense, provider fee, platform-funded discount and other documented variable costs). Count adjustment/refund once; no already-netted cost twice, Merchant-funded discount as platform expense or invented Merchant COGS. Separate estimate, committed effect, settled result and unknown/unallocated cost; period and reconciliation completeness explicit. Margin is not net profit. No proxy/analytics ledger proves balances or earnings. Reuse WLT conservation/reconciliation tests and verify metric attribution, units and duplicate/reversal handling.
 
+## Canonical financial ownership and allocation boundaries
+
+*Target WLT ownership contract — not proof of live financial activation or provider readiness.*
+
+```mermaid
+flowchart TD
+  subgraph Inputs["Authoritative Upstream Facts"]
+    ID["Identity\nVerified Actor & Finance Authority"]
+    DSH["DSH\nImmutable Order Snapshot & Qualifying Transitions"]
+    AG["WLT Commercial Agreement\nVersioned, Consented & Finance-Approved"]
+  end
+
+  subgraph WLT_Core["WLT — Sole Financial Ledger Owner (Exact Integer YER)"]
+    ALLOC["CustomerPaymentAllocation\nWALLET / COD / MIXED"]
+    LEDGER["Immutable Balanced Ledger\nOnce-Only Idempotent Posting"]
+    COD["Captain COD Coverage & Exposure\nCash-Only Hold / Release"]
+    SETTLE["SettlementAllocation\nProceeds, Commission, Earnings, Refunds"]
+  end
+
+  subgraph Collectors["Collector Boundaries"]
+    PM["PLATFORM_MANAGED\nWLT Liabilities, Holds & Payouts"]
+    SM["STORE_MANAGED\nExternal Proceeds; WLT Tracks Platform Fees Only"]
+  end
+
+  subgraph Payout["Evidence-Backed Payout & Reconciliation"]
+    DEST["Verified Beneficiary & External Destination"]
+    XFER["Manual Official-Wallet Transfer + Per-Transfer Receipt"]
+    RECON["Independent Statement Reconciliation\n(Distinct Operator)"]
+  end
+
+  ID & DSH & AG --> ALLOC
+  ALLOC --> PM & SM
+  PM --> LEDGER
+  SM --> LEDGER
+  ALLOC -. "BTHWANI_CAPTAIN cash > 0" .-> COD
+  COD --> LEDGER
+  LEDGER --> SETTLE
+  SETTLE --> DEST --> XFER --> RECON
+  RECON -. "Finalize Once" .-> LEDGER
+```
+
 ## Acceptance before financial activation
 
 Prove all applicable permitted relation/channel × model × collector/fulfillment/payment combinations, including denied DIRECT marketplace and unsupported activation. Verify explicit versioned terms, distinct proposal/consent/review/activation and denied self-approval, exact price/commission/markup, consent, COD/WALLET/MIXED, atomic gross eligibility and cash-only holds, concurrency, unknown/replay, pre/post-collection adjustment and cancellation, disputes/refund, commission offsets, provider-approved phone and non-phone receiving identifiers where supported, rejection of unsupported or unverified destinations, destination and recipient changes, transfer/statement reconciliation, exact ledger conservation, personal funding excluded from earnings withdrawal even after replenishment or replay, no duplicated debit/fee/invoice, historical obligations and negative access. Use actual WLT/DSH/Identity runtime and durable readback plus protected restoration, internal risk, legal/contract and consent evidence where applicable. Apply [safety](safety.md#proof-internal-technical-risk-assurance-and-incident-readiness); no extra outside reviewer merely to choose approved target policy, but actual operational segregation of duties remains mandatory. Mock, HTTP 200, syntactic pass and source documentation do not prove financial activation. Unexecuted proof remains NOT_RUN/REVIEW_BLOCKED at the actual owner.

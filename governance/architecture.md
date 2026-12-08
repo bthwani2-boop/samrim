@@ -99,6 +99,49 @@ Prefer deterministic owner operations and established queries; admit model-assis
 
 Any consequential price, inventory, purchase, financial, permission or customer-facing effect requires actual owner action authority, validation, version, idempotency and durable readback. Automatic actions require express bounded admission, deterministic policy, audit, stop/recovery and negative tests. Model and provider choices follow actual outcome, cost and risk evidence, not a fixed stack. Apply [optional model, tool and resource safeguards](safety.md#optional-model-tool-and-resource-safeguards) and [engineering acceptance](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover). No parallel business or engineering workflow.
 
+## Canonical architecture diagram (C4 boundary)
+
+*Target contract and ownership boundaries only — not proof of deployed runtime or global acceptance.*
+
+```mermaid
+flowchart LR
+  subgraph Surfaces["Actor-Facing Surfaces (Presentation Only — Zero BFF)"]
+    Cust["Customer (Web / Android)"]
+    Merch["Merchant (Web / Android)"]
+    Capt["Captain (Web / Android)"]
+    Oper["Operator Control Panel (Web)"]
+  end
+
+  subgraph Owners["Canonical Business Owners (Direct Admitted Contracts)"]
+    ID["Identity Owner\nActors, Sessions, Roles, Grants"]
+    DSH["DSH Owner\nStores, Catalog, Cart, Quote, Orders, Fulfillment, HR"]
+    WLT["WLT Owner\nAgreements, Ledger, Allocation, COD, Settlement"]
+  end
+
+  subgraph Persistence["Isolated Owner Persistence (No Cross-Owner SQL)"]
+    DB_ID[("Identity PostgreSQL")]
+    DB_DSH[("DSH PostgreSQL")]
+    DB_WLT[("WLT PostgreSQL")]
+  end
+
+  Rails["External Financial Rails\n(WireMock in Dev / Approved Providers)"]
+
+  Cust --> ID & DSH & WLT
+  Merch --> ID & DSH & WLT
+  Capt --> ID & DSH & WLT
+  Oper --> ID & DSH & WLT
+
+  DSH -. "Verify Actor / Grant" .-> ID
+  WLT -. "Verify Actor / Grant" .-> ID
+  WLT -. "Verify Store Standing & Intent" .-> DSH
+  DSH -. "Request Payment Allocation / Readback" .-> WLT
+
+  ID --> DB_ID
+  DSH --> DB_DSH
+  WLT --> DB_WLT
+  WLT --> Rails
+```
+
 ## Acceptance boundary
 
 This architecture defines owner law, not proof of deployed SQL, APIs, Direct commerce, routing or subscription readiness. Acceptance requires applicable owner tests, negative authorization and durable effects under [engineering](engineering.md) and [safety](safety.md). No external reviewer staffing requirement substitutes for evidence or blocks authorized development merely by absence.
