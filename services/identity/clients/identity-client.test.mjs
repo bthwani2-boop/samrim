@@ -2121,14 +2121,22 @@ test("actual Identity permission HTTP preserves exact mathematical integer recei
   assert.deepEqual(outcomes, [], "rounded wire values cannot become confirmed revisions");
 });
 
-test("Identity admits only exact, operation-scoped rejection and unambiguous JSON over HTTP", async () => {
+test("Identity admits only actionable, exact operation-scoped rejection and unambiguous JSON over HTTP", { timeout: 15000 }, async () => {
   const { createServer } = await import("node:http");
   let reply;
   let calls = 0;
-  const server = createServer((_req, res) => {
+  const trace = [];
+  const server = createServer((req, res) => {
     calls++;
+    trace.push([req.method, req.url]);
+    req.resume();
     res.writeHead(reply.status, reply.headers ?? {"Content-Type":"application/json","Cache-Control":"no-store",...(reply.status === 401 ? {"WWW-Authenticate": 'Bearer realm="identity"'} : {})});
-    res.end(reply.body);
+    if (reply.disconnected) {
+      res.once("close", reply.disconnected.resolve);
+      res.write('{"error":');
+    } else {
+      res.end(reply.body);
+    }
   });
   await new Promise((resolve, reject) => {
     server.once("error", reject);
@@ -2159,6 +2167,37 @@ test("Identity admits only exact, operation-scoped rejection and unambiguous JSO
       await rejectsAs(write,502,"OPERATION_RESULT_UNKNOWN");
       assert.equal(calls,before+2);
     }
+    // A deliberately unfinished response must be released without waiting
+    // for its body deadline when no complete receipt could alter settlement.
+    const phone = () => issueCustomerPhoneChallenge(base, "+967770000001");
+    const beforeAbandoned = calls;
+    for (const [invoke, status, expectedStatus, code, method] of [
+      ...[418, 404, 409, 429].map(status => [read, status, 502, "OWNER_RESPONSE_INVALID", "GET"]),
+      [read, 500, 503, "OWNER_REQUEST_FAILED", "GET"],
+      [phone, 401, 502, "OPERATION_RESULT_UNKNOWN", "POST"],
+      ...[500, 503, 504].map(status => [write, status, status, "OPERATION_RESULT_UNKNOWN", "POST"]),
+    ]) {
+      const disconnected = Promise.withResolvers();
+      reply = { status, disconnected };
+      let watchdog;
+      try {
+        // Watchdog is shorter than the original 5s body budget; not a
+        // production latency target. It proves a stalled body is not awaited.
+        const elapsed = new Promise((_, reject) => {
+          watchdog = setTimeout(() => reject(new Error("irrelevant body was not released before its deadline: " + status)), 2000);
+        });
+        await Promise.race([
+          Promise.all([rejectsAs(invoke, expectedStatus, code), disconnected.promise]),
+          elapsed,
+        ]);
+        assert.equal(trace.at(-1)[0], method);
+      } finally {
+        clearTimeout(watchdog);
+      }
+    }
+    assert.equal(calls - beforeAbandoned, 9, "abandoned responses never cause replay");
+    reply={status:503,body:'{"error":"OWNER_UNAVAILABLE"}'};
+    await rejectsAs(read,503,"OWNER_UNAVAILABLE");
     reply={status:409,body:'{"error":"ALREADY_PROVISIONED"}'};
     await rejectsAs(read,502,"OWNER_RESPONSE_INVALID");
     await rejectsAs(write,409,"ALREADY_PROVISIONED");
