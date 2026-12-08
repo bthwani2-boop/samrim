@@ -12,10 +12,13 @@ func TestFulfillmentValidation(t *testing.T) {
 	}
 	s := &Store{schema: "dsh_test_1"}
 	validDigest := strings.Repeat("a", 64)
-	if _, err := s.ConfirmStoreHandoff(context.Background(), "short", "store-a", "merchant-1", "op-000001", 1); err == nil {
+	if _, err := s.ConfirmStoreHandoff(context.Background(), "short", "order-0001", "store-a", "merchant-1", "op-000001", 1); err == nil {
 		t.Fatal("short assignment id admitted")
 	}
-	if _, err := s.ConfirmStoreHandoff(context.Background(), "assign-0001", "store-a", "merchant-1", "op-000001", 0); err == nil {
+	if _, err := s.ConfirmStoreHandoff(context.Background(), "assign-0001", "bad-order", "store-a", "merchant-1", "op-000001", 1); err == nil {
+		t.Fatal("invalid order id admitted")
+	}
+	if _, err := s.ConfirmStoreHandoff(context.Background(), "assign-0001", "order-0001", "store-a", "merchant-1", "op-000001", 0); err == nil {
 		t.Fatal("zero item count admitted")
 	}
 	if _, err := s.CompleteCaptainPickup(context.Background(), "assign-0001", "captain-a", "op-000001", "not-a-digest"); err == nil {

@@ -579,7 +579,7 @@ test("every generated browser operation admits its own method, role, query and b
   Object.defineProperty(globalThis, "location", { configurable: true, value: location });
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   const origins = { customer: "http://customer.bthwani.localhost:8081", merchant: "http://merchant.bthwani.localhost:8082", captain: "http://captain.bthwani.localhost:8083", operator: "http://localhost:13000" };
-  const selectors = { storeID: "store-a", cityID: "sanaa", verticalID: "vertical-a", categoryID: "category-a", offerID: "offer-a", runID: "run-1234", operationID: "operation-1234", addressID: "addr-"+"1".repeat(32), orderID: "order-"+"1".repeat(32), relation: "DIRECT", mode: "CUSTOMER_PICKUP", stage: "CREATED", actorId: "captain-a", eventId: "captain-standing-2", id: "00000000-0000-0000-0000-000000000001" };
+  const selectors = { storeID: "store-a", cityID: "sanaa", verticalID: "vertical-a", categoryID: "category-a", offerID: "offer-0001", runID: "run-1234", operationID: "operation-1234", invitationID: "inv-00001", assignmentID: "assign-0001", addressID: "addr-"+"1".repeat(32), orderID: "order-"+"1".repeat(32), relation: "DIRECT", mode: "CUSTOMER_PICKUP", stage: "CREATED", actorId: "captain-a", captainActorId: "captain-a", eventId: "captain-standing-2", id: "00000000-0000-0000-0000-000000000001" };
   let ownerCalls = 0;
   let identityCalls = 0;
   t.mock.method(globalThis, "fetch", async url => {

@@ -102,3 +102,15 @@ test("order-fulfillment parsers reject actor or state tampering", () => {
     parseCompleteCaptainPickupReceipt({ actorId: "captain-1", assignmentId: "assign-0001", state: "BAD" }, "captain-1", "assign-0001"),
   );
 });
+
+test("order-fulfillment rejects control characters in delivery notes before network", async () => {
+  await assert.rejects(
+    recordCurrentCaptainDeliveryOutcome("http://127.0.0.1:3212", validBearer, "captain-1", "assign-0001", {
+      outcome: "DELIVERED",
+      operationId: "op-outcome-2",
+      proofDigest: digest,
+      notes: "bad\ncontrol",
+    }),
+    (err) => err?.status === 400 && err?.code === "INVALID_REQUEST",
+  );
+});

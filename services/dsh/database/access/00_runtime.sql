@@ -111,7 +111,7 @@ GRANT EXECUTE ON FUNCTION __SCHEMA__.issue_dispatch_offer(text,text,text,text,te
     __SCHEMA__.accept_dispatch_offer(text,text,text,text),
     __SCHEMA__.decline_dispatch_offer(text,text,text),
     __SCHEMA__.release_delivery_assignment(text,text,text,text),
-    __SCHEMA__.confirm_store_handoff(text,text,text,text,integer),
+    __SCHEMA__.confirm_store_handoff(text,text,text,text,text,integer),
     __SCHEMA__.complete_captain_pickup(text,text,text,text),
     __SCHEMA__.record_delivery_outcome(text,text,text,text,text,text),
     __SCHEMA__.complete_customer_pickup(text,text,text,text,text,text)

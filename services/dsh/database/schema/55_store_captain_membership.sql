@@ -115,6 +115,7 @@ CREATE FUNCTION __SCHEMA__.invite_store_captain(
     p_expires_at timestamptz
 ) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $invite$
 DECLARE
+    store_owner text;
     prior __SCHEMA__.store_captain_invitations%ROWTYPE;
     existing_status text;
 BEGIN
@@ -130,6 +131,10 @@ BEGIN
        OR p_label_name <> btrim(p_label_name) OR p_label_name ~ '[[:cntrl:]]'
        OR p_expires_at IS NULL OR NOT isfinite(p_expires_at) THEN
         RAISE EXCEPTION 'invalid store captain invite input' USING ERRCODE = '23514';
+    END IF;
+    SELECT owner_actor_id INTO store_owner FROM __SCHEMA__.stores WHERE id = p_store_id FOR SHARE;
+    IF NOT FOUND OR store_owner <> p_invited_by THEN
+        RAISE EXCEPTION 'actor is not authorized for store' USING ERRCODE = '42501';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('__SCHEMA__:store-captain:' || p_store_id || ':' || p_captain_actor_id, 0));
     SELECT * INTO prior FROM __SCHEMA__.store_captain_invitations WHERE operation_id = p_operation_id;
@@ -242,7 +247,7 @@ BEGIN
             inv.store_id, p_captain_actor_id, next_version, p_operation_id, existing.status, 'ACTIVE', p_captain_actor_id, 're-invited and accepted'
         );
     END IF;
-    RETURN 'ACTIVE';
+    RETURN 'ACCEPTED';
 END;
 $accept$;
 REVOKE ALL ON FUNCTION __SCHEMA__.accept_store_captain_invitation(text, text, text) FROM PUBLIC;
@@ -299,6 +304,7 @@ CREATE FUNCTION __SCHEMA__.change_store_captain_membership(
     p_reason text
 ) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $change$
 DECLARE
+    store_owner text;
     current_row __SCHEMA__.store_captain_memberships%ROWTYPE;
     prior_audit __SCHEMA__.store_captain_membership_audit%ROWTYPE;
     next_version bigint;
@@ -316,6 +322,16 @@ BEGIN
        OR p_reason <> btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid store captain membership change input' USING ERRCODE = '23514';
     END IF;
+    IF p_new_status = 'LEFT' THEN
+        IF p_acting_actor_id <> p_captain_actor_id THEN
+            RAISE EXCEPTION 'only the exact captain may leave store membership' USING ERRCODE = '42501';
+        END IF;
+    ELSE
+        SELECT owner_actor_id INTO store_owner FROM __SCHEMA__.stores WHERE id = p_store_id FOR SHARE;
+        IF NOT FOUND OR store_owner <> p_acting_actor_id THEN
+            RAISE EXCEPTION 'actor is not authorized for store' USING ERRCODE = '42501';
+        END IF;
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('__SCHEMA__:store-captain:' || p_store_id || ':' || p_captain_actor_id, 0));
     SELECT * INTO prior_audit FROM __SCHEMA__.store_captain_membership_audit WHERE operation_id = p_operation_id;
     IF FOUND THEN
@@ -332,9 +348,6 @@ BEGIN
     END IF;
     IF current_row.version <> p_expected_version THEN
         RAISE EXCEPTION 'stale store captain membership version' USING ERRCODE = '23514';
-    END IF;
-    IF p_new_status = 'LEFT' AND p_acting_actor_id <> p_captain_actor_id THEN
-        RAISE EXCEPTION 'only the exact captain may leave store membership' USING ERRCODE = '42501';
     END IF;
     IF current_row.status IN ('REMOVED', 'LEFT') THEN
         RAISE EXCEPTION 'removed or left membership requires fresh invitation' USING ERRCODE = '23514';

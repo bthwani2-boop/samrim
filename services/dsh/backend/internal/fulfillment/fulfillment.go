@@ -57,13 +57,13 @@ func NewStore(db *sql.DB, schema string) (*Store, error) {
 	return &Store{db: db, schema: schema}, nil
 }
 
-func (s *Store) ConfirmStoreHandoff(ctx context.Context, assignmentID, storeID, actorID, operationID string, itemCount int) (string, error) {
-	if !idPattern.MatchString(assignmentID) || !storePattern.MatchString(storeID) ||
+func (s *Store) ConfirmStoreHandoff(ctx context.Context, assignmentID, orderID, storeID, actorID, operationID string, itemCount int) (string, error) {
+	if !idPattern.MatchString(assignmentID) || !orderPattern.MatchString(orderID) || !storePattern.MatchString(storeID) ||
 		!validActorID(actorID) || !idPattern.MatchString(operationID) || itemCount < 1 || itemCount > 10000 {
 		return "", errors.New("invalid store handoff input")
 	}
-	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.confirm_store_handoff($1,$2,$3,$4,$5)", s.schema),
-		assignmentID, storeID, actorID, operationID, itemCount)
+	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.confirm_store_handoff($1,$2,$3,$4,$5,$6)", s.schema),
+		assignmentID, orderID, storeID, actorID, operationID, itemCount)
 }
 
 func (s *Store) CompleteCaptainPickup(ctx context.Context, assignmentID, captainActorID, operationID, proofDigest string) (string, error) {

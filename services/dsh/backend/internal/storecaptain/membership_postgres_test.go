@@ -63,7 +63,12 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 	}
 	future := time.Now().Add(24 * time.Hour).UTC()
 
-	// 1. Unsafe platform standing (REVOKED) cannot be bypassed through Store affiliation.
+	// 1. Unsafe platform standing (REVOKED) cannot be bypassed through Store affiliation; foreign Merchant rejected.
+	if _, err := store.Invite(ctx, "inv-foreign-1", "store-a", "captain-local-1", "merchant-2", "op-inv-for1", "Ali", future); err == nil {
+		t.Fatal("foreign merchant invited captain to store-a")
+	} else {
+		assertSQLState(t, err, "42501")
+	}
 	if _, err := store.Invite(ctx, "inv-revoked-1", "store-a", "captain-revoked", "merchant-1", "op-inv-rev1", "Ali", future); err == nil {
 		t.Fatal("revoked captain was invited to store")
 	} else {
@@ -93,7 +98,7 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 	} else {
 		assertSQLState(t, err, "42501")
 	}
-	if res, err := store.AcceptInvitation(ctx, "inv-storeA-1", "captain-local-1", "op-acc-A01"); err != nil || res != "ACTIVE" {
+	if res, err := store.AcceptInvitation(ctx, "inv-storeA-1", "captain-local-1", "op-acc-A01"); err != nil || res != "ACCEPTED" {
 		t.Fatalf("accept store-a: %s %v", res, err)
 	}
 	if res, err := store.AcceptInvitation(ctx, "inv-storeA-1", "captain-local-1", "op-acc-A01"); err != nil || res != "REPLAYED" {
@@ -104,7 +109,7 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 	if res, err := store.Invite(ctx, "inv-storeB-1", "store-b", "captain-local-1", "merchant-2", "op-inv-B01", "أحمد", future); err != nil || res != "INVITED" {
 		t.Fatalf("invite store-b: %s %v", res, err)
 	}
-	if res, err := store.AcceptInvitation(ctx, "inv-storeB-1", "captain-local-1", "op-acc-B01"); err != nil || res != "ACTIVE" {
+	if res, err := store.AcceptInvitation(ctx, "inv-storeB-1", "captain-local-1", "op-acc-B01"); err != nil || res != "ACCEPTED" {
 		t.Fatalf("accept store-b: %s %v", res, err)
 	}
 	list, err := store.ListActiveMembershipsForCaptain(ctx, "captain-local-1")
@@ -112,7 +117,12 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 		t.Fatalf("expected 2 independent store memberships, got %+v %v", list, err)
 	}
 
-	// 3. Versioned lifecycle: suspend (v1->v2), stale version rejected, restore (v2->v3), Captain leave (v3->v4).
+	// 3. Versioned lifecycle: foreign Merchant rejected; suspend (v1->v2), stale version rejected, restore (v2->v3), Captain leave (v3->v4).
+	if _, err := store.ChangeMembership(ctx, "store-a", "captain-local-1", 1, "SUSPENDED", "merchant-2", "op-susp-foreign", "cross-store attack"); err == nil {
+		t.Fatal("foreign merchant suspended captain of store-a")
+	} else {
+		assertSQLState(t, err, "42501")
+	}
 	if res, err := store.ChangeMembership(ctx, "store-a", "captain-local-1", 1, "SUSPENDED", "merchant-1", "op-susp-A1", "temporary pause"); err != nil || res != "SUSPENDED" {
 		t.Fatalf("suspend store-a: %s %v", res, err)
 	}
@@ -143,7 +153,7 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 	if res, err := store.Invite(ctx, "inv-storeA-re1", "store-a", "captain-local-1", "merchant-1", "op-inv-Are1", "كابتن أحمد", future); err != nil || res != "INVITED" {
 		t.Fatalf("re-invite after leave: %s %v", res, err)
 	}
-	if res, err := store.AcceptInvitation(ctx, "inv-storeA-re1", "captain-local-1", "op-acc-Are1"); err != nil || res != "ACTIVE" {
+	if res, err := store.AcceptInvitation(ctx, "inv-storeA-re1", "captain-local-1", "op-acc-Are1"); err != nil || res != "ACCEPTED" {
 		t.Fatalf("re-accept after leave: %s %v", res, err)
 	}
 	listAfter, err := store.ListActiveMembershipsForCaptain(ctx, "captain-local-1")

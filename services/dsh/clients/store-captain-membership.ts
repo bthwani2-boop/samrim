@@ -6,6 +6,15 @@ import { privateOwnerRequest } from "./private-owner-request.ts";
 import { isCaptainStandingActorId, isDshOperationId, isPublicId } from "./wire-values.ts";
 
 const maxSafeVersion = 9007199254740991;
+const controlCharPattern = /[\p{Cc}]/u;
+
+function isValidTrimmedText(value: unknown, min: number, max: number): value is string {
+  if (typeof value !== "string" || value !== value.trim() || controlCharPattern.test(value)) {
+    return false;
+  }
+  const length = Array.from(value).length;
+  return length >= min && length <= max;
+}
 
 export type MerchantMembershipChangeStatus = "ACTIVE" | "SUSPENDED" | "REMOVED";
 
@@ -79,9 +88,7 @@ function parseInvitation(value: unknown): CaptainStoreInvitation {
     !isDshOperationId(fields.invitationId) ||
     !isPublicId(fields.storeId) ||
     !isIdentityActorId(fields.invitedByActorId) ||
-    typeof fields.labelName !== "string" ||
-    fields.labelName.trim().length < 2 ||
-    fields.labelName.length > 100 ||
+    !isValidTrimmedText(fields.labelName, 2, 100) ||
     typeof fields.invitedAt !== "string" ||
     Number.isNaN(Date.parse(fields.invitedAt)) ||
     typeof fields.expiresAt !== "string" ||
@@ -160,8 +167,7 @@ export async function inviteMerchantStoreCaptain(
     !isDshOperationId(input.invitationId) ||
     !isIdentityActorId(input.captainActorId) ||
     !isDshOperationId(input.operationId) ||
-    input.labelName.trim().length < 2 ||
-    input.labelName.length > 100 ||
+    !isValidTrimmedText(input.labelName, 2, 100) ||
     Number.isNaN(Date.parse(input.expiresAt))
   ) {
     throw new DshPublicError(400, "INVALID_REQUEST");
@@ -294,8 +300,7 @@ export async function leaveCurrentCaptainStoreMembership(
     input.expectedVersion < 1 ||
     input.expectedVersion >= maxSafeVersion ||
     !isDshOperationId(input.operationId) ||
-    input.reason.trim().length < 1 ||
-    input.reason.length > 300
+    !isValidTrimmedText(input.reason, 1, 300)
   ) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }
@@ -341,8 +346,7 @@ export async function changeMerchantStoreCaptainMembership(
     input.expectedVersion >= maxSafeVersion ||
     (input.newStatus !== "ACTIVE" && input.newStatus !== "SUSPENDED" && input.newStatus !== "REMOVED") ||
     !isDshOperationId(input.operationId) ||
-    input.reason.trim().length < 1 ||
-    input.reason.length > 300
+    !isValidTrimmedText(input.reason, 1, 300)
   ) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }

@@ -7,6 +7,11 @@ import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 const orderIdPattern = /^order-[A-Za-z0-9._-]{1,122}$/;
 const proofDigestPattern = /^[0-9a-f]{64}$/;
+const controlCharPattern = /[\p{Cc}]/u;
+
+function isValidNotes(value: unknown): value is string {
+  return typeof value === "string" && !controlCharPattern.test(value) && Array.from(value).length <= 300;
+}
 
 export type DeliveryOutcomeCode = "DELIVERED" | "FAILED_RETURNED_TO_STORE";
 
@@ -219,8 +224,7 @@ export async function recordCurrentCaptainDeliveryOutcome(
     (input.outcome !== "DELIVERED" && input.outcome !== "FAILED_RETURNED_TO_STORE") ||
     !isDshOperationId(input.operationId) ||
     !proofDigestPattern.test(input.proofDigest) ||
-    typeof input.notes !== "string" ||
-    input.notes.length > 300
+    !isValidNotes(input.notes)
   ) {
     throw new DshPublicError(400, "INVALID_REQUEST");
   }

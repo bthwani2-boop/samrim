@@ -73,34 +73,44 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 	exec(`INSERT INTO __SCHEMA__.service_cities(id, active) VALUES ('sanaa', true)`)
 	exec(`INSERT INTO __SCHEMA__.verticals(id, active) VALUES ('grocery', true)`)
 	exec(`INSERT INTO __SCHEMA__.stores(id, owner_actor_id, city_id, vertical_id, relation, name)
-		VALUES ('store-http', 'merchant-http', 'sanaa', 'grocery', 'MARKETPLACE', 'متجر اختبار')`)
+		VALUES ('store-http', 'merchant-http', 'sanaa', 'grocery', 'MARKETPLACE', 'متجر اختبار'),
+		       ('store-other', 'merchant-other', 'sanaa', 'grocery', 'MARKETPLACE', 'متجر آخر')`)
 	exec(`INSERT INTO __SCHEMA__.customer_carts(actor_id, store_id, version) VALUES ('customer-http', 'store-http', 1)`)
 	exec(`INSERT INTO __SCHEMA__.captain_standing(actor_id, status, version, changed_by_actor, change_reason)
 		VALUES ('captain-http', 'APPROVED', 2, 'operator-http', 'isolated HTTP proof')`)
-	checkoutID := "checkout-0123456789abcdef0123456789abcdef"
-	requestHash := sha256.Sum256([]byte(checkoutID))
-	quotePayload := []byte(`{"totalYer":"750"}`)
-	quoteDigest := sha256.Sum256(quotePayload)
-	exec(`INSERT INTO __SCHEMA__.checkout_intents
-		(checkout_id, operation_id, actor_id, store_id, cart_version, sales_channel, recipient_purpose, fulfillment_mode, request_hash)
-		VALUES ($1,'operation-http-checkout','customer-http','store-http',1,'MARKETPLACE','SELF','BTHWANI_CAPTAIN',$2)`, checkoutID, requestHash[:])
-	var orderID string
-	if err := db.QueryRowContext(ctx, `INSERT INTO `+schema+`.orders
-		(checkout_id, quote_version, quote_expires_at, agreement_version, cancellation_policy, quote_payload, quote_digest)
-		VALUES ($1,1,clock_timestamp()+interval '1 hour',1,'OPERATIONS_ONLY',$2,$3)
-		RETURNING order_id`, checkoutID, quotePayload, hex.EncodeToString(quoteDigest[:])).Scan(&orderID); err != nil {
-		t.Fatalf("create confirmed order fixture: %v", err)
+	seedOrder := func(hexSuffix, mode, readyStage string) string {
+		t.Helper()
+		cid := "checkout-" + hexSuffix
+		rHash := sha256.Sum256([]byte(cid))
+		qPayload := []byte(`{"totalYer":"750"}`)
+		qDigest := sha256.Sum256(qPayload)
+		exec(`INSERT INTO __SCHEMA__.checkout_intents
+			(checkout_id, operation_id, actor_id, store_id, cart_version, sales_channel, recipient_purpose, fulfillment_mode, request_hash)
+			VALUES ($1,$2,'customer-http','store-http',1,'MARKETPLACE','SELF',$3,$4)`, cid, "op-chk-"+hexSuffix[:8], mode, rHash[:])
+		var oid string
+		if err := db.QueryRowContext(ctx, `INSERT INTO `+schema+`.orders
+			(checkout_id, quote_version, quote_expires_at, agreement_version, cancellation_policy, quote_payload, quote_digest)
+			VALUES ($1,1,clock_timestamp()+interval '1 hour',1,'OPERATIONS_ONLY',$2,$3)
+			RETURNING order_id`, cid, qPayload, hex.EncodeToString(qDigest[:])).Scan(&oid); err != nil {
+			t.Fatalf("create confirmed order fixture: %v", err)
+		}
+		exec(`INSERT INTO __SCHEMA__.order_transitions(order_id, version, acting_actor_id, operation_id, action, stage)
+			VALUES ($1,2,'merchant-http',$2,'ACCEPT','MERCHANT_ACCEPTED'),
+			       ($1,3,'merchant-http',$3,'START_PREPARATION','PREPARING'),
+			       ($1,4,'merchant-http',$4,'MARK_READY',$5)`,
+			oid, "op-acc-"+hexSuffix[:8], "op-prp-"+hexSuffix[:8], "op-rdy-"+hexSuffix[:8], readyStage)
+		return oid
 	}
-	exec(`INSERT INTO __SCHEMA__.order_transitions(order_id, version, acting_actor_id, operation_id, action, stage)
-		VALUES ($1,2,'merchant-http','operation-http-order-accept','ACCEPT','MERCHANT_ACCEPTED'),
-		       ($1,3,'merchant-http','operation-http-prepare','START_PREPARATION','PREPARING'),
-		       ($1,4,'merchant-http','operation-http-ready','MARK_READY','READY_FOR_DISPATCH')`, orderID)
+	orderID := seedOrder("0123456789abcdef0123456789abcdef", "BTHWANI_CAPTAIN", "READY_FOR_DISPATCH")
+	pickupOrderID := seedOrder("fedcba9876543210fedcba9876543210", "CUSTOMER_PICKUP", "READY_FOR_PICKUP")
 
 	captainToken := testfixture.Bearer("fulfillment-captain")
 	merchantToken := testfixture.Bearer("fulfillment-merchant")
+	foreignMerchantToken := testfixture.Bearer("fulfillment-foreign-merchant")
 	identity := postgresFulfillmentIdentity{
-		captainToken:  {Subject: "captain-http", Role: identityaccess.CaptainRole},
-		merchantToken: {Subject: "merchant-http", Role: identityaccess.MerchantRole},
+		captainToken:         {Subject: "captain-http", Role: identityaccess.CaptainRole},
+		merchantToken:        {Subject: "merchant-http", Role: identityaccess.MerchantRole},
+		foreignMerchantToken: {Subject: "merchant-other", Role: identityaccess.MerchantRole},
 	}
 	mux := http.NewServeMux()
 	if err := mountCaptainFulfillmentRoutes(mux, db, schema, identity); err != nil {
@@ -155,12 +165,61 @@ func TestFulfillmentRoutesJoinedPostgresHTTP(t *testing.T) {
 	}
 	call(http.MethodPost, "/v1/captains/me/dispatch-offers/offer-http-fulfillment/accept", captainToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-accept"}`, http.StatusOK)
-	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
+	// Foreign Merchant and mismatched Order ID are rejected before mutation.
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", foreignMerchantToken,
+		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff-bad","itemCount":1}`, http.StatusForbidden)
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+pickupOrderID+"/handoff-confirmations", merchantToken,
+		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff-wrong-ord","itemCount":1}`, http.StatusConflict)
+	handoff := call(http.MethodPost, "/v1/stores/store-http/orders/"+orderID+"/handoff-confirmations", merchantToken,
 		`{"assignmentId":"assign-http-fulfillment","operationId":"operation-http-handoff","itemCount":1}`, http.StatusOK)
-	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
+	if handoff["state"] != "HANDOFF_CONFIRMED" {
+		t.Fatalf("unexpected handoff state: %v", handoff)
+	}
+	pickup := call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/pickup", captainToken,
 		`{"operationId":"operation-http-pickup","proofDigest":"1111111111111111111111111111111111111111111111111111111111111111"}`, http.StatusOK)
-	call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", captainToken,
+	if pickup["state"] != "PICKED_UP" {
+		t.Fatalf("unexpected pickup state: %v", pickup)
+	}
+	delivery := call(http.MethodPost, "/v1/captains/me/assignments/assign-http-fulfillment/delivery-outcome", captainToken,
 		`{"outcome":"DELIVERED","operationId":"operation-http-delivery","proofDigest":"2222222222222222222222222222222222222222222222222222222222222222","notes":"تم التسليم"}`, http.StatusOK)
+	if delivery["state"] != "DELIVERED" {
+		t.Fatalf("unexpected delivery state: %v", delivery)
+	}
+	// Customer self-pickup: foreign Merchant rejected; owning Merchant succeeds + replays.
+	call(http.MethodPost, "/v1/stores/store-http/orders/"+pickupOrderID+"/customer-pickup", foreignMerchantToken,
+		`{"customerActorId":"customer-http","operationId":"operation-http-cp-bad","proofDigest":"3333333333333333333333333333333333333333333333333333333333333333"}`, http.StatusForbidden)
+	custPickup := call(http.MethodPost, "/v1/stores/store-http/orders/"+pickupOrderID+"/customer-pickup", merchantToken,
+		`{"customerActorId":"customer-http","operationId":"operation-http-cp","proofDigest":"3333333333333333333333333333333333333333333333333333333333333333"}`, http.StatusOK)
+	if custPickup["state"] != "PICKED_UP_BY_CUSTOMER" {
+		t.Fatalf("unexpected customer pickup state: %v", custPickup)
+	}
+	// Store-affiliated Captain membership HTTP lifecycle over real PostgreSQL:
+	// foreign Merchant rejected; owning Merchant invites -> Captain accepts -> Merchant suspends -> Captain leaves.
+	expiresAt := time.Now().Add(24 * time.Hour).UTC().Format(time.RFC3339)
+	call(http.MethodPost, "/v1/stores/store-http/captain-invitations", foreignMerchantToken,
+		`{"invitationId":"inv-http-forb","captainActorId":"captain-http","operationId":"operation-inv-forb","labelName":"كابتن المتجر","expiresAt":"`+expiresAt+`"}`, http.StatusForbidden)
+	invited := call(http.MethodPost, "/v1/stores/store-http/captain-invitations", merchantToken,
+		`{"invitationId":"inv-http-0001","captainActorId":"captain-http","operationId":"operation-inv-0001","labelName":"كابتن المتجر","expiresAt":"`+expiresAt+`"}`, http.StatusOK)
+	if invited["state"] != "INVITED" {
+		t.Fatalf("unexpected invite state: %v", invited)
+	}
+	accepted := call(http.MethodPost, "/v1/captains/me/store-invitations/inv-http-0001/accept", captainToken,
+		`{"operationId":"operation-acc-inv-1"}`, http.StatusOK)
+	if accepted["state"] != "ACCEPTED" {
+		t.Fatalf("unexpected accept invitation state: %v", accepted)
+	}
+	call(http.MethodPatch, "/v1/stores/store-http/captain-memberships/captain-http", foreignMerchantToken,
+		`{"expectedVersion":1,"newStatus":"SUSPENDED","operationId":"operation-susp-forb","reason":"unauthorized"}`, http.StatusForbidden)
+	suspended := call(http.MethodPatch, "/v1/stores/store-http/captain-memberships/captain-http", merchantToken,
+		`{"expectedVersion":1,"newStatus":"SUSPENDED","operationId":"operation-susp-0001","reason":"temporary pause"}`, http.StatusOK)
+	if suspended["state"] != "SUSPENDED" {
+		t.Fatalf("unexpected suspend state: %v", suspended)
+	}
+	left := call(http.MethodPost, "/v1/captains/me/store-memberships/store-http/leave", captainToken,
+		`{"expectedVersion":2,"operationId":"operation-leave-0001","reason":"leaving store"}`, http.StatusOK)
+	if left["state"] != "LEFT" {
+		t.Fatalf("unexpected leave state: %v", left)
+	}
 	var outcome string
 	var assignmentCount, pickupCount int
 	if err := db.QueryRowContext(ctx, `SELECT outcome.outcome,

@@ -23,7 +23,7 @@ type AccessVerifier interface {
 
 // Repository abstracts canonical DSH fulfillment custody and completion SQL persistence.
 type Repository interface {
-	ConfirmStoreHandoff(ctx context.Context, assignmentID, storeID, actorID, operationID string, itemCount int) (string, error)
+	ConfirmStoreHandoff(ctx context.Context, assignmentID, orderID, storeID, actorID, operationID string, itemCount int) (string, error)
 	CompleteCaptainPickup(ctx context.Context, assignmentID, captainActorID, operationID, proofDigest string) (string, error)
 	RecordDeliveryOutcome(ctx context.Context, assignmentID, captainActorID, outcome, operationID, proofDigest, notes string) (string, error)
 	CompleteCustomerPickup(ctx context.Context, orderID, storeID, customerActorID, releasedByActorID, operationID, proofDigest string) (string, error)
@@ -143,7 +143,7 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeAuthStatus(w, status)
 			return
 		}
-		state, err := h.repo.ConfirmStoreHandoff(r.Context(), body.AssignmentID, storeID, actorID, body.OperationID, body.ItemCount)
+		state, err := h.repo.ConfirmStoreHandoff(r.Context(), body.AssignmentID, orderID, storeID, actorID, body.OperationID, body.ItemCount)
 		if err != nil {
 			writeSQLFailure(w, err)
 			return

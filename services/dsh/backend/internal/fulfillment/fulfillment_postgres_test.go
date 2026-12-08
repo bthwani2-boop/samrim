@@ -131,16 +131,26 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 		assertSQLState(t, err, "23514")
 	}
 
-	// 2. Wrong Store rejected; owning Store confirms handoff + idempotent replay.
-	if _, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", "store-b", "merchant-2", "op-sh-wrong", 2); err == nil {
+	// 2. Wrong Store, foreign Merchant, and mismatched Order rejected; owning Store confirms handoff + idempotent replay.
+	if _, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-b", "merchant-2", "op-sh-wrong", 2); err == nil {
 		t.Fatal("wrong store confirmed handoff")
 	} else {
 		assertSQLState(t, err, "42501")
 	}
-	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "STORE_CONFIRMED" {
+	if _, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-a", "merchant-2", "op-sh-foreign-actor", 2); err == nil {
+		t.Fatal("foreign merchant confirmed handoff on store-a")
+	} else {
+		assertSQLState(t, err, "42501")
+	}
+	if _, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", pickupOrder1, "store-a", "merchant-1", "op-sh-wrong-order", 2); err == nil {
+		t.Fatal("mismatched order confirmed handoff")
+	} else {
+		assertSQLState(t, err, "23514")
+	}
+	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "HANDOFF_CONFIRMED" {
 		t.Fatalf("confirm store handoff: %s %v", res, err)
 	}
-	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "REPLAYED" {
+	if res, err := fulf.ConfirmStoreHandoff(ctx, "assign-handoff-1", deliveryOrder, "store-a", "merchant-1", "op-sh-0001", 3); err != nil || res != "REPLAYED" {
 		t.Fatalf("confirm store handoff replay: %s %v", res, err)
 	}
 
@@ -150,7 +160,7 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 	} else {
 		assertSQLState(t, err, "42501")
 	}
-	if res, err := fulf.CompleteCaptainPickup(ctx, "assign-handoff-1", "captain-a", "op-pick-0001", pickupProof); err != nil || res != "IN_CUSTODY" {
+	if res, err := fulf.CompleteCaptainPickup(ctx, "assign-handoff-1", "captain-a", "op-pick-0001", pickupProof); err != nil || res != "PICKED_UP" {
 		t.Fatalf("complete captain pickup: %s %v", res, err)
 	}
 	if res, err := fulf.CompleteCaptainPickup(ctx, "assign-handoff-1", "captain-a", "op-pick-0001", pickupProof); err != nil || res != "REPLAYED" {
@@ -198,7 +208,12 @@ func TestFulfillmentCustodyAndCompletionRealPostgres(t *testing.T) {
 	} else {
 		assertSQLState(t, err, "42501")
 	}
-	if res, err := fulf.CompleteCustomerPickup(ctx, pickupOrder1, "store-a", "customer-1", "merchant-1", "op-cp-0001", custPickupProof); err != nil || res != "PICKED_UP" {
+	if _, err := fulf.CompleteCustomerPickup(ctx, pickupOrder1, "store-a", "customer-1", "merchant-2", "op-cp-foreign-merch", custPickupProof); err == nil {
+		t.Fatal("foreign merchant admitted customer pickup on store-a")
+	} else {
+		assertSQLState(t, err, "42501")
+	}
+	if res, err := fulf.CompleteCustomerPickup(ctx, pickupOrder1, "store-a", "customer-1", "merchant-1", "op-cp-0001", custPickupProof); err != nil || res != "PICKED_UP_BY_CUSTOMER" {
 		t.Fatalf("complete customer pickup: %s %v", res, err)
 	}
 	if res, err := fulf.CompleteCustomerPickup(ctx, pickupOrder1, "store-a", "customer-1", "merchant-1", "op-cp-0001", custPickupProof); err != nil || res != "REPLAYED" {

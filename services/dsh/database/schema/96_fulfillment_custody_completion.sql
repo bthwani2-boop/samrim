@@ -87,12 +87,14 @@ FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.guard_post_custody_assignment_release()
 -- Store confirms handoff readiness for an active assignment on its own Order.
 CREATE FUNCTION __SCHEMA__.confirm_store_handoff(
     p_assignment_id text,
+    p_order_id text,
     p_store_id text,
     p_actor_id text,
     p_operation_id text,
     p_item_count integer
 ) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $confirm$
 DECLARE
+    store_owner text;
     assign_row __SCHEMA__.delivery_assignments%ROWTYPE;
     intent_row __SCHEMA__.checkout_intents%ROWTYPE;
     prior __SCHEMA__.store_handoff_confirmations%ROWTYPE;
@@ -101,21 +103,29 @@ BEGIN
         RAISE EXCEPTION 'store handoff confirmation requires read committed' USING ERRCODE = '25000';
     END IF;
     IF p_assignment_id IS NULL OR p_assignment_id !~ '^[A-Za-z0-9._-]{8,128}$'
+       OR p_order_id IS NULL OR p_order_id !~ '^order-[A-Za-z0-9._-]{1,122}$'
        OR p_store_id IS NULL OR p_store_id !~ '^[a-z0-9-]{1,64}$'
        OR __SCHEMA__.valid_actor_id(p_actor_id) IS NOT TRUE
        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_item_count IS NULL OR p_item_count NOT BETWEEN 1 AND 10000 THEN
         RAISE EXCEPTION 'invalid store handoff confirmation input' USING ERRCODE = '23514';
     END IF;
+    SELECT owner_actor_id INTO store_owner FROM __SCHEMA__.stores WHERE id = p_store_id FOR SHARE;
+    IF NOT FOUND OR store_owner <> p_actor_id THEN
+        RAISE EXCEPTION 'actor is not authorized for store' USING ERRCODE = '42501';
+    END IF;
     SELECT * INTO assign_row FROM __SCHEMA__.delivery_assignments WHERE assignment_id = p_assignment_id;
     IF NOT FOUND THEN
         RAISE EXCEPTION 'delivery assignment not found' USING ERRCODE = '23514';
     END IF;
+    IF assign_row.order_id <> p_order_id THEN
+        RAISE EXCEPTION 'delivery assignment does not belong to order' USING ERRCODE = '23514';
+    END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('__SCHEMA__:dispatch-order:' || assign_row.order_id, 0));
     SELECT * INTO prior FROM __SCHEMA__.store_handoff_confirmations WHERE assignment_id = p_assignment_id;
     IF FOUND THEN
-        IF ROW(prior.store_id, prior.confirmed_by_actor_id, prior.operation_id, prior.item_count)
-           IS DISTINCT FROM ROW(p_store_id, p_actor_id, p_operation_id, p_item_count) THEN
+        IF ROW(prior.order_id, prior.store_id, prior.confirmed_by_actor_id, prior.operation_id, prior.item_count)
+           IS DISTINCT FROM ROW(p_order_id, p_store_id, p_actor_id, p_operation_id, p_item_count) THEN
             RAISE EXCEPTION 'store handoff confirmation conflict' USING ERRCODE = '23505';
         END IF;
         RETURN 'REPLAYED';
@@ -134,10 +144,10 @@ BEGIN
     ) VALUES (
         p_assignment_id, assign_row.order_id, p_store_id, p_actor_id, p_operation_id, p_item_count
     );
-    RETURN 'STORE_CONFIRMED';
+    RETURN 'HANDOFF_CONFIRMED';
 END;
 $confirm$;
-REVOKE ALL ON FUNCTION __SCHEMA__.confirm_store_handoff(text, text, text, text, integer) FROM PUBLIC;
+REVOKE ALL ON FUNCTION __SCHEMA__.confirm_store_handoff(text, text, text, text, text, integer) FROM PUBLIC;
 
 -- Assigned Captain completes custody transfer after Store confirmation.
 CREATE FUNCTION __SCHEMA__.complete_captain_pickup(
@@ -186,7 +196,7 @@ BEGIN
     ) VALUES (
         p_assignment_id, assign_row.order_id, p_captain_actor_id, p_operation_id, p_proof_digest
     );
-    RETURN 'IN_CUSTODY';
+    RETURN 'PICKED_UP';
 END;
 $pickup$;
 REVOKE ALL ON FUNCTION __SCHEMA__.complete_captain_pickup(text, text, text, text) FROM PUBLIC;
@@ -251,6 +261,7 @@ CREATE FUNCTION __SCHEMA__.complete_customer_pickup(
     p_proof_digest text
 ) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $cpickup$
 DECLARE
+    store_owner text;
     intent_row __SCHEMA__.checkout_intents%ROWTYPE;
     prior __SCHEMA__.order_customer_pickups%ROWTYPE;
 BEGIN
@@ -264,6 +275,10 @@ BEGIN
        OR p_operation_id IS NULL OR p_operation_id !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_proof_digest IS NULL OR p_proof_digest !~ '^[0-9a-f]{64}$' THEN
         RAISE EXCEPTION 'invalid customer pickup input' USING ERRCODE = '23514';
+    END IF;
+    SELECT owner_actor_id INTO store_owner FROM __SCHEMA__.stores WHERE id = p_store_id FOR SHARE;
+    IF NOT FOUND OR store_owner <> p_released_by_actor_id THEN
+        RAISE EXCEPTION 'actor is not authorized for store' USING ERRCODE = '42501';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('__SCHEMA__:dispatch-order:' || p_order_id, 0));
     SELECT * INTO prior FROM __SCHEMA__.order_customer_pickups WHERE order_id = p_order_id;
@@ -294,7 +309,7 @@ BEGIN
     ) VALUES (
         p_order_id, p_store_id, p_customer_actor_id, p_released_by_actor_id, p_operation_id, p_proof_digest
     );
-    RETURN 'PICKED_UP';
+    RETURN 'PICKED_UP_BY_CUSTOMER';
 END;
 $cpickup$;
 REVOKE ALL ON FUNCTION __SCHEMA__.complete_customer_pickup(text, text, text, text, text, text) FROM PUBLIC;

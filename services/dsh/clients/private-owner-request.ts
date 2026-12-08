@@ -316,14 +316,19 @@ function canonicalActorSegment(segment: string): boolean {
 
 function validPathSegment(parameter: string, value: string, operation: Operation): boolean {
   switch (parameter) {
-    case "{storeID}": case "{cityID}": case "{verticalID}": case "{categoryID}": case "{offerID}":
+    case "{storeID}": case "{cityID}": case "{verticalID}": case "{categoryID}":
       return isPublicId(value);
-    case "{operationID}": case "{runID}": return isDshOperationId(value);
+    case "{offerID}":
+      return operation === "acceptCurrentCaptainDispatchOffer" || operation === "declineCurrentCaptainDispatchOffer"
+        ? isDshOperationId(value)
+        : isPublicId(value);
+    case "{operationID}": case "{runID}": case "{invitationID}": case "{assignmentID}":
+      return isDshOperationId(value);
     case "{addressID}": return isCustomerAddressId(value);
     case "{orderID}": return isOrderId(value);
     case "{relation}": return isStoreRelation(value);
     case "{mode}": case "{stage}": return operation === "readOrderStageTarget" || operation === "approveOrderStageTarget";
-    case "{actorId}": return canonicalActorSegment(value);
+    case "{actorId}": case "{captainActorId}": return canonicalActorSegment(value);
     case "{eventId}": return isNotificationId(value);
     case "{id}": return operation === "markOperatorCaptainInterestContacted"
       ? /^[1-9][0-9]{0,15}$/.test(value) && Number.isSafeInteger(Number(value))

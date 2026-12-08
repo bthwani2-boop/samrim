@@ -29,17 +29,19 @@ func (v *stubVerifier) VerifyCaptain(_ context.Context, _ *http.Request, op stri
 }
 
 type stubRepo struct {
-	handoffState  string
-	handoffErr    error
-	pickupState   string
-	pickupErr     error
-	outcomeState  string
-	outcomeErr    error
-	customerState string
-	customerErr   error
+	handoffState   string
+	handoffErr     error
+	handoffOrderID string
+	pickupState    string
+	pickupErr      error
+	outcomeState   string
+	outcomeErr     error
+	customerState  string
+	customerErr    error
 }
 
-func (r *stubRepo) ConfirmStoreHandoff(_ context.Context, _, _, _, _ string, _ int) (string, error) {
+func (r *stubRepo) ConfirmStoreHandoff(_ context.Context, _, orderID, _, _, _ string, _ int) (string, error) {
+	r.handoffOrderID = orderID
 	return r.handoffState, r.handoffErr
 }
 
@@ -80,8 +82,8 @@ func TestFulfillmentHTTPHandler(t *testing.T) {
 		if rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), `"state":"HANDOFF_CONFIRMED"`) {
 			t.Fatalf("expected 200 HANDOFF_CONFIRMED, got %d %s", rec.Code, rec.Body.String())
 		}
-		if rec.Header().Get("Cache-Control") != "no-store" || verifier.lastOp != "confirmMerchantStoreOrderHandoff" {
-			t.Fatalf("unexpected headers/op: %q %q", rec.Header().Get("Cache-Control"), verifier.lastOp)
+		if rec.Header().Get("Cache-Control") != "no-store" || verifier.lastOp != "confirmMerchantStoreOrderHandoff" || repo.handoffOrderID != "order-1" {
+			t.Fatalf("unexpected headers/op/order: %q %q %q", rec.Header().Get("Cache-Control"), verifier.lastOp, repo.handoffOrderID)
 		}
 	})
 
