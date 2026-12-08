@@ -573,6 +573,10 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     if ($DockerContext -eq 'bthwani-lenovo') {
         $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
         $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
+        # The fresh DSH owner integration tests require the exact database
+        # owner as session_user. Enable that isolated owner login only inside
+        # this disposable cluster; serving roles remain separate and restricted.
+        $null = Invoke-Pg 'postgres' $admin "ALTER ROLE bthwani_dsh_owner LOGIN PASSWORD '$fixturePassword';"
         Invoke-DshPostgresTest $dispatchBinary $dispatchPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestCaptainDispatchRealPostgres'
         Invoke-DshPostgresTest $fulfillmentBinary $fulfillmentPackage 'BTHWANI_FULFILLMENT_TEST_DATABASE_URL' 'TestFulfillmentCustodyAndCompletionRealPostgres'
         Invoke-DshPostgresTest $storeCaptainBinary $storeCaptainPackage 'BTHWANI_STORECAPTAIN_TEST_DATABASE_URL' 'TestStoreCaptainMembershipRealPostgres'
