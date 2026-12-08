@@ -292,8 +292,28 @@ SELECT jsonb_build_object(
 )::text;
 "@
     $catalog = Invoke-Pg $Database $admin $sql
-    $data = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--data-only','--format=plain','--restrict-key=bthwaniFreshProof',
-        "--schema=$dshSchema",'-U',$admin,'-d',$Database)
+    # Native data-only dumps can order cyclic foreign-key relations differently
+    # after a full restore. Compare the complete native SQL payload in stable
+    # archive-entry order, retaining table association, row order and all values.
+    $snapshotArchive = '/tmp/dsh-snapshot.dump'
+    $snapshotList = '/tmp/dsh-snapshot.list'
+    $null = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--data-only','--format=custom',
+        "--schema=$dshSchema",'-U',$admin,'-d',$Database,'-f',$snapshotArchive)
+    $toc = Invoke-Docker @('exec',$container,'pg_restore','--list',$snapshotArchive)
+    $entries = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in ($toc -split '\r?\n')) {
+        if ($line -match '^\s*(?:;.*)?$') { continue }
+        if ($line -cnotmatch '^([0-9]+); [0-9]+ [0-9]+ (.+)$') { throw 'Unrecognized native archive entry' }
+        $id = $Matches[1]
+        $key = $Matches[2]
+        if (!$ids.Add($id) -or $entries.ContainsKey($key)) { throw 'Ambiguous native archive entry' }
+        $entries.Add($key,$line)
+    }
+    if (!$entries.Count) { throw 'Missing native data archive entries' }
+    ($entries.Values -join "`n") | & docker --context $DockerContext exec -i $container sh -ec 'cat > /tmp/dsh-snapshot.list'
+    if ($LASTEXITCODE -ne 0) { throw 'Native archive order unavailable' }
+    $data = Invoke-Docker @('exec',$container,'pg_restore',"--use-list=$snapshotList",'--file=-','--restrict-key=bthwaniFreshProof','--exit-on-error',$snapshotArchive)
     if (!$catalog -or !$data) { throw 'Incomplete DSH catalog or data proof' }
     return "$catalog$([Environment]::NewLine)$data"
 }
@@ -310,6 +330,7 @@ function Assert-DshReadback([string]$Database) {
     Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
     Assert-DshCategoryHierarchy $Database $admin
     Assert-DshSharedCatalog $Database $admin
+    Assert-Pg $Database $admin "SELECT count(*) FROM $dshSchema.employees e JOIN $dshSchema.employee_registration_audit a ON (e.employer_kind,e.employer_id,e.id)=(a.employer_kind,a.employer_id,a.employee_id) WHERE e.id='00000000-0000-4000-8000-000000000001' AND e.display_name='Restore Employee' AND e.end_date IS NULL AND a.operation_id='00000000-0000-4000-8000-000000000002' AND a.request_hash=decode(repeat('ab',32),'hex');" '1'
 }
 function Assert-DshCategoryHierarchy([string]$Database,[string]$Role) {
     Assert-Pg $Database $Role @"
@@ -497,6 +518,10 @@ INSERT INTO $dshSchema.offers(id,store_id,product_id,variant_id,product_scope,sh
     ('restore-offer-local','restore-store-a','restore-local','restore-local-variant','STORE_SCOPED',NULL,50,2),
     ('restore-offer-a','restore-store-a','restore-shared','restore-variant','SHARED','restore-vertical',275,9),
     ('restore-offer-b','restore-store-b','restore-shared','restore-variant','SHARED','restore-vertical',300,0);
+INSERT INTO $dshSchema.employees(id,employer_kind,employer_id,display_name,department,job_title,start_date)
+VALUES ('00000000-0000-4000-8000-000000000001','COMPANY','restore-employer','Restore Employee','Operations','Coordinator','2026-01-01');
+INSERT INTO $dshSchema.employee_registration_audit(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+VALUES ('COMPANY','restore-employer','00000000-0000-4000-8000-000000000001','restore-hr','00000000-0000-4000-8000-000000000002',decode(repeat('ab',32),'hex'));
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
 GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 -- Runtime access is installed from the owner ACL only in the restored dedicated database.
@@ -518,6 +543,13 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         Compare-Object ($original -split '\r?\n') ($restored -split '\r?\n') -CaseSensitive | Select-Object -First 30 | Format-Table -AutoSize | Out-Host
         throw 'Native DSH restore catalog/data mismatch'
     }
+    # Prove canonical ordering cannot hide a changed value in either cyclic
+    # relation: change one restored employee value and then restore it exactly.
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; UPDATE $dshSchema.employees SET end_date='2026-12-31' WHERE id='00000000-0000-4000-8000-000000000001';"
+    if ($original -ceq (Read-DshSnapshot $dshDb)) { throw 'Native DSH snapshot failed to detect modified employee data' }
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; UPDATE $dshSchema.employees SET end_date=NULL WHERE id='00000000-0000-4000-8000-000000000001';"
+    if ($original -cne (Read-DshSnapshot $dshDb)) { throw 'Native DSH snapshot did not recover exact employee data' }
+    Write-Output 'PG_DSH_EMPLOYEE_RESTORE_PASS atomic_pair=yes data_mutation_detected=yes'
     Assert-DshReadback $dshDb
     $acl = Read-Baseline 'dsh' 'access' $dshSchema
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
