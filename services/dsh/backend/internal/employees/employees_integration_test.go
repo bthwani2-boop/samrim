@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,21 +172,56 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		id).Scan(&records, &audits); err != nil || records != 1 || audits != 1 {
 		t.Fatalf("durable records=%d audits=%d: %v", records, audits, err)
 	}
-	if _, err := readback.ExecContext(t.Context(), "UPDATE "+schema+".employee_registration_audit SET recorded_at=now() WHERE employee_id=$1", id); err == nil {
-		t.Fatal("registration audit was mutable")
+	// The owner API and the underlying database must admit the same atomic
+	// registration invariant. A privileged fixture cannot create an orphan
+	// or rewrite immutable evidence, either.
+	if !t.Run("RegistrationAuditAtomicity", func(t *testing.T) {
+		assertSQLState := func(query, state string, args ...any) {
+			t.Helper()
+			_, err := readback.ExecContext(t.Context(), query, args...)
+			var failure interface{ SQLState() string }
+			if !errors.As(err, &failure) || failure.SQLState() != state {
+				t.Fatalf("expected SQLSTATE %s, got %v", state, err)
+			}
+		}
+		assertSQLState("INSERT INTO "+schema+".employees(employer_kind,employer_id,display_name,department,job_title,start_date) VALUES ('COMPANY','bthwani','Orphan','Ops','Staff','2026-01-01')", "23503")
+		assertSQLState(`WITH created AS (INSERT INTO `+schema+`.employees
+			(employer_kind,employer_id,display_name,department,job_title,start_date)
+			VALUES ('MERCHANT','merchant-a','Foreign audit','Ops','Staff','2026-01-01') RETURNING id)
+			INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			SELECT 'MERCHANT','merchant-b',id,'fixture-author','00000000-0000-0000-0000-000000000097',decode(repeat('00',32),'hex') FROM created`, "23503")
+		assertSQLState(`INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			VALUES ('COMPANY','bthwani',$1,'hr-current','00000000-0000-0000-0000-000000000096',decode(repeat('00',32),'hex'))`, "23505", id)
+		assertSQLState("UPDATE "+schema+".employee_registration_audit SET recorded_at=now() WHERE employee_id=$1", "P0001", id)
+		assertSQLState("DELETE FROM "+schema+".employee_registration_audit WHERE employee_id=$1", "P0001", id)
+		assertSQLState("TRUNCATE "+schema+".employee_registration_audit CASCADE", "P0001")
+		var total, paired int
+		if err := readback.QueryRowContext(t.Context(), `SELECT
+			(SELECT count(*) FROM `+schema+`.employees),
+			(SELECT count(*) FROM `+schema+`.employees e JOIN `+schema+`.employee_registration_audit a
+			ON a.employee_id=e.id AND a.employer_kind=e.employer_kind AND a.employer_id=e.employer_id)`).Scan(&total, &paired); err != nil || total != 1 || paired != 1 {
+			t.Fatalf("registration pairing after rejected writes: total=%d paired=%d err=%v", total, paired, err)
+		}
+	}) {
+		t.FailNow()
 	}
 	const merchantID = "00000000-0000-0000-0000-000000000002"
-	_, err = readback.ExecContext(t.Context(), `INSERT INTO `+schema+`.employees
+	// Synthetic foreign-employer prerequisites, not owner API success receipts.
+	// Their registration evidence must still obey the actual storage contract.
+	_, err = readback.ExecContext(t.Context(), `WITH created AS (
+		INSERT INTO `+schema+`.employees
 		(id, employer_kind, employer_id, display_name, department, job_title, start_date)
 		VALUES ($1,'MERCHANT','merchant-a','Other organization','Support','Staff','2026-01-01'),
-		       ('00000000-0000-0000-0000-000000000003','COMPANY','other-company','Other company','Support','Staff','2026-01-01')`, merchantID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Prove the audit scope against an actual other-employer event, not just an absent event.
-	if _, err = readback.ExecContext(t.Context(), `INSERT INTO `+schema+`.employee_registration_audit
+		       ('00000000-0000-0000-0000-000000000003','COMPANY','other-company','Other company','Support','Staff','2026-01-01')
+		RETURNING id, employer_kind, employer_id)
+		INSERT INTO `+schema+`.employee_registration_audit
 		(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
-		VALUES ('MERCHANT','merchant-a',$1,'merchant-author','00000000-0000-0000-0000-000000000002',decode(repeat('00',32),'hex'))`, merchantID); err != nil {
+		SELECT employer_kind,employer_id,id,
+			CASE WHEN employer_kind='MERCHANT' THEN 'merchant-author' ELSE 'other-company-author' END,
+			id,decode(repeat('00',32),'hex') FROM created`, merchantID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	auditPath := root + "/" + id + "/registration-audit"
@@ -466,7 +502,13 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		if _, err := readback.ExecContext(t.Context(), "UPDATE "+schema+".employees SET end_date='2027-01-01' WHERE id IN ($1,$2)", id, merchantID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readback.ExecContext(t.Context(), "INSERT INTO "+schema+".employees(id,employer_kind,employer_id,display_name,department,job_title,start_date) SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'COMPANY','bthwani','Synthetic '||n,'Ops','Staff','2026-01-01' FROM generate_series(100,130) n"); err != nil {
+		if _, err := readback.ExecContext(t.Context(), `WITH created AS (
+			INSERT INTO `+schema+`.employees(id,employer_kind,employer_id,display_name,department,job_title,start_date)
+			SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'COMPANY','bthwani','Synthetic '||n,'Ops','Staff','2026-01-01'
+			FROM generate_series(100,130) n RETURNING id,employer_kind,employer_id)
+			INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			SELECT employer_kind,employer_id,id,'pagination-fixture',id,decode(repeat('00',32),'hex') FROM created`); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
