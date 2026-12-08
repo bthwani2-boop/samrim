@@ -58,3 +58,28 @@ test("Captain dispatch client binds native GET/POST operations and conflict fail
     { status: 409, code: "DISPATCH_CONFLICT" },
   );
 });
+
+
+test("dispatch owner wire boundary rejects malformed dates, identities, area and duplicate offers", () => {
+  const offer = {
+    offerId: "offer-0001", orderId: "order-0001", coarseDeliveryArea: "Area",
+    offeredAt: "2026-02-28T10:00:00.000001Z", expiresAt: "2026-02-28T10:00:00.000002Z",
+  };
+  const read = items => parseCaptainDispatchOfferList({ actorId: "captain-1", items }, "captain-1");
+  assert.deepEqual(read([offer]).items, [offer]);
+  assert.deepEqual(read([{ ...offer, coarseDeliveryArea: "😀".repeat(120) }]).items[0].coarseDeliveryArea, "😀".repeat(120));
+  for (const invalid of [
+    { ...offer, offeredAt: "2026-02-30T10:00:00Z" },
+    { ...offer, expiresAt: "2026-02-28T10:00:00.000001Z" },
+    { ...offer, expiresAt: "2026-02-28T10:00:00Z" },
+    { ...offer, offeredAt: "2026-02-28T10:00:00.0000001Z" },
+    { ...offer, orderId: "order-0001\n" },
+    { ...offer, coarseDeliveryArea: " Area" },
+    { ...offer, coarseDeliveryArea: "A\u0085B" },
+    { ...offer, coarseDeliveryArea: "A\ud800" },
+    { ...offer, coarseDeliveryArea: "😀".repeat(121) },
+  ]) assert.throws(() => read([invalid]), { status: 502 });
+  assert.throws(() => read([offer, offer]), { status: 502 });
+  assert.throws(() => parseAcceptDispatchOfferReceipt({ actorId: "", offerId: "bad", assignmentId: "bad", state: "ASSIGNED" }, "", "bad", "bad"), { status: 502 });
+  assert.throws(() => parseDeclineDispatchOfferReceipt({ actorId: "", offerId: "bad", state: "DECLINED" }, "", "bad"), { status: 502 });
+});
