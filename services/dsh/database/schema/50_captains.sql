@@ -8,23 +8,57 @@ CREATE TABLE __SCHEMA__.captain_standing (
     change_reason text NOT NULL CHECK (char_length(trim(change_reason)) BETWEEN 1 AND 300),
     updated_at timestamptz NOT NULL DEFAULT clock_timestamp()
 );
--- The standing owner supplies one transactional platform-eligibility gate.
--- FOR SHARE fences a new mission/custody decision against suspension or
--- revocation until its transaction commits. Historical replay and existing
--- custody resolution must not call this fresh-decision gate.
-CREATE FUNCTION __SCHEMA__.require_approved_platform_captain(p_captain_actor_id text) RETURNS void
-LANGUAGE plpgsql SET search_path = pg_catalog AS $approved$
+-- One owner fence covers first standing creation (including an absent row)
+-- and subsequent standing updates. Readers share the actor-scoped creation
+-- fence and lock an existing row until their fresh decision commits.
+CREATE FUNCTION __SCHEMA__.captain_standing_lock_key(p_captain_actor_id text) RETURNS bigint
+LANGUAGE sql IMMUTABLE STRICT SET search_path = pg_catalog AS $key$
+    SELECT hashtextextended('__SCHEMA__:captain-standing:' || p_captain_actor_id, 0);
+$key$;
+REVOKE ALL ON FUNCTION __SCHEMA__.captain_standing_lock_key(text) FROM PUBLIC;
+
+CREATE FUNCTION __SCHEMA__.fence_captain_standing_creation() RETURNS trigger
+LANGUAGE plpgsql SET search_path = pg_catalog AS $create$
+BEGIN
+    PERFORM pg_advisory_xact_lock(__SCHEMA__.captain_standing_lock_key(NEW.actor_id));
+    RETURN NEW;
+END;
+$create$;
+REVOKE ALL ON FUNCTION __SCHEMA__.fence_captain_standing_creation() FROM PUBLIC;
+CREATE TRIGGER captain_standing_creation_fenced BEFORE INSERT ON __SCHEMA__.captain_standing
+FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.fence_captain_standing_creation();
+
+CREATE FUNCTION __SCHEMA__.captain_standing_for_eligibility(p_captain_actor_id text) RETURNS text
+LANGUAGE plpgsql SET search_path = pg_catalog AS $standing$
 DECLARE
     current_status text;
 BEGIN
+    PERFORM pg_advisory_xact_lock_shared(__SCHEMA__.captain_standing_lock_key(p_captain_actor_id));
     SELECT status INTO current_status FROM __SCHEMA__.captain_standing
     WHERE actor_id = p_captain_actor_id FOR SHARE;
-    IF NOT FOUND OR current_status <> 'APPROVED' THEN
+    RETURN current_status;
+END;
+$standing$;
+REVOKE ALL ON FUNCTION __SCHEMA__.captain_standing_for_eligibility(text) FROM PUBLIC;
+
+-- Platform missions require affirmative approval. Store affiliation is
+-- independent of public-pool standing but cannot bypass unsafe standing.
+-- Both consume the same transaction-bound standing observation.
+CREATE FUNCTION __SCHEMA__.require_approved_platform_captain(p_captain_actor_id text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog AS $approved$
+BEGIN
+    IF __SCHEMA__.captain_standing_for_eligibility(p_captain_actor_id) IS DISTINCT FROM 'APPROVED' THEN
         RAISE EXCEPTION 'captain standing is not approved' USING ERRCODE = '23514';
     END IF;
 END;
 $approved$;
 REVOKE ALL ON FUNCTION __SCHEMA__.require_approved_platform_captain(text) FROM PUBLIC;
+
+CREATE FUNCTION __SCHEMA__.captain_standing_blocked(p_captain text) RETURNS boolean
+LANGUAGE sql VOLATILE SET search_path = pg_catalog AS $blocked$
+    SELECT coalesce(__SCHEMA__.captain_standing_for_eligibility(p_captain) IN ('SUSPENDED', 'REVOKED'), false);
+$blocked$;
+REVOKE ALL ON FUNCTION __SCHEMA__.captain_standing_blocked(text) FROM PUBLIC;
 
 CREATE TABLE __SCHEMA__.captain_standing_commands (
     actor_id text NOT NULL REFERENCES __SCHEMA__.captain_standing(actor_id) ON DELETE RESTRICT,

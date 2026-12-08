@@ -75,6 +75,119 @@ func TestStoreCaptainMembershipRealPostgres(t *testing.T) {
 		assertSQLState(t, err, "23514")
 	}
 
+	// Fresh affiliation decisions must serialize with an existing standing
+	// update, and with first creation of a standing row for a Store-only actor.
+	t.Run("standing_fences_all_fresh_affiliation_decisions", func(t *testing.T) {
+		exec(`INSERT INTO __SCHEMA__.captain_standing(actor_id,status,version,changed_by_actor,change_reason)
+			VALUES ('captain-fenced','APPROVED',2,'operator-1','eligible')`)
+		if _, err := store.Invite(ctx, "inv-fenced-A", "store-a", "captain-fenced", "merchant-1", "op-fenced-inv-A", "Ali", future); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AcceptInvitation(ctx, "inv-fenced-A", "captain-fenced", "op-fenced-accept-A"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.ChangeMembership(ctx, "store-a", "captain-fenced", 1, "SUSPENDED", "merchant-1", "op-fenced-pause-A", "pause"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.Invite(ctx, "inv-fenced-B", "store-b", "captain-fenced", "merchant-2", "op-fenced-inv-B", "Ali", future); err != nil {
+			t.Fatal(err)
+		}
+		assertFenced := func(t *testing.T, query string, args ...any) {
+			t.Helper()
+			tx, err := db.BeginTx(ctx, nil)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			if _, err := tx.ExecContext(ctx, "SET LOCAL lock_timeout = '200ms'"); err != nil {
+				t.Fatal(err)
+			}
+			var result string
+			err = tx.QueryRowContext(ctx, strings.ReplaceAll(query, "__SCHEMA__", schema), args...).Scan(&result)
+			assertSQLState(t, err, "55P03")
+		}
+		hold, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback()
+		if _, err := hold.ExecContext(ctx, "UPDATE "+schema+".captain_standing SET status='SUSPENDED',version=3 WHERE actor_id='captain-fenced'"); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("accept", func(t *testing.T) {
+			assertFenced(t, "SELECT __SCHEMA__.accept_store_captain_invitation($1,$2,$3)", "inv-fenced-B", "captain-fenced", "op-fenced-accept-B")
+		})
+		t.Run("restore", func(t *testing.T) {
+			assertFenced(t, "SELECT __SCHEMA__.change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)", "store-a", "captain-fenced", 2, "ACTIVE", "merchant-1", "op-fenced-restore-A", "restore")
+		})
+		// A different actor has no committed standing row yet. The canonical
+		// first insertion and a fresh invitation must still share a fence.
+		if _, err := hold.ExecContext(ctx, "INSERT INTO "+schema+".captain_standing(actor_id,status,version,changed_by_actor,change_reason) VALUES ('captain-unborn','SUSPENDED',2,'operator-1','unsafe')"); err != nil {
+			t.Fatal(err)
+		}
+		t.Run("invite_first_standing", func(t *testing.T) {
+			assertFenced(t, "SELECT __SCHEMA__.invite_store_captain($1,$2,$3,$4,$5,$6,$7)", "inv-unborn-A", "store-a", "captain-unborn", "merchant-1", "op-unborn-inv-A", "Ali", future)
+		})
+		if err := hold.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := store.AcceptInvitation(ctx, "inv-fenced-B", "captain-fenced", "op-fenced-accept-B"); err == nil {
+			t.Fatal("suspended Captain accepted invitation")
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+		if _, err := store.ChangeMembership(ctx, "store-a", "captain-fenced", 2, "ACTIVE", "merchant-1", "op-fenced-restore-A", "restore"); err == nil {
+			t.Fatal("suspended Captain restored membership")
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+		if _, err := store.Invite(ctx, "inv-unborn-A", "store-a", "captain-unborn", "merchant-1", "op-unborn-inv-A", "Ali", future); err == nil {
+			t.Fatal("new unsafe standing admitted invitation")
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+	})
+
+	// The fence works in both directions without manufacturing an APPROVED
+	// standing for a Store-only Captain.
+	t.Run("first_standing_creation_waits_for_affiliation", func(t *testing.T) {
+		hold, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer hold.Rollback()
+		var outcome string
+		if err := hold.QueryRowContext(ctx, "SELECT "+schema+".invite_store_captain($1,$2,$3,$4,$5,$6,$7)", "inv-first-affil", "store-a", "captain-first-affil", "merchant-1", "op-first-affil", "Ali", future).Scan(&outcome); err != nil || outcome != "INVITED" {
+			t.Fatalf("fresh Store-only invitation: %s %v", outcome, err)
+		}
+		tx, err := db.BeginTx(ctx, nil)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer tx.Rollback()
+		if _, err := tx.ExecContext(ctx, "SET LOCAL lock_timeout = '200ms'"); err != nil {
+			t.Fatal(err)
+		}
+		_, err = tx.ExecContext(ctx, "INSERT INTO "+schema+".captain_standing(actor_id,status,changed_by_actor,change_reason) VALUES ('captain-first-affil','PENDING','captain-first-affil','application')")
+		assertSQLState(t, err, "55P03")
+		if err := tx.Rollback(); err != nil {
+			t.Fatal(err)
+		}
+		if err := hold.Commit(); err != nil {
+			t.Fatal(err)
+		}
+		exec(`INSERT INTO __SCHEMA__.captain_standing(actor_id,status,changed_by_actor,change_reason)
+			VALUES ('captain-first-affil','PENDING','captain-first-affil','application')`)
+		if res, err := store.AcceptInvitation(ctx, "inv-first-affil", "captain-first-affil", "op-first-accept"); err != nil || res != "ACCEPTED" {
+			t.Fatalf("PENDING standing must not grant platform approval or deny safe affiliation: %s %v", res, err)
+		}
+		if _, err := db.ExecContext(ctx, "SELECT "+schema+".require_approved_platform_captain('captain-first-affil')"); err == nil {
+			t.Fatal("Store affiliation granted platform approval")
+		} else {
+			assertSQLState(t, err, "23514")
+		}
+	})
+
 	// 2. Captain without public-pool standing may hold separate memberships at multiple Stores!
 	if res, err := store.Invite(ctx, "inv-storeA-1", "store-a", "captain-local-1", "merchant-1", "op-inv-A01", "كابتن أحمد", future); err != nil || res != "INVITED" {
 		t.Fatalf("invite store-a: %s %v", res, err)

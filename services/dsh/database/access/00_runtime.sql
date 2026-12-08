@@ -101,7 +101,9 @@ TO bthwani_dsh_runtime;
 GRANT UPDATE (status, version, source_invitation_id, changed_by_actor_id, change_reason, updated_at)
 ON __SCHEMA__.store_captain_memberships TO bthwani_dsh_runtime;
 
-GRANT EXECUTE ON FUNCTION __SCHEMA__.captain_standing_blocked(text),
+GRANT EXECUTE ON FUNCTION __SCHEMA__.captain_standing_lock_key(text),
+    __SCHEMA__.captain_standing_for_eligibility(text),
+    __SCHEMA__.captain_standing_blocked(text),
     __SCHEMA__.invite_store_captain(text,text,text,text,text,text,timestamptz),
     __SCHEMA__.accept_store_captain_invitation(text,text,text),
     __SCHEMA__.decline_store_captain_invitation(text,text,text),

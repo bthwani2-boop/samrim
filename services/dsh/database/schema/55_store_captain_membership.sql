@@ -94,16 +94,6 @@ SELECT m.store_id, m.captain_actor_id, m.version, m.source_invitation_id, m.upda
 FROM __SCHEMA__.store_captain_memberships m
 WHERE m.status = 'ACTIVE';
 
--- Unsafe platform standing (SUSPENDED/REVOKED) cannot be bypassed through Store affiliation.
-CREATE FUNCTION __SCHEMA__.captain_standing_blocked(p_captain text) RETURNS boolean
-LANGUAGE sql STABLE SET search_path = pg_catalog AS $blocked$
-    SELECT EXISTS (
-        SELECT 1 FROM __SCHEMA__.captain_standing s
-        WHERE s.actor_id = p_captain AND s.status IN ('SUSPENDED', 'REVOKED')
-    );
-$blocked$;
-REVOKE ALL ON FUNCTION __SCHEMA__.captain_standing_blocked(text) FROM PUBLIC;
-
 -- Authorized Store owner/delegate invites a specific Captain actor.
 CREATE FUNCTION __SCHEMA__.invite_store_captain(
     p_invitation_id text,
@@ -145,11 +135,11 @@ BEGIN
         END IF;
         RETURN 'REPLAYED';
     END IF;
-    IF p_expires_at <= clock_timestamp() THEN
-        RAISE EXCEPTION 'store captain invitation expiry must be in the future' USING ERRCODE = '23514';
-    END IF;
     IF __SCHEMA__.captain_standing_blocked(p_captain_actor_id) THEN
         RAISE EXCEPTION 'captain standing is suspended or revoked' USING ERRCODE = '23514';
+    END IF;
+    IF p_expires_at <= clock_timestamp() THEN
+        RAISE EXCEPTION 'store captain invitation expiry must be in the future' USING ERRCODE = '23514';
     END IF;
     SELECT status INTO existing_status FROM __SCHEMA__.store_captain_memberships
     WHERE store_id = p_store_id AND captain_actor_id = p_captain_actor_id;
@@ -208,11 +198,11 @@ BEGIN
         END IF;
         RAISE EXCEPTION 'store captain invitation already resolved' USING ERRCODE = '23505';
     END IF;
-    IF clock_timestamp() >= inv.expires_at THEN
-        RAISE EXCEPTION 'store captain invitation expired' USING ERRCODE = '23514';
-    END IF;
     IF __SCHEMA__.captain_standing_blocked(p_captain_actor_id) THEN
         RAISE EXCEPTION 'captain standing is suspended or revoked' USING ERRCODE = '23514';
+    END IF;
+    IF clock_timestamp() >= inv.expires_at THEN
+        RAISE EXCEPTION 'store captain invitation expired' USING ERRCODE = '23514';
     END IF;
     INSERT INTO __SCHEMA__.store_captain_invitation_outcomes(invitation_id, outcome, operation_id, acting_actor_id)
     VALUES (p_invitation_id, 'ACCEPTED', p_operation_id, p_captain_actor_id);
