@@ -90,3 +90,74 @@ test("Captain lifetime refuses operation dispatch and outcomes on live platform 
     });
   }
 });
+
+test("Captain reserves the successor, never the retired request, during initial native clock acquisition", async t => {
+  for (const replace of [false, true]) {
+    await t.test(replace ? "replacement binding" : "same binding", async child => {
+      const events = [];
+      let armed = false, focus, successor;
+      const lifetime = createCaptainAccessLifetime(() => {}, visit => {
+        if (!focus) return;
+        successor = lifetime.run(visit, {
+          timeout: 1000,
+          start() { events.push("new:start"); },
+          async task() { return 2; },
+          success() { events.push("new:success"); },
+          failure: assert.fail, timeoutReached: assert.fail,
+        });
+      }, () => {}, () => 100);
+      focus = lifetime.focus(true, () => true);
+      try {
+        const oldVisit = lifetime.capture();
+        child.mock.method(performance, "now", () => {
+          if (armed) {
+            armed = false;
+            focus.setActive(false);
+            if (replace) {
+              focus.dispose();
+              focus = lifetime.focus(true, () => true);
+            } else focus.setActive(true);
+          }
+          return 100;
+        });
+        armed = true;
+        await lifetime.run(oldVisit, {
+          timeout: 1000,
+          start() { events.push("old:start"); },
+          async task() { events.push("old:dispatch"); return 1; },
+          success() { events.push("old:success"); },
+          failure: assert.fail, timeoutReached: assert.fail,
+        });
+        await successor;
+        assert.deepEqual(events, ["new:start", "new:success"]);
+        assert.equal(lifetime.busy(), false);
+      } finally { focus.dispose(); }
+    });
+  }
+});
+
+test("Captain expiry scheduling cannot overwrite a successor timer during the prior clock observation", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout", "setInterval"] });
+  let clock = 100, armed = false, focus;
+  const events = [];
+  const lifetime = createCaptainAccessLifetime(() => {}, visit => {
+    if (focus) lifetime.scheduleExpiry(visit, 300, () => events.push("new:expiry"));
+  }, () => {}, () => {
+    if (armed) {
+      armed = false;
+      focus.setActive(false);
+      focus.setActive(true);
+    }
+    return clock;
+  });
+  focus = lifetime.focus(true, () => true);
+  try {
+    armed = true;
+    lifetime.scheduleExpiry(lifetime.capture(), 200, () => events.push("old:expiry"));
+    // Replacing the current timer must retire its actual successor slot.
+    lifetime.clearExpiry();
+    clock = 400;
+    t.mock.timers.tick(500);
+    assert.deepEqual(events, []);
+  } finally { focus.dispose(); }
+});
