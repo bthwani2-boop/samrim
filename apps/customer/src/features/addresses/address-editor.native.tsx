@@ -1,8 +1,9 @@
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import * as Location from "expo-location";
 import * as React from "react";
-import { ActivityIndicator, Platform, Pressable, SafeAreaView, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import MapView, { type MapPressEvent, Marker, PROVIDER_GOOGLE } from "react-native-maps";
+import { SafeAreaView } from "react-native-safe-area-context";
 
 import { type AddressLocationVisit, type Coordinate, createAddressLocationSelection } from "./address-location-selection";
 
