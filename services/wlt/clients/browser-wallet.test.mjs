@@ -325,3 +325,154 @@ test("financial dispatch capability cannot escape its original exchange, even wi
   assert.equal(Reflect.set(result, "value", { actorId: "foreign" }), false);
   assert.equal(result.expiresAt, Date.parse(proof.sessionExpiresAt));
 });
+
+test("financial dispatch and settlement bind the final elapsed observation to every grant", async t => {
+  const { createBrowserFinancialAccess } = await import("./browser-financial-access.ts");
+  const { wltBrowserGrantRoles, wltOperations } = await import("./generated/wlt-operations.ts");
+  assert.deepEqual(Object.keys(wltBrowserGrantRoles).sort(), Object.keys(wltOperations).filter(key => key !== "getWltDevelopmentHealth").sort());
+  const ports = { customer: 8081, merchant: 8082, captain: 8083 };
+  for (const [operation, [role]] of Object.entries(wltBrowserGrantRoles)) {
+    for (const phase of ["dispatch", "settlement"]) {
+      for (const bound of ["grant", "session", "budget", ...(phase === "settlement" ? ["observed"] : [])]) {
+        for (const refusal of [false, true]) {
+          for (const offset of [-1, 0, 1]) {
+            await t.test([operation, phase, bound, refusal, offset].join("/"), async t => {
+              const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+              Object.defineProperty(globalThis, "location", { configurable: true, value: {
+                origin: role === "operator" ? "http://localhost:13000" : "http://" + role + ".bthwani.localhost:" + ports[role],
+              } });
+              t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+              const start = Date.now();
+              const cutoff = bound === "budget" ? 12000 : 1000;
+              const grantLifetime = bound === "budget" ? 15000 : bound === "observed" ? 5000 : 1000;
+              const proof = { actorId, role, sessionExpiresAt: new Date(start + (bound === "session" ? 1000 : 60000)).toISOString() };
+              let elapsed = 100, armed = false, samples = 0, advanced = false, sent = 0, observations = 0;
+              t.mock.method(Date, "now", () => start);
+              t.mock.method(performance, "now", () => {
+                if (armed && ++samples === 6) {
+                  advanced = true;
+                  elapsed = 100 + cutoff + offset;
+                }
+                return elapsed;
+              });
+              const nativeSet = globalThis.setTimeout;
+              const nativeClear = globalThis.clearTimeout;
+              let grantTimer;
+              t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+                const handle = nativeSet(callback, delay, ...args);
+                if (delay === Math.min(grantLifetime, 12000)) grantTimer = handle;
+                return handle;
+              });
+              t.mock.method(globalThis, "clearTimeout", handle => {
+                nativeClear(handle);
+                if (phase === "settlement" && grantTimer !== undefined && handle === grantTimer && sent === 1) armed = true;
+              });
+              t.mock.method(globalThis, "fetch", async input => {
+                const url = String(input);
+                if (url === identity + "/v1/browser/sessions/current") {
+                  observations++;
+                  const current = bound === "observed" && sent ? { ...proof, sessionExpiresAt: new Date(start + 1000).toISOString() } : proof;
+                  return json({ enabled: true, renewalRequired: false, session: current, familyId });
+                }
+                if (url === identity + "/v1/browser/sessions/owner-grant") {
+                  return json({ grant, expiresAt: new Date(start + grantLifetime).toISOString() });
+                }
+                assert.fail("unexpected owner transport");
+              });
+              const owner = createBrowserFinancialAccess(identity, wallet, { ...proof, familyId }, [role]);
+              const boundary = wltOperations[operation].method === "POST" ? {
+                admitted: () => true,
+                notSent: () => new Error("NOT_SENT"),
+                unconfirmed: () => new Error("UNCONFIRMED"),
+              } : undefined;
+              const marker = new Error("owner refusal fixture");
+              const receipt = { actorId };
+              let result;
+              try {
+                result = await owner.execute(operation, signal(), async (_grant, _signal, dispatch) => {
+                  if (phase === "dispatch") armed = true;
+                  dispatch();
+                  sent++;
+                  if (refusal) throw marker;
+                  return receipt;
+                }, boundary);
+              } catch (error) { result = error; }
+              assert.equal(advanced, true, "the final elapsed sample must actually cross or approach the cutoff");
+              assert.equal(sent, phase === "dispatch" && offset >= 0 ? 0 : 1);
+              if (offset < 0) {
+                if (refusal) assert.equal(result, marker);
+                else assert.equal(result.value, receipt);
+              } else {
+                assert.ok(result instanceof Error && result !== marker, "stale owner result must not escape");
+                if (boundary) assert.equal(result.message, phase === "dispatch" ? "NOT_SENT" : "UNCONFIRMED");
+              }
+              assert.ok(observations >= 1);
+            });
+          }
+        }
+      }
+    }
+  }
+});
+
+test("financial timer callbacks belong only to their original active reservation", async t => {
+  const { createBrowserFinancialAccess } = await import("./browser-financial-access.ts");
+  for (const phase of ["retired", "active", "registration"]) {
+    await t.test(phase, async t => {
+      const prior = Object.getOwnPropertyDescriptor(globalThis, "location");
+      Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://merchant.bthwani.localhost:8082" } });
+      t.after(() => prior ? Object.defineProperty(globalThis, "location", prior) : Reflect.deleteProperty(globalThis, "location"));
+      const start = Date.now();
+      const proof = { actorId, role: "merchant", sessionExpiresAt: new Date(start + 60000).toISOString() };
+      t.mock.method(Date, "now", () => start);
+      t.mock.method(performance, "now", () => 100);
+      const nativeSet = globalThis.setTimeout;
+      const nativeClear = globalThis.clearTimeout;
+      let initial, issued, issuedHandle, cleared = false, sent = 0;
+      t.mock.method(globalThis, "setTimeout", (callback, delay, ...args) => {
+        const handle = nativeSet(callback, delay, ...args);
+        if (!initial && delay === 12000) initial = callback;
+        if (delay === 1000) {
+          issued = callback;
+          issuedHandle = handle;
+          if (phase === "registration") issued();
+        }
+        return handle;
+      });
+      t.mock.method(globalThis, "clearTimeout", handle => {
+        nativeClear(handle);
+        if (issuedHandle !== undefined && handle === issuedHandle) {
+          cleared = true;
+          if (phase === "retired") issued();
+        }
+      });
+      t.mock.method(globalThis, "fetch", async input => {
+        const url = String(input);
+        if (url === identity + "/v1/browser/sessions/current") return json({ enabled: true, renewalRequired: false, session: proof, familyId });
+        if (url === identity + "/v1/browser/sessions/owner-grant") return json({ grant, expiresAt: new Date(start + 1000).toISOString() });
+        assert.fail("unexpected owner transport");
+      });
+      const owner = createBrowserFinancialAccess(identity, wallet, { ...proof, familyId }, ["merchant"]);
+      let result;
+      try {
+        result = await owner.execute("recordIsolatedMerchantAgreementDecision", signal(), async (_grant, exchangeSignal, dispatch) => {
+          assert.equal(typeof initial, "function");
+          assert.equal(typeof issued, "function");
+          initial();
+          assert.equal(exchangeSignal.aborted, false, "retired initial timer cannot cancel its successor");
+          dispatch();
+          sent++;
+          if (phase === "active") {
+            issued();
+            assert.equal(exchangeSignal.aborted, true, "current timer must cancel pending work");
+          }
+          return { actorId };
+        }, { admitted: () => true, notSent: () => new Error("NOT_SENT"), unconfirmed: () => new Error("UNCONFIRMED") });
+      } catch (error) { result = error; }
+      assert.equal(cleared, true, "the exact issued timer must be released");
+      assert.equal(sent, phase === "registration" ? 0 : 1);
+      if (phase === "retired") assert.deepEqual(result.value, { actorId });
+      else assert.equal(result.message, phase === "active" ? "UNCONFIRMED" : "NOT_SENT");
+    });
+  }
+});
