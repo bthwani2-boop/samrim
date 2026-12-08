@@ -1,9 +1,9 @@
 import { captureJsonArray, captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
 import { dshOperations } from "./generated/dsh-operations.ts";
+import { isLaterStoredOwnerDateTime, isStoredOwnerDateTime } from "./owner-datetime.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isDateTime, ownerDateTimeParts, ownerTimestampFitsStorage } from "./owner-datetime.ts";
 import { isDshOperationId, trimOwnerWhitespace, utf8Within } from "./wire-values.ts";
 
 export type CaptainDispatchOffer = Readonly<{
@@ -57,26 +57,13 @@ function validCoarseArea(value: unknown): value is string {
   return length >= 2 && length <= 120;
 }
 
-// Compare persisted owner times without discarding PostgreSQL microseconds.
-// Date.parse alone accepts impossible calendar days and truncates fractions.
-function storedOfferTime(value: unknown): value is string {
-  return isDateTime(value) && ownerTimestampFitsStorage(value);
-}
-
-function laterOfferTime(later: string, earlier: string): boolean {
-  const a = ownerDateTimeParts(later), b = ownerDateTimeParts(earlier);
-  const aSecond = Date.parse(a.wholeSecond), bSecond = Date.parse(b.wholeSecond);
-  return aSecond > bSecond || (aSecond === bSecond &&
-    a.significantFraction.padEnd(6, "0") > b.significantFraction.padEnd(6, "0"));
-}
-
 function parseOffer(value: unknown): CaptainDispatchOffer {
   const fields = captureJsonRecord(value, ["offerId", "orderId", "coarseDeliveryArea", "offeredAt", "expiresAt"]);
   if (!fields) throw new DshPublicError(502, "INVALID_DISPATCH_OFFER");
   const { offerId, orderId, coarseDeliveryArea, offeredAt, expiresAt } = fields;
   if (!isDshOperationId(offerId) || !validDispatchOrderId(orderId) ||
-      !validCoarseArea(coarseDeliveryArea) || !storedOfferTime(offeredAt) ||
-      !storedOfferTime(expiresAt) || !laterOfferTime(expiresAt, offeredAt)) {
+      !validCoarseArea(coarseDeliveryArea) || !isStoredOwnerDateTime(offeredAt) ||
+      !isStoredOwnerDateTime(expiresAt) || !isLaterStoredOwnerDateTime(expiresAt, offeredAt)) {
     throw new DshPublicError(502, "INVALID_DISPATCH_OFFER");
   }
   return Object.freeze({ offerId, orderId, coarseDeliveryArea, offeredAt, expiresAt });
@@ -160,7 +147,7 @@ export function parseCaptainActiveAssignmentView(
     !validDispatchOrderId(row.orderId) ||
     (row.offerId !== null && !isDshOperationId(row.offerId)) ||
     !isIdentityActorId(row.assignedByActorId) ||
-    !storedOfferTime(row.assignedAt)
+    !isStoredOwnerDateTime(row.assignedAt)
   ) {
     throw new DshPublicError(502, "INVALID_CAPTAIN_ACTIVE_ASSIGNMENT");
   }

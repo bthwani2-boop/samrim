@@ -28,3 +28,17 @@ export function ownerDateTimeParts(stamp: string): { wholeSecond: string; fracti
 export function ownerTimestampFitsStorage(stamp: string | null | undefined): boolean {
   return !stamp || ownerDateTimeParts(stamp).significantFraction.length <= 6;
 }
+
+/** Validate and compare persisted owner facts in the database's exact
+ * microsecond domain. Offsets compare by instant, not wire spelling. */
+export function isStoredOwnerDateTime(value: unknown): value is string {
+  return isDateTime(value) && ownerTimestampFitsStorage(value);
+}
+
+export function isLaterStoredOwnerDateTime(later: string, earlier: string): boolean {
+  if (!isStoredOwnerDateTime(later) || !isStoredOwnerDateTime(earlier)) return false;
+  const a = ownerDateTimeParts(later), b = ownerDateTimeParts(earlier);
+  const aSecond = Date.parse(a.wholeSecond), bSecond = Date.parse(b.wholeSecond);
+  return aSecond > bSecond || (aSecond === bSecond &&
+    a.significantFraction.padEnd(6, "0") > b.significantFraction.padEnd(6, "0"));
+}
