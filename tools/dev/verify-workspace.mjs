@@ -283,8 +283,10 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.equal(nativePnpm(base, pnpm, ["--version"]).trim(), pnpm, "Active pnpm pin mismatch");
   const config = JSON.parse(nativePnpm(base, pnpm, ["config", "list", "--json"]));
   for (const [key, value] of Object.entries({autoInstallPeers: false, engineStrict: true, frozenLockfile: true,
+    minimumReleaseAge: 1440, minimumReleaseAgeStrict: true,
     nodeLinker: "isolated", saveExact: true, sharedWorkspaceLockfile: true, strictPeerDependencies: true}))
     assert.equal(config[key], value, "Effective pnpm setting: " + key);
+  assert.deepEqual(config.minimumReleaseAgeExclude ?? [], [], "Unapproved pnpm release-age exclusions");
   for (const key of ["nxCloudId", "nxCloudAccessToken", "nxCloudUrl"])
     assert.ok(!Object.hasOwn(config, key), "Nx settings do not belong to pnpm");
   const rows = JSON.parse(nativePnpm(base, pnpm, ["list", "-r", "--depth", "0", "--lockfile-only", "--json"]));

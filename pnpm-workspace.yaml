@@ -28,6 +28,8 @@ allowBuilds:
 autoInstallPeers: false
 engineStrict: true
 frozenLockfile: true
+minimumReleaseAge: 1440
+minimumReleaseAgeStrict: true
 nodeLinker: isolated
 saveExact: true
 sharedWorkspaceLockfile: true

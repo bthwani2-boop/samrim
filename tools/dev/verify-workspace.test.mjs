@@ -180,6 +180,21 @@ test("local Nx admission rejects telemetry, cloud connection and custom runner c
   }
 });
 
+test("native workspace admission rejects weakened release-age settings and exemptions", t => {
+  const base = workspaceFixture(t);
+  const path = "pnpm-workspace.yaml";
+  const original = readFileSync(join(base, path), "utf8");
+  for (const [changed, expected] of [
+    [original.replace("minimumReleaseAge: 1440", "minimumReleaseAge: 0"), /Effective pnpm setting: minimumReleaseAge/],
+    [original.replace("minimumReleaseAgeStrict: true", "minimumReleaseAgeStrict: false"), /Effective pnpm setting: minimumReleaseAgeStrict/],
+    [original + "\nminimumReleaseAgeExclude:\n  - expo@58.1.2\n", /Unapproved pnpm release-age exclusions/],
+  ]) {
+    assert.notEqual(changed, original);
+    put(base, path, changed);
+    assert.throws(() => verifyWorkspace(base), expected);
+  }
+});
+
 test("native workspace admission rejects missing local dependency owners", t => {
   const base = workspaceFixture(t, "packages/http-json");
   assert.throws(() => verifyWorkspace(base), /Missing or mismatched native workspace dependency: .*@bthwani\/http-json/);
