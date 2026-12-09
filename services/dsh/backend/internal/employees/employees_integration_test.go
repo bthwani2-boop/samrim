@@ -593,8 +593,11 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		for i := 0; i < 8; i++ {
 			w := <-results
 			var event profileEvent
-			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.Version != 2 || event.After != change.Profile || event.Reason != change.Reason || event.Before.DisplayName != original.DisplayName {
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.Version != 2 || event.After != change.Profile || event.Reason != change.Reason || event.EmployeeID != id || event.ChangedByActorID != "hr-current" || event.Before != (profileFields{DisplayName: original.DisplayName, Department: original.Department, JobTitle: original.JobTitle}) {
 				t.Fatalf("concurrent receipt %d %s", w.Code, w.Body)
+			}
+			if _, err := time.Parse(time.RFC3339Nano, event.RecordedAt); err != nil {
+				t.Fatalf("invalid recorded event time: %v", err)
 			}
 			if i == 0 {
 				first = event
