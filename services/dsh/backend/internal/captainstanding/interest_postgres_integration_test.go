@@ -185,6 +185,28 @@ func TestCaptainInterestIsolatedPostgresDurability(t *testing.T) {
 	if _, err = reader.ExecContext(ctx, "DELETE FROM pg_temp.captain_interest"); err != nil {
 		t.Fatal(err)
 	}
+	if _, err = stored.List(ctx, InterestFilter{Limit: 20}); !errors.Is(err, ErrOwnerUnavailable) {
+		t.Fatalf("polluted owner read admitted: %v", err)
+	}
+	if err = stored.Insert(ctx, third); !errors.Is(err, ErrUnknownResult) {
+		t.Fatalf("polluted owner insert admitted: %v", err)
+	}
+	if _, err = stored.MarkContacted(ctx, newID, "operator-test-actor", context.Context.Err); !errors.Is(err, ErrOwnerUnavailable) {
+		t.Fatalf("polluted owner update admitted: %v", err)
+	}
+	var rejected int
+	if err = db.QueryRowContext(ctx, "SELECT count(*) FROM "+escaped+".captain_interest WHERE phone=$1", third.Phone).Scan(&rejected); err != nil || rejected != 0 {
+		t.Fatalf("rejected insert persisted: %d %v", rejected, err)
+	}
+	clean, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer clean.Close()
+	stored, err = NewPostgresInterestRepository(clean, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
 	if err = stored.Insert(ctx, third); err != nil {
 		t.Fatal(err)
 	}

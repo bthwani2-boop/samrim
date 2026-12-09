@@ -133,3 +133,16 @@ func TestFulfillmentHTTPHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidIdentityRepresentationFailsClosed(t *testing.T) {
+	v := &stubVerifier{merchantActor: string([]byte{0xff}), merchantStatus: http.StatusOK}
+	repo := &stubRepo{handoffState: "HANDOFF_CONFIRMED"}
+	h := NewHTTPHandler(v, repo)
+	r := httptest.NewRequest(http.MethodPost, "/v1/stores/store-1/orders/order-1/handoff-confirmations", strings.NewReader(`{"assignmentId":"assign-0001","operationId":"op-handoff-1","itemCount":2}`))
+	r.Header.Set("Content-Type", "application/json")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"OWNER_UNAVAILABLE"`) || repo.handoffOrderID != "" {
+		t.Fatalf("malformed actor reached repository: %d %s", w.Code, w.Body.String())
+	}
+}

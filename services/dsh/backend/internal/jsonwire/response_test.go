@@ -146,3 +146,46 @@ func TestWriteJSONRejectsAmbiguousReceiptOnNativeHTTP(t *testing.T) {
 		server.Close()
 	}
 }
+
+type ownerStateError string
+
+func (e ownerStateError) Error() string    { return "private database error" }
+func (e ownerStateError) SQLState() string { return string(e) }
+
+func TestOwnerCommandFailureWire(t *testing.T) {
+	for _, tc := range []struct {
+		err    error
+		status int
+		code   string
+	}{
+		{ownerStateError("42501"), 403, "FORBIDDEN"},
+		{ownerStateError("23505"), 409, "DISPATCH_CONFLICT"},
+		{ownerStateError("23514"), 409, "DISPATCH_CONFLICT"},
+		{ownerStateError("08006"), 503, "OWNER_UNAVAILABLE"},
+		{errors.New("private database detail"), 503, "OWNER_UNAVAILABLE"},
+		{errors.Join(errors.New("private"), ownerStateError("23514")), 409, "DISPATCH_CONFLICT"},
+	} {
+		w := httptest.NewRecorder()
+		WriteOwnerCommandFailure(w, tc.err, "DISPATCH_CONFLICT")
+		if w.Code != tc.status || w.Body.String() != "{\"error\":\""+tc.code+"\"}\n" ||
+			w.Header().Get("Cache-Control") != "no-store" || w.Header().Get("WWW-Authenticate") != "" {
+			t.Fatalf("status=%d headers=%v body=%q", w.Code, w.Header(), w.Body.String())
+		}
+	}
+	for _, tc := range []struct {
+		input, status   int
+		code, challenge string
+	}{
+		{401, 401, "UNAUTHORIZED", `Bearer realm="dsh"`},
+		{403, 403, "FORBIDDEN", ""},
+		{200, 503, "OWNER_UNAVAILABLE", ""},
+		{500, 503, "OWNER_UNAVAILABLE", ""},
+	} {
+		w := httptest.NewRecorder()
+		WriteOwnerAuthStatus(w, tc.input)
+		if w.Code != tc.status || w.Body.String() != "{\"error\":\""+tc.code+"\"}\n" ||
+			w.Header().Get("WWW-Authenticate") != tc.challenge {
+			t.Fatalf("status=%d headers=%v body=%q", w.Code, w.Header(), w.Body.String())
+		}
+	}
+}

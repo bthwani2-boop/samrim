@@ -61,12 +61,8 @@ func (d directory) begin(ctx context.Context, options *sql.TxOptions) (*sql.Tx, 
 	if d.db == nil || !ownerschema.Isolated(d.schema) {
 		return nil, errors.New("employee owner storage unavailable")
 	}
-	tx, err := d.db.BeginTx(ctx, options)
+	tx, err := ownerschema.BeginTransaction(ctx, d.db, d.schema, options)
 	if err != nil {
-		return nil, err
-	}
-	if err = ownerschema.BindTransaction(ctx, tx, d.schema); err != nil {
-		_ = tx.Rollback()
 		// Namespace rejection is not a missing employee or employer.
 		return nil, errors.New("employee owner namespace unavailable")
 	}
@@ -88,7 +84,7 @@ func (d directory) requireScope(ctx context.Context, tx *sql.Tx, lock bool) erro
 	}
 	query := "SELECT owner_actor_id FROM stores WHERE id=$1"
 	if lock {
-		query += " FOR SHARE"
+		query = "SELECT owner_actor_id FROM stores WHERE id=$1 FOR SHARE"
 	}
 	var owner string
 	err := tx.QueryRowContext(ctx, query, d.scope.storeID).Scan(&owner)

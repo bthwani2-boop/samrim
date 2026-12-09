@@ -4,20 +4,15 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"regexp"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
-
-var (
-	idPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-	storePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-)
-
-const maxVersion = 9007199254740991
 
 type Membership struct {
 	StoreID            string    `json:"storeId"`
@@ -35,22 +30,6 @@ type OpenInvitation struct {
 	LabelName        string    `json:"labelName"`
 	InvitedAt        time.Time `json:"invitedAt"`
 	ExpiresAt        time.Time `json:"expiresAt"`
-}
-
-func validActorID(raw string) bool {
-	if len(raw) == 0 || len(raw) > 128 {
-		return false
-	}
-	runes := []rune(raw)
-	if unicode.IsSpace(runes[0]) || unicode.IsSpace(runes[len(runes)-1]) {
-		return false
-	}
-	for _, r := range runes {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
 }
 
 func validTrimmedText(raw string, minLen, maxLen int) bool {
@@ -82,9 +61,9 @@ func NewStore(db *sql.DB, schema string) (*Store, error) {
 }
 
 func (s *Store) Invite(ctx context.Context, invitationID, storeID, captainActorID, invitedBy, operationID, labelName string, expiresAt time.Time) (string, error) {
-	if !idPattern.MatchString(invitationID) || !storePattern.MatchString(storeID) ||
-		!validActorID(captainActorID) || !validActorID(invitedBy) ||
-		!idPattern.MatchString(operationID) || !validTrimmedText(labelName, 2, 100) || expiresAt.IsZero() {
+	if !publicid.ValidFulfillmentReference(invitationID) || !publicid.Valid(storeID) ||
+		!identityaccess.ValidActorID(captainActorID) || !identityaccess.ValidActorID(invitedBy) ||
+		!publicid.ValidOperation(operationID) || !validTrimmedText(labelName, 2, 100) || expiresAt.IsZero() {
 		return "", errors.New("invalid store captain invite input")
 	}
 	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT invite_store_captain($1,$2,$3,$4,$5,$6,$7)",
@@ -102,7 +81,7 @@ func (s *Store) DeclineInvitation(ctx context.Context, invitationID, captainActo
 }
 
 func (s *Store) decideInvitation(ctx context.Context, invitationID, captainActorID, operationID, decision string) (string, error) {
-	if !idPattern.MatchString(invitationID) || !validActorID(captainActorID) || !idPattern.MatchString(operationID) {
+	if !publicid.ValidFulfillmentReference(invitationID) || !identityaccess.ValidActorID(captainActorID) || !publicid.ValidOperation(operationID) {
 		return "", errors.New("invalid store captain decision input")
 	}
 	state, err := ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT decide_store_captain_invitation($1,$2,$3,$4)",
@@ -119,10 +98,10 @@ func (s *Store) decideInvitation(ctx context.Context, invitationID, captainActor
 }
 
 func (s *Store) ChangeMembership(ctx context.Context, storeID, captainActorID string, expectedVersion int64, newStatus, actingActorID, operationID, reason string) (string, error) {
-	if !storePattern.MatchString(storeID) || !validActorID(captainActorID) ||
-		expectedVersion < 1 || expectedVersion >= maxVersion ||
+	if !publicid.Valid(storeID) || !identityaccess.ValidActorID(captainActorID) ||
+		!jsonwire.ValidExpectedVersion(expectedVersion) ||
 		(newStatus != "ACTIVE" && newStatus != "SUSPENDED" && newStatus != "REMOVED" && newStatus != "LEFT") ||
-		!validActorID(actingActorID) || !idPattern.MatchString(operationID) || !validTrimmedText(reason, 1, 300) {
+		!identityaccess.ValidActorID(actingActorID) || !publicid.ValidOperation(operationID) || !validTrimmedText(reason, 1, 300) {
 		return "", errors.New("invalid store captain membership change input")
 	}
 	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)",
@@ -130,7 +109,7 @@ func (s *Store) ChangeMembership(ctx context.Context, storeID, captainActorID st
 }
 
 func (s *Store) ListOpenInvitationsForCaptain(ctx context.Context, captainActorID string) ([]OpenInvitation, error) {
-	if !validActorID(captainActorID) {
+	if !identityaccess.ValidActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
 	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
@@ -165,7 +144,7 @@ func (s *Store) ListOpenInvitationsForCaptain(ctx context.Context, captainActorI
 }
 
 func (s *Store) ListActiveMembershipsForCaptain(ctx context.Context, captainActorID string) ([]Membership, error) {
-	if !validActorID(captainActorID) {
+	if !identityaccess.ValidActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
 	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})

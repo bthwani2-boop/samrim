@@ -2,13 +2,13 @@ package dispatch
 
 import (
 	"context"
-	"errors"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"net/http"
 	"strings"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
-	"github.com/lib/pq"
 )
 
 const (
@@ -64,36 +64,14 @@ type declineBody struct {
 	OperationID string `json:"operationId"`
 }
 
-func writeError(w http.ResponseWriter, status int, code string) {
-	if status == http.StatusUnauthorized {
-		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
-	}
-	jsonwire.WriteJSON(w, status, map[string]string{"error": code}, jsonwire.ErrorResponse)
-}
-
-func writeSQLFailure(w http.ResponseWriter, err error) {
-	var pqErr *pq.Error
-	if errors.As(err, &pqErr) {
-		switch string(pqErr.Code) {
-		case "42501":
-			writeError(w, http.StatusForbidden, "FORBIDDEN")
-			return
-		case "23505", "23514":
-			writeError(w, http.StatusConflict, "DISPATCH_CONFLICT")
-			return
-		}
-	}
-	writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-}
-
 func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Cache-Control", "no-store")
 	if h == nil || h.verifier == nil || h.repo == nil {
-		writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 		return
 	}
 	if r.URL == nil || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery {
-		writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 		return
 	}
 	path := r.URL.Path
@@ -101,27 +79,27 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == CaptainActiveAssignmentPath:
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			jsonwire.WriteOwnerError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
 		if !jsonwire.ReadEmpty(r) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		actorID, status := h.verifier.VerifyCaptain(r.Context(), r, "getCurrentCaptainActiveAssignment")
-		if status != http.StatusOK || !validActorID(actorID) {
-			writeAuthStatus(w, status)
+		if status != http.StatusOK || !identityaccess.ValidActorID(actorID) {
+			jsonwire.WriteOwnerAuthStatus(w, status)
 			return
 		}
 		active, err := h.repo.ReadActiveAssignmentForCaptain(r.Context(), actorID)
 		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
 		var wire *activeAssignmentWire
 		if active != nil {
 			if active.CaptainActorID != actorID {
-				writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+				jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 				return
 			}
 			wire = &activeAssignmentWire{
@@ -137,21 +115,21 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	case path == CaptainDispatchOffersPath:
 		if r.Method != http.MethodGet {
 			w.Header().Set("Allow", http.MethodGet)
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			jsonwire.WriteOwnerError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
 		if !jsonwire.ReadEmpty(r) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		actorID, status := h.verifier.VerifyCaptain(r.Context(), r, "listCurrentCaptainDispatchOffers")
-		if status != http.StatusOK || !validActorID(actorID) {
-			writeAuthStatus(w, status)
+		if status != http.StatusOK || !identityaccess.ValidActorID(actorID) {
+			jsonwire.WriteOwnerAuthStatus(w, status)
 			return
 		}
 		offers, err := h.repo.ListOpenOffersForCaptain(r.Context(), actorID)
 		if err != nil {
-			writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
 		items := make([]offerWire, 0, len(offers))
@@ -168,36 +146,36 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(path, captainDispatchOffersPrefix) && strings.HasSuffix(path, "/accept"):
 		offerID := strings.TrimSuffix(strings.TrimPrefix(path, captainDispatchOffersPrefix), "/accept")
-		if !idPattern.MatchString(offerID) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		if !publicid.ValidFulfillmentReference(offerID) {
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			jsonwire.WriteOwnerError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
 		var body acceptBody
 		if err := jsonwire.DecodeObject(w, r, 4096, &body, "assignmentId", "operationId"); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		if !idPattern.MatchString(body.AssignmentID) || !idPattern.MatchString(body.OperationID) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		if !publicid.ValidFulfillmentReference(body.AssignmentID) || !publicid.ValidOperation(body.OperationID) {
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		actorID, status := h.verifier.VerifyCaptain(r.Context(), r, "acceptCurrentCaptainDispatchOffer")
-		if status != http.StatusOK || !validActorID(actorID) {
-			writeAuthStatus(w, status)
+		if status != http.StatusOK || !identityaccess.ValidActorID(actorID) {
+			jsonwire.WriteOwnerAuthStatus(w, status)
 			return
 		}
 		state, err := h.repo.AcceptOffer(r.Context(), offerID, actorID, body.AssignmentID, body.OperationID)
 		if err != nil {
-			writeSQLFailure(w, err)
+			jsonwire.WriteOwnerCommandFailure(w, err, "DISPATCH_CONFLICT")
 			return
 		}
 		if state != "ASSIGNED" && state != "REPLAYED" {
-			writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
 		jsonwire.WriteJSON(w, http.StatusOK, map[string]string{
@@ -206,36 +184,36 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 
 	case strings.HasPrefix(path, captainDispatchOffersPrefix) && strings.HasSuffix(path, "/decline"):
 		offerID := strings.TrimSuffix(strings.TrimPrefix(path, captainDispatchOffersPrefix), "/decline")
-		if !idPattern.MatchString(offerID) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		if !publicid.ValidFulfillmentReference(offerID) {
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", http.MethodPost)
-			writeError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
+			jsonwire.WriteOwnerError(w, http.StatusMethodNotAllowed, "METHOD_NOT_ALLOWED")
 			return
 		}
 		var body declineBody
 		if err := jsonwire.DecodeObject(w, r, 4096, &body, "operationId"); err != nil {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
-		if !idPattern.MatchString(body.OperationID) {
-			writeError(w, http.StatusBadRequest, "INVALID_REQUEST")
+		if !publicid.ValidOperation(body.OperationID) {
+			jsonwire.WriteOwnerError(w, http.StatusBadRequest, "INVALID_REQUEST")
 			return
 		}
 		actorID, status := h.verifier.VerifyCaptain(r.Context(), r, "declineCurrentCaptainDispatchOffer")
-		if status != http.StatusOK || !validActorID(actorID) {
-			writeAuthStatus(w, status)
+		if status != http.StatusOK || !identityaccess.ValidActorID(actorID) {
+			jsonwire.WriteOwnerAuthStatus(w, status)
 			return
 		}
 		state, err := h.repo.DeclineOffer(r.Context(), offerID, actorID, body.OperationID)
 		if err != nil {
-			writeSQLFailure(w, err)
+			jsonwire.WriteOwnerCommandFailure(w, err, "DISPATCH_CONFLICT")
 			return
 		}
 		if state != "DECLINED" && state != "REPLAYED" {
-			writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+			jsonwire.WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}
 		jsonwire.WriteJSON(w, http.StatusOK, map[string]string{
@@ -243,17 +221,6 @@ func (h *HTTPHandler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		})
 
 	default:
-		writeError(w, http.StatusNotFound, "NOT_FOUND")
-	}
-}
-
-func writeAuthStatus(w http.ResponseWriter, status int) {
-	switch status {
-	case http.StatusUnauthorized:
-		writeError(w, http.StatusUnauthorized, "UNAUTHORIZED")
-	case http.StatusForbidden:
-		writeError(w, http.StatusForbidden, "FORBIDDEN")
-	default:
-		writeError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+		jsonwire.WriteOwnerError(w, http.StatusNotFound, "NOT_FOUND")
 	}
 }

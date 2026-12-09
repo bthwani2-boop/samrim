@@ -108,3 +108,41 @@ func WriteJSON(w http.ResponseWriter, status int, value any, profiles ...Respons
 	w.WriteHeader(status)
 	_, _ = w.Write(data)
 }
+
+// WriteOwnerError publishes the error envelope used by DSH fulfillment
+// endpoints. It does not decide whether the caller is authorized.
+func WriteOwnerError(w http.ResponseWriter, status int, code string) {
+	if status == http.StatusUnauthorized {
+		w.Header().Set("WWW-Authenticate", `Bearer realm="dsh"`)
+	}
+	WriteJSON(w, status, map[string]string{"error": code}, ErrorResponse)
+}
+
+// WriteOwnerAuthStatus maps a failed owner credential observation to refusal.
+func WriteOwnerAuthStatus(w http.ResponseWriter, status int) {
+	switch status {
+	case http.StatusUnauthorized:
+		WriteOwnerError(w, http.StatusUnauthorized, "UNAUTHORIZED")
+	case http.StatusForbidden:
+		WriteOwnerError(w, http.StatusForbidden, "FORBIDDEN")
+	default:
+		WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+	}
+}
+
+// WriteOwnerCommandFailure preserves the common SQLSTATE contract while the
+// domain owns its conflict code and any additional business outcomes.
+func WriteOwnerCommandFailure(w http.ResponseWriter, err error, conflictCode string) {
+	var failure interface{ SQLState() string }
+	if errors.As(err, &failure) {
+		switch failure.SQLState() {
+		case "42501":
+			WriteOwnerError(w, http.StatusForbidden, "FORBIDDEN")
+			return
+		case "23505", "23514":
+			WriteOwnerError(w, http.StatusConflict, conflictCode)
+			return
+		}
+	}
+	WriteOwnerError(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
+}

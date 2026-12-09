@@ -4,17 +4,13 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"regexp"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"strings"
 	"time"
 	"unicode"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-)
-
-var (
-	idPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-	orderPattern = regexp.MustCompile(`^order-[A-Za-z0-9._-]{1,122}$`)
 )
 
 type OpenOffer struct {
@@ -35,22 +31,6 @@ type ActiveAssignment struct {
 	AssignedAt        time.Time `json:"assignedAt"`
 }
 
-func validActorID(raw string) bool {
-	if len(raw) == 0 || len(raw) > 128 {
-		return false
-	}
-	runes := []rune(raw)
-	if unicode.IsSpace(runes[0]) || unicode.IsSpace(runes[len(runes)-1]) {
-		return false
-	}
-	for _, r := range runes {
-		if unicode.IsControl(r) {
-			return false
-		}
-	}
-	return true
-}
-
 func validTrimmedText(raw string, minLen, maxLen int) bool {
 	if raw != strings.TrimSpace(raw) {
 		return false
@@ -68,31 +48,31 @@ func validTrimmedText(raw string, minLen, maxLen int) bool {
 }
 
 func ValidOfferInput(offerID, orderID, captainActorID, batchOpID, coarseArea string, expiresAt time.Time) bool {
-	return idPattern.MatchString(offerID) &&
-		orderPattern.MatchString(orderID) &&
-		validActorID(captainActorID) &&
-		idPattern.MatchString(batchOpID) &&
+	return publicid.ValidFulfillmentReference(offerID) &&
+		publicid.ValidFulfillmentOrder(orderID) &&
+		identityaccess.ValidActorID(captainActorID) &&
+		publicid.ValidOperation(batchOpID) &&
 		validTrimmedText(coarseArea, 2, 120) &&
 		!expiresAt.IsZero()
 }
 
 func ValidAcceptInput(offerID, captainActorID, assignmentID, operationID string) bool {
-	return idPattern.MatchString(offerID) &&
-		validActorID(captainActorID) &&
-		idPattern.MatchString(assignmentID) &&
-		idPattern.MatchString(operationID)
+	return publicid.ValidFulfillmentReference(offerID) &&
+		identityaccess.ValidActorID(captainActorID) &&
+		publicid.ValidFulfillmentReference(assignmentID) &&
+		publicid.ValidOperation(operationID)
 }
 
 func ValidDeclineInput(offerID, captainActorID, operationID string) bool {
-	return idPattern.MatchString(offerID) &&
-		validActorID(captainActorID) &&
-		idPattern.MatchString(operationID)
+	return publicid.ValidFulfillmentReference(offerID) &&
+		identityaccess.ValidActorID(captainActorID) &&
+		publicid.ValidOperation(operationID)
 }
 
 func ValidReleaseInput(assignmentID, actorID, operationID, reason string) bool {
-	return idPattern.MatchString(assignmentID) &&
-		validActorID(actorID) &&
-		idPattern.MatchString(operationID) &&
+	return publicid.ValidFulfillmentReference(assignmentID) &&
+		identityaccess.ValidActorID(actorID) &&
+		publicid.ValidOperation(operationID) &&
 		validTrimmedText(reason, 1, 300)
 }
 
@@ -137,7 +117,7 @@ func (s *Store) ReleaseAssignment(ctx context.Context, assignmentID, actorID, op
 }
 
 func (s *Store) ListOpenOffersForCaptain(ctx context.Context, captainActorID string) ([]OpenOffer, error) {
-	if !validActorID(captainActorID) {
+	if !identityaccess.ValidActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
 	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
@@ -172,7 +152,7 @@ func (s *Store) ListOpenOffersForCaptain(ctx context.Context, captainActorID str
 }
 
 func (s *Store) ReadActiveAssignmentForOrder(ctx context.Context, orderID string) (*ActiveAssignment, error) {
-	if !orderPattern.MatchString(orderID) {
+	if !publicid.ValidFulfillmentOrder(orderID) {
 		return nil, errors.New("invalid order id")
 	}
 	return s.readActiveAssignment(ctx, `SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
@@ -180,7 +160,7 @@ func (s *Store) ReadActiveAssignmentForOrder(ctx context.Context, orderID string
 }
 
 func (s *Store) ReadActiveAssignmentForCaptain(ctx context.Context, captainActorID string) (*ActiveAssignment, error) {
-	if !validActorID(captainActorID) {
+	if !identityaccess.ValidActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
 	return s.readActiveAssignment(ctx, `SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at

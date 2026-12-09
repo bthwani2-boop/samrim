@@ -164,3 +164,13 @@ func TestStoreCaptainHTTPHandler(t *testing.T) {
 		}
 	})
 }
+
+func TestInvalidIdentityRepresentationFailsClosed(t *testing.T) {
+	v := &stubVerifier{captainActor: string([]byte{0xff}), captainStatus: http.StatusOK}
+	h := NewHTTPHandler(v, &stubRepo{})
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, httptest.NewRequest(http.MethodGet, "/v1/captains/me/store-memberships", nil))
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"OWNER_UNAVAILABLE"`) {
+		t.Fatalf("malformed actor admitted: %d %s", w.Code, w.Body.String())
+	}
+}

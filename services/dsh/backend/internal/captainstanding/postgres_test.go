@@ -1,11 +1,9 @@
 package captainstanding
 
 import (
-	"bytes"
 	"database/sql"
 	"errors"
 	"go/ast"
-	"go/format"
 	"go/parser"
 	"go/token"
 	"strings"
@@ -44,57 +42,48 @@ func TestCaptainStandingPostgresRejectsProtectedOrMalformedOwnerSchemas(t *testi
 }
 
 func TestCaptainStandingRepositoryUsesStaticOwnerSQL(t *testing.T) {
-	for _, name := range []string{"postgres.go", "interest_postgres.go"} {
+	for name, want := range map[string]int{"postgres.go": 10, "interest_postgres.go": 3} {
 		t.Run(name, func(t *testing.T) {
 			file, err := parser.ParseFile(token.NewFileSet(), name, nil, 0)
 			if err != nil {
 				t.Fatal(err)
 			}
 			count := 0
-			ast.Inspect(file, func(node ast.Node) bool {
-				call, ok := node.(*ast.CallExpr)
-				if !ok {
-					return true
+			for _, declaration := range file.Decls {
+				fn, ok := declaration.(*ast.FuncDecl)
+				if !ok || fn.Body == nil {
+					continue
 				}
-				method, ok := call.Fun.(*ast.SelectorExpr)
-				if !ok {
-					return true
-				}
-				switch method.Sel.Name {
-				case "QueryRowContext", "QueryContext", "ExecContext":
-					count++
-					if len(call.Args) < 2 {
-						t.Fatal("missing SQL argument")
+				bound := false
+				ast.Inspect(fn.Body, func(node ast.Node) bool {
+					call, ok := node.(*ast.CallExpr)
+					if !ok {
+						return true
 					}
-					{
-						var query bytes.Buffer
-						if err := format.Node(&query, token.NewFileSet(), call.Args[1]); err != nil {
-							t.Fatal(err)
+					method, ok := call.Fun.(*ast.SelectorExpr)
+					if !ok {
+						return true
+					}
+					receiver, isIdent := method.X.(*ast.Ident)
+					if method.Sel.Name == "BeginTransaction" && isIdent && receiver.Name == "ownerschema" {
+						bound = true
+					}
+					switch method.Sel.Name {
+					case "QueryRowContext", "QueryContext", "ExecContext":
+						count++
+						if !bound || !isIdent || receiver.Name != "tx" || len(call.Args) < 2 {
+							t.Fatalf("%s: SQL must use the admitted owner transaction", fn.Name.Name)
 						}
-						// The only inserted identifier is the quoted, constructor-validated owner schema.
-						expr, ok := call.Args[1].(*ast.BinaryExpr)
-						if !ok || expr.Op != token.ADD {
-							t.Fatal("expected schema-qualified owner query")
-						}
-						left, ok := expr.X.(*ast.BinaryExpr)
-						if !ok || left.Op != token.ADD {
-							t.Fatal("expected fixed SQL prefix and quoted schema")
-						}
-						prefix, p := left.X.(*ast.BasicLit)
-						suffix, s := expr.Y.(*ast.BasicLit)
-						var quoted bytes.Buffer
-						if !p || !s || prefix.Kind != token.STRING || suffix.Kind != token.STRING ||
-							!strings.Contains(suffix.Value, ".captain_") ||
-							format.Node(&quoted, token.NewFileSet(), left.Y) != nil ||
-							quoted.String() != "pq.QuoteIdentifier(r.schema)" {
-							t.Errorf("invalid owner SQL: %s", query.String())
+						literal, ok := call.Args[1].(*ast.BasicLit)
+						if !ok || literal.Kind != token.STRING || !strings.Contains(literal.Value, "captain_") {
+							t.Fatalf("%s: SQL statement is not a complete static owner statement", fn.Name.Name)
 						}
 					}
-				}
-				return true
-			})
-			if count == 0 {
-				t.Fatal("no owner SQL calls inspected")
+					return true
+				})
+			}
+			if count != want {
+				t.Fatalf("inspected %d owner SQL calls; expected %d", count, want)
 			}
 		})
 	}

@@ -67,6 +67,11 @@ func scanProfileEvent(row rowScanner) (profileEvent, error) {
 }
 
 const profileEventColumns = "employee_id,version,acting_actor_id,recorded_at,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title"
+const profileEventReadSQL = "SELECT " + profileEventColumns + " FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version=$4"
+const profileEventHistorySQL = "SELECT " + profileEventColumns + " FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version<=$4 ORDER BY version DESC LIMIT $5"
+const profileEventInsertSQL = `INSERT INTO employee_profile_changes
+		(employer_kind,employer_id,employee_id,version,acting_actor_id,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING ` + profileEventColumns
 
 // A profile change is identified by the employee and the exact previous
 // version, not by a client-generated second identity. The locked row
@@ -89,7 +94,7 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 		return profileEvent{}, errProfileConflict
 	}
 	if input.ExpectedVersion < record.Version {
-		event, readErr := scanProfileEvent(tx.QueryRowContext(ctx, "SELECT "+profileEventColumns+" FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version=$4", d.scope.kind, d.scope.id, id, input.ExpectedVersion+1))
+		event, readErr := scanProfileEvent(tx.QueryRowContext(ctx, profileEventReadSQL, d.scope.kind, d.scope.id, id, input.ExpectedVersion+1))
 		if readErr != nil {
 			return profileEvent{}, errors.New("missing prior employee profile event")
 		}
@@ -117,9 +122,7 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 	if n, e := result.RowsAffected(); e != nil || n != 1 {
 		return profileEvent{}, errors.New("unconfirmed employee profile update")
 	}
-	event, err := scanProfileEvent(tx.QueryRowContext(ctx, `INSERT INTO employee_profile_changes
-		(employer_kind,employer_id,employee_id,version,acting_actor_id,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING `+profileEventColumns,
+	event, err := scanProfileEvent(tx.QueryRowContext(ctx, profileEventInsertSQL,
 		d.scope.kind, d.scope.id, id, input.ExpectedVersion+1, actor, input.Reason, before.DisplayName, before.Department, before.JobTitle,
 		input.Profile.DisplayName, input.Profile.Department, input.Profile.JobTitle))
 	if err != nil {
@@ -155,7 +158,7 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 	if before != 0 {
 		version = min(version, before-1)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+profileEventColumns+" FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version<=$4 ORDER BY version DESC LIMIT $5", d.scope.kind, d.scope.id, id, version, pageSize+1)
+	rows, err := tx.QueryContext(ctx, profileEventHistorySQL, d.scope.kind, d.scope.id, id, version, pageSize+1)
 	if err != nil {
 		return profileHistoryPage{}, err
 	}

@@ -41,3 +41,9 @@ func TestDispatchInputValidation(t *testing.T) {
 		t.Fatal("nil db admitted")
 	}
 }
+
+func TestInvalidActorRejectedBeforeDispatch(t *testing.T) {
+	if ValidOfferInput("offer-0001", "order-0001", string([]byte{0xff}), "batch-0001", "Sana'a", time.Now().Add(time.Hour)) {
+		t.Fatal("malformed actor admitted to dispatch")
+	}
+}

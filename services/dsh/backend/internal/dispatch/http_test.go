@@ -146,3 +146,14 @@ func TestDispatchHTTPHandler(t *testing.T) {
 		t.Fatalf("unauth status=%d", rec.Code)
 	}
 }
+
+func TestInvalidIdentityRepresentationFailsClosed(t *testing.T) {
+	v := &stubVerifier{actorID: string([]byte{0xff}), status: http.StatusOK}
+	h := NewHTTPHandler(v, &stubRepo{accept: "ASSIGNED"})
+	r := httptest.NewRequest(http.MethodGet, CaptainActiveAssignmentPath, nil)
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if w.Code != http.StatusServiceUnavailable || !strings.Contains(w.Body.String(), `"error":"OWNER_UNAVAILABLE"`) {
+		t.Fatalf("malformed actor admitted: %d %s", w.Code, w.Body.String())
+	}
+}
