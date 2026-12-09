@@ -108,7 +108,11 @@ function Get-AppState($App, $Processes, $Listeners, [string]$Node) {
     foreach ($process in $Processes) {
         $invocation = Get-NodeInvocation $process $App.CliScript
         if (!$invocation) { continue }
-        if (!$invocation.Direct -or !$Node -or $process.ExecutablePath -ine $Node -or $invocation.Arguments -cne $App.DevArguments) { return 'conflict' }
+        # Expo's native cache reset does not change application ownership.
+        # Allow only the documented cache flag, not arbitrary extra switches.
+        $argumentsMatch = $invocation.Arguments -ceq $App.DevArguments -or
+            ($App.Mobile -and $invocation.Arguments -ceq "$($App.DevArguments) --clear")
+        if (!$invocation.Direct -or !$Node -or $process.ExecutablePath -ine $Node -or !$argumentsMatch) { return 'conflict' }
         $owners += $process
     }
     $bound = @($Listeners | Where-Object LocalPort -eq $App.Port)
