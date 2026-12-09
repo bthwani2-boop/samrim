@@ -1,4 +1,4 @@
-import type { MerchantCatalogStatus, MerchantDSHStanding } from "@bthwani/dsh";
+import { type MerchantCatalogStatus, type MerchantDSHStanding, registerCurrentActorPushDevice } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import AppearancePreferences from "@bthwani/expo-experience/appearance-preferences";
 import { usePrimaryNavigation } from "@bthwani/expo-experience/navigation";
@@ -6,6 +6,7 @@ import { DeviceNotificationSettings } from "@bthwani/expo-experience/notificatio
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { withNativeMerchantSession } from "../access/admission-transport";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import MerchantPrivateCatalog from "../catalog/merchant-private-catalog";
 import EmployeesScreen from "../employees/employees-screen";
@@ -312,7 +313,10 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
           ) : section === "account" || section === "more" ? (
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
-              <DeviceNotificationSettings testIdPrefix="merchant" />
+              <DeviceNotificationSettings testIdPrefix="merchant" onRegisterPushDevice={async (token, signal) => {
+                await withNativeMerchantSession("dsh", signal, (bearer, origin) =>
+                  registerCurrentActorPushDevice(origin, bearer, actorId, "merchant", `merchant-${token.platform}-primary`, token, signal), actorId, true);
+              }} />
               {section === "more" ? merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
                 .map(item => navigationButton(item)) : null}
             </View>

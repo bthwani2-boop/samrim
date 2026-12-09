@@ -38,7 +38,12 @@ export default function CustomerNotificationsScreen() {
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 720, width: "100%", alignSelf: "center" }}>
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>
-      <DeviceNotificationSettings testIdPrefix="customer" />
+      <DeviceNotificationSettings
+        testIdPrefix="customer"
+        onRegisterPushDevice={async (token, signal) => {
+          await createCustomerNotificationTransport().registerPushDevice(signal, token);
+        }}
+      />
       <NotificationInboxPanel state={state} owner={lifecycle.current} titles={titles} testIdPrefix="customer"
         description="يعرض الصندوق إشعارات جاهزية طلباتك وقرارات الاعتماد المرتبطة بحسابك."
         recovery={<Link href="/account" style={{ color: theme.interactiveText }}>التحقق من الحساب</Link>} />

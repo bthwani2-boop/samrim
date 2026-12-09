@@ -11,7 +11,7 @@ import { AppState, Platform, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
-import { acknowledgeCaptainNotification, readCaptainNotifications } from "./inbox-transport";
+import { acknowledgeCaptainNotification, readCaptainNotifications, registerCaptainPushDevice } from "./inbox-transport";
 
 const titles: Record<NotificationKind, string> = {
   CAPTAIN_STANDING_APPROVED: "تم اعتماد طلب الكابتن",
@@ -55,7 +55,12 @@ export default function CaptainNotificationsScreen() {
   return <SafeAreaView style={{ flex: 1, backgroundColor: theme.background }}>
     <ScrollView contentContainerStyle={{ padding: 24, gap: 16, maxWidth: 760, width: "100%", alignSelf: "center" }}>
       <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 26, fontWeight: "700" }}>الإشعارات</Text>
-      <DeviceNotificationSettings testIdPrefix="captain" />
+      <DeviceNotificationSettings
+        testIdPrefix="captain"
+        onRegisterPushDevice={async (token, signal) => {
+          await registerCaptainPushDevice(signal, workspace.standing, workspace.session, workspace.familyId, token);
+        }}
+      />
       <CaptainInbox standing={workspace.standing} session={workspace.session} familyId={workspace.familyId} />
       <Link href="/home" style={{ color: theme.interactiveText, fontSize: 17 }}>العودة إلى الرئيسية</Link>
     </ScrollView>

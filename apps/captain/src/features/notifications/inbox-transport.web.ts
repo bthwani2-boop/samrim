@@ -1,4 +1,4 @@
-import { type CaptainStanding, createBrowserActorNotifications, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { type CaptainStanding, createBrowserActorNotifications, DshPublicError, type PushDeviceRegistrationInput, resolveDshBrowserOrigin } from "@bthwani/dsh";
 import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { withCurrentBrowserCaptain } from "../access/browser-standing-access.ts";
 import type { CaptainSessionView } from "../access/captain-session.ts";
@@ -15,4 +15,8 @@ export async function acknowledgeCaptainNotification(signal: AbortSignal, expect
   familyId: string | undefined, id: string) {
   return withCurrentBrowserCaptain(signal, expected, session, familyId, true,
     initiating => createBrowserActorNotifications(identityOrigin, dshOrigin, initiating).acknowledge(signal, id));
+}
+export async function registerCaptainPushDevice(_signal: AbortSignal, _expected: CaptainStanding, _session: CaptainSessionView,
+  _familyId: string | undefined, _input: PushDeviceRegistrationInput) {
+  throw new DshPublicError(503, "OWNER_UNAVAILABLE");
 }

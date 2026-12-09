@@ -1,4 +1,4 @@
-import { isNotificationId, listActorNotifications, markActorNotificationRead } from "@bthwani/dsh";
+import { isNotificationId, listActorNotifications, markActorNotificationRead, type PushDeviceRegistrationInput, registerCurrentActorPushDevice } from "@bthwani/dsh";
 import { createNativeCustomerOwner, ownerInvalid } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
@@ -18,6 +18,10 @@ export function createCustomerNotificationTransport() {
       if (!isNotificationId(id) || typeof actor !== "string" || !actor) return Promise.reject(ownerInvalid());
       return owner.execute(signal, actor, true, (origin, bearer, current, lifetime) =>
         markActorNotificationRead(origin, bearer, current, id, lifetime));
+    },
+    registerPushDevice(signal: AbortSignal, input: PushDeviceRegistrationInput) {
+      return owner.execute(signal, undefined, true, (origin, bearer, current, lifetime) =>
+        registerCurrentActorPushDevice(origin, bearer, current, "customer", `customer-${input.platform}-primary`, input, lifetime));
     },
   };
 }

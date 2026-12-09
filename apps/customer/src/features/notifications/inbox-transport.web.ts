@@ -1,4 +1,4 @@
-import { createBrowserActorNotifications, isNotificationId, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { createBrowserActorNotifications, DshPublicError, isNotificationId, type PushDeviceRegistrationInput, resolveDshBrowserOrigin } from "@bthwani/dsh";
 import { type BrowserIdentitySession, createBrowserIdentitySession, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { createDirectCustomerOwner, ownerInvalid } from "../access/customer-owner-session.ts";
 
@@ -21,6 +21,9 @@ export function createCustomerNotificationTransport() {
       if (!isNotificationId(id) || typeof actor !== "string" || !actor) return Promise.reject(ownerInvalid());
       return visit.execute(signal, actor, true, (observed, lifetime, dispatch) =>
         owner(observed).acknowledge(lifetime, id, dispatch));
+    },
+    registerPushDevice(_signal: AbortSignal, _input: PushDeviceRegistrationInput) {
+      return Promise.reject(new DshPublicError(503, "OWNER_UNAVAILABLE"));
     },
   };
 }
