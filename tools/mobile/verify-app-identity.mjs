@@ -42,19 +42,21 @@ function registeredIdentities(base) {
 	return identities;
 }
 const archiveExcludes = [
+	".git",
+	"expo-env.d.ts",
 	"**/credentials.json",
 	"**/google-services.json",
 	"**/GoogleService-Info.plist",
-	"**/*.jks",
-	"**/*.keystore",
-	"**/*.p12",
-	"**/*.p8",
-	"**/*.pem",
-	"**/*.key",
-	"**/.env",
-	"**/.env.*",
+	"*.jks",
+	"*.keystore",
+	"*.p12",
+	"*.p8",
+	"*.pem",
+	"*.key",
+	".env",
+	".env.*",
 	"**/mobile.env",
-	"**/secrets.local.*",
+	"secrets.local.*",
 	"**/*local*.secret.json",
 ];
 const retiredPaths = [
@@ -304,18 +306,21 @@ function verifyAppearance(source, name) {
 	);
 }
 
-function verifyArchiveExclusions(source, name) {
-	const rules = source.split(/\r?\n/);
-	// EAS uses gitignore-style ordered rules. Required literal exclusions must
-	// follow every re-inclusion rule; do not implement a second glob matcher or
-	// confuse a leading literal space with indentation. Actual archive proof is separate.
-	const lastInclude = rules.findLastIndex((rule) => rule.startsWith("!"));
+function verifyArchiveExclusions(read) {
+	const rules = read.text(".easignore", "Missing root EAS archive exclusions").split(/\r?\n/);
+	const gitRules = read.text(".gitignore").split(/\r?\n/).filter(rule => rule && !rule.startsWith("#") && !rule.startsWith("!"));
+	for (const rule of gitRules) {
+		assert.ok(rules.includes(rule), "EAS archive must preserve Git exclusion baseline: " + rule);
+	}
+	// EAS reads only the Git-root file. Keep one effective archive policy;
+	// actual glob behavior and uploaded inputs are verified by native EAS inspect.
+	for (const name of names) {
+		assert.ok(!read.entry("apps/" + name + "/.easignore"), name + " ineffective app-local EAS archive policy must be absent");
+	}
+	const lastInclude = rules.findLastIndex(rule => rule.startsWith("!"));
 	const exclusions = new Set(rules.slice(lastInclude + 1));
 	for (const pattern of archiveExcludes) {
-		assert.ok(
-			exclusions.has(pattern),
-			name + " EAS archive must exclude " + pattern + " after any re-inclusion",
-		);
+		assert.ok(exclusions.has(pattern), "EAS archive must exclude " + pattern + " after any re-inclusion");
 	}
 }
 
@@ -361,7 +366,6 @@ function verifyMobile(read, name, checkout) {
 		name + " Expo config requires registered CommonJS package semantics",
 	);
 	verifyAppConfig(read.text(base + "/app.config.ts"), name, manifest.slug);
-	verifyArchiveExclusions(read.text(base + "/.easignore"), name);
 	verifyRendererSelection(read, base, "Metro", pkg);
 	verifyMetro(read.text(base + "/metro.config.cjs"), name);
 	assert.equal(pkg.main, "expo-router/entry", name + " must use direct Expo Router entry");
@@ -587,6 +591,7 @@ export function verifyApplicationIdentities(selected = names, base = root) {
 	assert.ok(selected.length > 0 && new Set(selected).size === selected.length && selected.every(name => names.includes(name)), "Unknown or duplicate mobile surface");
 	const read = sourceReader(base);
 	registeredIdentities(base);
+	verifyArchiveExclusions(read);
 	// Admit all selected source configurations before executing any native CLI.
 	const packages = new Map(selected.map(name => [name, verifyMobile(read, name, base)]));
 	verifySharedOwners(read);

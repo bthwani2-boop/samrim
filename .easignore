@@ -1,0 +1,57 @@
+# EAS CLI reads one archive policy at the Git repository root.
+# Inherit Git exclusions; unlike Git, the cloud archive excludes environment examples.
+# Reproducible workspace: keep sources and lockfile, ignore generated dependencies.
+node_modules/
+.pnpm-store/
+.expo/
+dist/
+build/
+coverage/
+*.tsbuildinfo
+**/test-results/
+.nx/cache/
+.nx/workspace-data/
+.sonar/
+.artifacts/
+.diagnostics/
+.tmp/
+.cache/
+.local/
+*.log
+.DS_Store
+Thumbs.db
+
+# Local secrets and platform signing material.
+.env
+.env.*
+secrets.local.*
+**/*local*.secret.json
+**/credentials.json
+**/google-services.json
+**/GoogleService-Info.plist
+*.jks
+*.keystore
+*.p12
+*.p8
+*.pem
+*.key
+
+# Generated local tool state, not durable policy.
+.bthwani-local/
+# Playwright CLI local browser snapshots and traces can contain session data.
+/.playwright-cli/
+# Graphify's branch-local generated graph must never be committed.
+graphify-out/
+.specify/feature.json
+# Per-worktree Spec Kit workflow state and transcripts are not shareable source.
+.specify/workflows/runs/
+
+# Locally captured competitor screenshots are not source or distributable assets.
+docs/reference/competitors/local-photos/
+# JetBrains workspace files are per-machine IDE state.
+/.idea/
+
+# EAS-only exclusions. Build metadata is supplied by EAS; secrets are never uploaded as source.
+.git
+expo-env.d.ts
+**/mobile.env

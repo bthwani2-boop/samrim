@@ -11,12 +11,14 @@ import { easBuildIssues, resolvedConfigIssues, verifyApplicationIdentities } fro
 const root = fileURLToPath(new URL("../..", import.meta.url));
 const app = "apps/customer/";
 const inputs = [
+  ".gitignore",
+  ".easignore",
   "governance/platform.md",
   "packages/design-system/package.json",
   "packages/expo-experience/package.json",
   "apps/control-panel/package.json",
   "apps/control-panel/vite.config.ts",
-  ...["mobile.config.json", "package.json", "app.config.ts", ".easignore", "metro.config.cjs", "app/_layout.tsx",
+  ...["mobile.config.json", "package.json", "app.config.ts", "metro.config.cjs", "app/_layout.tsx",
     "assets/icon.png", "assets/adaptive-icon.png", "assets/splash-icon.png", "app/(tabs)/index.tsx", "app/(tabs)/_layout.tsx"].map(path => app + path),
 ];
 
@@ -189,11 +191,23 @@ test("appearance requires the shared factory, persistent key and native storage"
     [replace("SecureStore.setItemAsync,", ""), /shared appearance owner/],
   ]) mutate(app + "app/_layout.tsx", change, expected);
 });
-test("archive admission rejects missing, commented, indented or re-included credential rules", () => {
+test("archive admission checks the sole effective Git-root policy", () => {
   const pattern = "**/credentials.json";
   for (const change of [text => text + "\n!" + pattern + "\n", replace(pattern, " " + pattern),
-    replace(pattern, "# " + pattern), replace(pattern, "")])
-    mutate(app + ".easignore", change, /EAS archive must exclude/);
+    replace(pattern, "# " + pattern), text => text.replaceAll(pattern, "")])
+    mutate(".easignore", change, /EAS archive must (?:exclude|preserve Git exclusion baseline)/);
+  for (const pattern of [".git", "expo-env.d.ts", "**/mobile.env"]) {
+    mutate(".easignore", text => text.split("\n").filter(rule => rule !== pattern).join("\n"), /EAS archive must exclude/);
+  }
+  mutate(".easignore", replace(".pnpm-store/", "# .pnpm-store/"), /EAS archive must preserve Git exclusion baseline/);
+  rejects(base => unlinkSync(join(base, ".easignore")), /Missing root EAS archive exclusions/);
+  for (const name of ["customer", "merchant", "captain"]) {
+    rejects(base => {
+      const path = join(base, "apps", name, ".easignore");
+      mkdirSync(dirname(path), { recursive: true });
+      writeFileSync(path, readFileSync(join(base, ".easignore")));
+    }, /ineffective app-local EAS archive policy must be absent/);
+  }
 });
 test("package and route admission rejects missing or duplicated owners", () => {
   for (const [change, expected] of [
