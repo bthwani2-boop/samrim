@@ -1,5 +1,7 @@
-import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
+import CommissionReceivablesReviewPage from "../../../../src/features/finance/commission-receivables-review";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 
 export default function Page() {
-  return <WorkspaceUnavailable title="ذمم عمولات التجار" description="عرض ذمم عمولات التجار غير متاح في هذا القسم." reason="not-enabled" />;
+  const query = useRouteQuery();
+  return <CommissionReceivablesReviewPage title="ذمم عمولات التجار" query={query} />;
 }

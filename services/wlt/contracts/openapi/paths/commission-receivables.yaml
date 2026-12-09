@@ -1,0 +1,87 @@
+paths:
+  /v1/operators/stores/{storeID}/commission-receivables:
+    get:
+      operationId: getOperatorStoreCommissionReceivables
+      summary: Read Store-scoped commission receivable summary and balance conservation
+      description: Requires a current Operator session, explicit Identity finance grant, and canonical DSH Store standing before and after the WLT read. Returns exact whole-YER accrued, cleared, and outstanding commission receivable aggregates derived by WLT. Zero balances do not authorize settlement, offset, or payout.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+      responses:
+        '200':
+          description: Exact Store commission receivable balance summary
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreCommissionReceivablesSummary' }
+        '400':
+          description: Invalid path identity, query or body
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Explicit current Finance permission and unchanged Store standing required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: Read-only resource permits GET only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Owner unavailable or cannot verify current authorization
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+  /v1/merchants/stores/{storeID}/commission-receivables:
+    get:
+      operationId: getOwnedMerchantStoreCommissionReceivables
+      summary: Read Store-scoped commission receivable summary for an owned Store
+      description: Requires a current Merchant session or exact Merchant read grant and canonical DSH Store ownership before and after the WLT read. Returns exact whole-YER accrued, cleared, and outstanding commission receivable aggregates derived by WLT.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+      responses:
+        '200':
+          description: Exact owned Store commission receivable balance summary
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreCommissionReceivablesSummary' }
+        '400':
+          description: Invalid path identity, query or body
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Current Merchant Store ownership required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: Read-only resource permits GET only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Owner unavailable or cannot verify current authorization
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }

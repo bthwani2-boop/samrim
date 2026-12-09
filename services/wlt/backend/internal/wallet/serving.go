@@ -74,6 +74,11 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			})
 		},
 	)
+	mountCommissionReceivablesReadRoutes(mux, peers, func(ctx context.Context, storeID string) (commissionReceivablesSummary, error) {
+		return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (commissionReceivablesSummary, error) {
+			return readStoreCommissionReceivables(ctx, tx, storeID)
+		})
+	})
 	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)

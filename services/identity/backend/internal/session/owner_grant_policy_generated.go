@@ -93,11 +93,15 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "getOperatorCommercialAgreementReview":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
+	case "getOperatorStoreCommissionReceivables":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "getOperatorStoreFinancialStanding":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "getOperatorStoreRegistrationPolicy":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "getOwnedMerchantCommercialAgreementReview":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "getOwnedMerchantStoreCommissionReceivables":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getStoreOperationalAvailability":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permissions: []string{"operations"}}, true

@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 36165e60f8a4241eebd575e6d602c0487a112a3f6acd12f11da8b17d90317bfc
+// Normalized OpenAPI SHA-256: f5d5ce6dd02c05e74280b91c09726c9690386e407ad6de64305e8e74adf5a1bc
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -87,9 +87,11 @@ export const browserOwnerOperations = {
   getMerchantStoreRegistrationReceipt: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   getOperatorCaptainStanding: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   getOperatorCommercialAgreementReview: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
+  getOperatorStoreCommissionReceivables: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreFinancialStanding: {"destination":"dsh","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreRegistrationPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
   getOwnedMerchantCommercialAgreementReview: {"destination":"wlt","roles":["merchant"],"permissions":[]},
+  getOwnedMerchantStoreCommissionReceivables: {"destination":"wlt","roles":["merchant"],"permissions":[]},
   getStoreOperationalAvailability: {"destination":"dsh","roles":["merchant","operator"],"permissions":["operations"]},
   inviteMerchantStoreCaptain: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   leaveCurrentCaptainStoreMembership: {"destination":"dsh","roles":["captain"],"permissions":[]},

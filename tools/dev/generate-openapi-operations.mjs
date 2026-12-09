@@ -153,9 +153,11 @@ const dshBrowserOwnerOperations = new Set([
 ].map(row => JSON.stringify(row)));
 const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/operators/stores/{storeID}/commercial-agreement", "getOperatorCommercialAgreementReview"],
+  ["GET", "/v1/operators/stores/{storeID}/commission-receivables", "getOperatorStoreCommissionReceivables"],
   ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals", "recordIsolatedFinanceAgreementProposal"],
   ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedFinanceAgreementDecision"],
   ["GET", "/v1/merchants/stores/{storeID}/commercial-agreement", "getOwnedMerchantCommercialAgreementReview"],
+  ["GET", "/v1/merchants/stores/{storeID}/commission-receivables", "getOwnedMerchantStoreCommissionReceivables"],
   ["POST", "/v1/merchants/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedMerchantAgreementDecision"],
   ["GET", "/v1/wallets/me", "getCurrentCustomerWalletBalance"],
   ["GET", "/v1/wallets/me/transactions", "listCurrentCustomerWalletTransactions"],

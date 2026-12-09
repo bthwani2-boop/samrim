@@ -67,18 +67,20 @@ func agreementAuthorityError(status int) error {
 type agreementOperation string
 
 const (
-	merchantReview   agreementOperation = "getOwnedMerchantCommercialAgreementReview"
-	merchantDecision agreementOperation = "recordIsolatedMerchantAgreementDecision"
-	financeReview    agreementOperation = "getOperatorCommercialAgreementReview"
-	financeProposal  agreementOperation = "recordIsolatedFinanceAgreementProposal"
-	financeDecision  agreementOperation = "recordIsolatedFinanceAgreementDecision"
+	merchantReview      agreementOperation = "getOwnedMerchantCommercialAgreementReview"
+	merchantReceivables agreementOperation = "getOwnedMerchantStoreCommissionReceivables"
+	merchantDecision    agreementOperation = "recordIsolatedMerchantAgreementDecision"
+	financeReview       agreementOperation = "getOperatorCommercialAgreementReview"
+	financeReceivables  agreementOperation = "getOperatorStoreCommissionReceivables"
+	financeProposal     agreementOperation = "recordIsolatedFinanceAgreementProposal"
+	financeDecision     agreementOperation = "recordIsolatedFinanceAgreementDecision"
 )
 
 func (o agreementOperation) stage() (decisionStage, bool) {
 	switch o {
-	case merchantReview, merchantDecision:
+	case merchantReview, merchantReceivables, merchantDecision:
 		return merchantStage, true
-	case financeReview, financeProposal, financeDecision:
+	case financeReview, financeReceivables, financeProposal, financeDecision:
 		return financeStage, true
 	default:
 		return 0, false

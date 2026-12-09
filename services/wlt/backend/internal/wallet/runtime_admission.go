@@ -66,7 +66,7 @@ func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
 // Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
 // financial policy. Rederive from the fresh owner baseline after an intentional
 // schema change. Noncanonical deparse settings fail closed.
-const ownerTableCatalogFingerprint = "c0fdeed280baf92dcb4432c58d25de06334ab057a56cc760fef7390d01214b8f"
+const ownerTableCatalogFingerprint = "c5e26f666c87e52886df9fc057edacf3103a60e8e8f53f18e343aa408029c141"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
@@ -111,7 +111,10 @@ WITH
       ('captain_cod_releases','r',false,NULL::text),
       ('captain_cod_collections','r',false,NULL::text),
       ('captain_cod_coverage','v',true,'5fdd3934b92fd8fc0beb561e376dc5bd1a51d3e8696f9046a4c9b1cbe11cb384'),
-      ('captain_cod_hold_readback','v',true,'0fa5fea2c2e977205998226ab4951d8ed899767086c938deb8e101fc8b66ce65')
+      ('captain_cod_hold_readback','v',true,'0fa5fea2c2e977205998226ab4951d8ed899767086c938deb8e101fc8b66ce65'),
+      ('store_commission_receivables','r',false,NULL::text),
+      ('store_commission_remittances','r',false,NULL::text),
+      ('store_commission_receivable_balances','v',true,'f4a186a1911ad3a5ed9073c74dee5d7681c34db8957935714cedfa9cfcc636a5')
   ),
   -- Native definition fingerprints are derived from the pinned PostgreSQL
   -- owner baseline; this is the sole routine identity and grant inventory.
@@ -126,6 +129,8 @@ WITH
       ('wlt.guard_reserved_funding_reversal()',false,false,'c5c830fc3f692a65abf73d5857755a0474cba270fa037f2ad957a091c534a4f3'),
       ('wlt.lock_captain_financial_relationship(text)',false,false,'fb53e9dde10957048a5618319c7312af2eb813f56b35808250c5eddcf240d235'),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true,false,'df1686fcff1bee96cd21fc8ec7b98589aad0a08231918ede077d25ed48accaee'),
+      ('wlt.record_store_commission_receivable(text,text,text,text,bigint,bigint,integer)',false,false,'dc82dbc5d0d88bc3d9e5e33a70d2a00667c1ab63efd071aab96e9df9e81b830d'),
+      ('wlt.record_store_commission_remittance(text,text,text,text,text,bigint,text,text,text)',false,false,'02a8e4ae283624e3db57e2546dc816ec7cd91c48045395b75b4ab9ffa6ff0c49'),
       ('wlt.reject_commercial_proposal_rewrite()',false,false,'aa3ea790fe618ca4c8a0152c91398f7467e0ff4c80dfdcea0b1c5b4a48f11ef6'),
       ('wlt.reject_funding_rewrite()',false,false,'abb731c10f9d005da7ffbd06b339acf89daef828aca4f4d6c4a8ebb55d6b9e3b'),
       ('wlt.release_captain_cod_hold(text,text,text,text)',false,false,'0f5928e1d51b743e9098c32012b896045edfc5082562925684f35ab69cbdb37d'),
@@ -235,7 +240,9 @@ WITH
       ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('captain_cod_holds','captain_cod_holds_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('captain_cod_releases','captain_cod_releases_immutable','wlt.reject_funding_rewrite()',58,NULL),
-      ('captain_cod_collections','captain_cod_collections_immutable','wlt.reject_funding_rewrite()',58,NULL)
+      ('captain_cod_collections','captain_cod_collections_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('store_commission_receivables','store_commission_receivables_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('store_commission_remittances','store_commission_remittances_immutable','wlt.reject_funding_rewrite()',58,NULL)
   )
 SELECT
   current_database() = 'bthwani_wlt_dev'
