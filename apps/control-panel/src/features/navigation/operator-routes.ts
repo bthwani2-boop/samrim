@@ -18,6 +18,7 @@ export const operatorRoutes = {
   finance: "/finance",
   financeMerchantStoreCommissions: "/finance/merchant-store-commissions",
   financeMerchantCommissionReceivables: "/finance/merchant-commission-receivables",
+  financeBeneficiaryDestinations: "/finance/beneficiary-destinations",
   financeLegacyPartnerStoreCommissions: "/finance/partner-store-commissions",
   financeLegacyPartnerCommissionReceivables: "/finance/partner-commission-receivables",
   hr: "/hr",
