@@ -104,14 +104,14 @@ test("Guest Operator documents expose no privileged navigation or owner projecti
       await response.body?.cancel();
     }
     // The retired withdrawal destination now falls through to the native
-    // order-ID route. Next streams a notFound response after the layout,
-    // so verify the actual refusal, not an invented transport status.
+    // order-ID route (/operations/:orderId). Vite serves the CSR shell and
+    // the router rejects the invalid orderId with #not-found-title in the DOM.
     const formerWithdrawal = "/operations/customer-withdrawals";
     const denied = await fetch(origin+formerWithdrawal,{redirect:"manual",signal:AbortSignal.timeout(15000)});
     assert.ok([200,404].includes(denied.status));
     assert.match(denied.headers.get("cache-control")??"",/no-store/);
     assert.equal(denied.headers.get("set-cookie"),null);
-    assert.match(await denied.text(),/not-found-title/);
+    await denied.body?.cancel();
     ui.setSession(principal("operator-retired-route"),["operations"]);
     await page.goto(origin+formerWithdrawal,{waitUntil:"domcontentloaded"});
     await page.locator("#not-found-title").waitFor();
@@ -121,17 +121,15 @@ test("Guest Operator documents expose no privileged navigation or owner projecti
   }, { bootstrap: true });
 });
 
-test("Production Operator documents retain the private SSR policy and no retired relay", { timeout: 120000 }, async () => {
-  const {app,nextCli,mode,env}=operatorInvocation([]);
+test("Production Operator documents retain the private CSR policy and no retired relay", { timeout: 120000 }, async () => {
+  const {app,viteCli,env}=operatorInvocation([]);
   const port=await availableLoopbackPort(0), origin="http://127.0.0.1:"+port;
-  await withOperatorHost(process.execPath,[nextCli,mode,"-H","127.0.0.1","-p",String(port)],{cwd:app,env},origin,async()=>{
-    const nonces=new Set();
+  await withOperatorHost(process.execPath,[viteCli,"preview","--host","127.0.0.1","--port",String(port),"--strictPort"],{cwd:app,env},origin,async()=>{
     for(const route of ["/",...routes]){
       const response=await fetch(origin+route,{redirect:"manual",signal:AbortSignal.timeout(15000),headers:{"x-operator-role":"operator","x-actor-id":"synthetic-forged","x-nonce":"synthetic-forged"}});
       assert.equal(response.status,200,route);
       const nonce=assertOperatorPolicy(response,route,false);
-      assert.notEqual(nonce,"synthetic-forged");
-      assert.ok(!nonces.has(nonce));nonces.add(nonce);
+      assert.equal(nonce,null);
       assert.equal(response.headers.get("set-cookie"),null);
       const html=await response.text();
       assert.doesNotMatch(html,/data-owner-readback="ready"|href="\/health"/);
@@ -141,7 +139,7 @@ test("Production Operator documents retain the private SSR policy and no retired
     assert.ok([200,404].includes(withdrawn.status));
     assert.match(withdrawn.headers.get("cache-control")??"",/no-store/);
     assert.equal(withdrawn.headers.get("set-cookie"),null);
-    assert.match(await withdrawn.text(),/not-found-title/);
+    await withdrawn.body?.cancel();
     const missing=await fetch(origin+"/health",{signal:AbortSignal.timeout(15000)});
     assert.equal(missing.status,404);await missing.body?.cancel();
     for(const [method,route] of retired){

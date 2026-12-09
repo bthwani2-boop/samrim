@@ -210,7 +210,9 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
     while (performance.now() < expires) {
       if (childError || stopped()) throw new Error("Operator host exited before readiness: " + diagnostic());
       // Never probe HTTP before the native host reports that it has bound.
-      if (/(?:Local:\s+http:\/\/127\.0\.0\.1:|Ready in\b)/i.test(output)) {
+      // Strip ANSI SGR sequences so Vite preview's colored Local: URL matches cleanly.
+      const plainOutput = output.replace(/\x1b\[[0-9;]*m/gu, "");
+      if (/(?:Local:\s+http:\/\/127\.0\.0\.1:|Ready in\b)/i.test(plainOutput)) {
         try {
           const remaining = Math.max(1, Math.ceil(expires - performance.now()));
           const response = await requestWebHttp(base + readinessPath, { signal: AbortSignal.timeout(Math.min(2500, remaining)) });
@@ -256,12 +258,19 @@ async function main(args) {
   const base = "http://127.0.0.1:" + port;
   const hostArgs = [viteCli, ...(development ? [] : ["preview"]), "--host", "127.0.0.1", "--port", String(port), "--strictPort"];
   const receipt = await withOperatorHost(process.execPath, hostArgs, { cwd: app, env }, base, async () => {
-    const routes = ["/", "/workspace", "/nonexistent-operator-route"];
+    const routes = ["/", "/workspace"];
     const seenNonces = new Set();
     for (const route of routes) {
       await verifyResponse(await requestWebHttp(base + route, {
         signal: AbortSignal.timeout(7000),
       }), route, development, seenNonces);
+    }
+    for (const missingRoute of ["/nonexistent-operator-route", "/health", "/api/auth/session"]) {
+      const missing = await requestWebHttp(base + missingRoute, { signal: AbortSignal.timeout(7000) });
+      assert.equal(missing.status, 404, missingRoute + ": expected 404");
+      assertOperatorPolicy(missing, missingRoute, development);
+      assert.equal(missing.headers.get("set-cookie"), null, missingRoute + ": unexpected Set-Cookie");
+      await missing.arrayBuffer();
     }
     await verifyResponse(await requestWebHttp(base + "/", { signal: AbortSignal.timeout(7000) }),
       "/ repeated", development, seenNonces);

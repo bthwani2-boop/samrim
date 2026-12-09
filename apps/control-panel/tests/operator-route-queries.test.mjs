@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { parseCaptainInterestQuery } from "../src/features/captains/captain-interest-query.ts";
-import { marketplaceOfferHref, parseCatalogTaxonomyQuery, parsePublicCatalogQuery, parsePublicVerticalQuery, parsePublishedOfferQuery, publishedOfferHref } from "../src/features/catalog/catalog-route-query.ts";
+import { parseCatalogTaxonomyQuery, parsePublicCatalogQuery, parsePublicVerticalQuery, parsePublishedOfferQuery, publishedOfferHref, marketplaceOfferHref } from "../src/features/catalog/catalog-route-query.ts";
+import { searchParamsToRouteQuery } from "../src/features/navigation/route-query.ts";
 import { orderPreparationHref, parseOrderSelection } from "../src/features/operations/order-selection.ts";
 import { parseStoreAvailabilityQuery } from "../src/features/operations/store-availability-query.ts";
 import { parsePublicStoreBrowse, parsePublicStoreDetail, publicStoreDetailHref, publicStorePageHref } from "../src/features/stores/public-store-query.ts";
@@ -268,4 +269,20 @@ test("every route parser consumes the admitted data snapshot, never the original
     revoke();
     assert.deepEqual(parse(proxy), parse(null));
   }
+});
+
+test("searchParamsToRouteQuery uses a null-prototype frozen record and treats __proto__/constructor as own data keys", () => {
+  const params = new URLSearchParams("__proto__=polluted&constructor=evil&toString=override&city=sanaa&tag=a&tag=b");
+  const query = searchParamsToRouteQuery(params);
+  assert.equal(Object.getPrototypeOf(query), null);
+  assert.equal(Object.isFrozen(query), true);
+  assert.equal(Object.hasOwn(query, "__proto__"), true);
+  assert.equal(query["__proto__"], "polluted");
+  assert.equal(query.constructor, "evil");
+  assert.equal(query.toString, "override");
+  assert.equal(query.city, "sanaa");
+  assert.deepEqual(query.tag, ["a", "b"]);
+  // Downstream parsers reject __proto__ as an unknown key rather than mutating prototype.
+  assert.equal(parsePublicStoreBrowse(searchParamsToRouteQuery(new URLSearchParams("city=sanaa&__proto__=x"))), null);
+  assert.deepEqual(parsePublicStoreBrowse(searchParamsToRouteQuery(new URLSearchParams("city=sanaa"))), { city: "sanaa", query: "" });
 });

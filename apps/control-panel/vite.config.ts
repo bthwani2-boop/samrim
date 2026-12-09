@@ -70,6 +70,70 @@ export function operatorSecurityHeaders(development: boolean, nonce?: string): R
   };
 }
 
+const admittedExactRoutes = new Set([
+  "/",
+  "/workspace",
+  "/access",
+  "/captains",
+  "/captains/registrations",
+  "/catalog",
+  "/catalog/categories",
+  "/catalog/products",
+  "/catalog/shared-products",
+  "/finance",
+  "/finance/merchant-store-commissions",
+  "/finance/merchant-commission-receivables",
+  "/finance/partner-store-commissions",
+  "/finance/partner-commission-receivables",
+  "/hr",
+  "/hr/employees",
+  "/marketing",
+  "/merchants",
+  "/merchants/joining",
+  "/merchants/public-stores",
+  "/operations",
+  "/operations/stage-targets",
+  "/operations/store-availability",
+  "/policies",
+  "/policies/stage-targets",
+  "/policies/store-registration",
+]);
+
+const admittedParamRoutes = [
+  /^\/access\/operators\/[^/]+$/,
+  /^\/captains\/[^/]+$/,
+  /^\/hr\/employees\/[^/]+$/,
+  /^\/merchants\/public-stores\/[^/]+$/,
+  /^\/merchants\/stores\/[^/]+$/,
+  /^\/operations\/[^/]+$/,
+];
+
+const devInternalPrefixes = ["/@vite/", "/@react-refresh", "/@fs/", "/@id/", "/node_modules/", "/src/", "/app/", "/assets/", "/__vite_ping"];
+const previewAssetPrefixes = ["/assets/"];
+
+export function isAdmittedOperatorPath(pathname: string, development: boolean): boolean {
+  if (pathname === "/api" || pathname.startsWith("/api/")) return false;
+  if (admittedExactRoutes.has(pathname)) return true;
+  if (admittedParamRoutes.some((pattern) => pattern.test(pathname))) return true;
+  const prefixes = development ? devInternalPrefixes : previewAssetPrefixes;
+  if (prefixes.some((prefix) => pathname === prefix || pathname.startsWith(prefix))) return true;
+  if (pathname === "/favicon.ico" || pathname === "/index.html") return true;
+  if (development && /\/[^/]+\.[a-zA-Z0-9]+$/.test(pathname)) return true;
+  return false;
+}
+
+function requestPathname(rawUrl: string | undefined): string {
+  const pathOnly = (rawUrl ?? "/").split("?", 1)[0] || "/";
+  return pathOnly.length > 1 && pathOnly.endsWith("/") ? pathOnly.slice(0, -1) : pathOnly;
+}
+
+function sendNotFound(res: import("node:http").ServerResponse, headers: Record<string, string>) {
+  res.statusCode = 404;
+  for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+  res.setHeader("Content-Type", "text/plain; charset=utf-8");
+  res.end("Not Found");
+}
+
 function operatorHostPolicyPlugin(development: boolean): Plugin {
   const enforceHeaders = (res: import("node:http").ServerResponse, headers: Record<string, string>) => {
     for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
@@ -96,8 +160,18 @@ function operatorHostPolicyPlugin(development: boolean): Plugin {
           res.end();
           return;
         }
+        const pathname = requestPathname(req.url);
+        const method = (req.method ?? "GET").toUpperCase();
         const nonce = development ? randomBytes(16).toString("base64") : undefined;
         const headers = operatorSecurityHeaders(development, nonce);
+        if (pathname === "/api" || pathname.startsWith("/api/") || ((method === "GET" || method === "HEAD") && !isAdmittedOperatorPath(pathname, true))) {
+          sendNotFound(res, headers);
+          return;
+        }
+        if (method !== "GET" && method !== "HEAD" && !devInternalPrefixes.some((p) => pathname.startsWith(p))) {
+          sendNotFound(res, headers);
+          return;
+        }
         enforceHeaders(res, headers);
         if (nonce) {
           const originalEnd = res.end.bind(res);
@@ -107,6 +181,9 @@ function operatorHostPolicyPlugin(development: boolean): Plugin {
             }
             const contentType = String(res.getHeader("content-type") ?? "");
             if (contentType.includes("text/html") && chunk !== undefined && chunk !== null) {
+              if (!/charset\s*=/i.test(contentType)) {
+                res.setHeader("Content-Type", "text/html; charset=utf-8");
+              }
               const html = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
               const rewritten = html.replaceAll(cspNoncePlaceholder, nonce);
               res.removeHeader("content-length");
@@ -127,6 +204,12 @@ function operatorHostPolicyPlugin(development: boolean): Plugin {
           res.setHeader("Location", redirect);
           res.setHeader("Cache-Control", "private, no-store");
           res.end();
+          return;
+        }
+        const pathname = requestPathname(req.url);
+        const method = (req.method ?? "GET").toUpperCase();
+        if (pathname === "/api" || pathname.startsWith("/api/") || (method !== "GET" && method !== "HEAD") || !isAdmittedOperatorPath(pathname, false)) {
+          sendNotFound(res, headers);
           return;
         }
         enforceHeaders(res, headers);
