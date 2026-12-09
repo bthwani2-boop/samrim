@@ -162,3 +162,85 @@ func verifyOrderFundingReservations(t *testing.T, ctx context.Context, owner, re
 	}
 	t.Log("WLT_ORDER_PAYMENT_ALLOCATION_PASS cod=true wallet=true mixed=true single_winner=true exact_yer=true replay=true release=true no_charge=true")
 }
+
+func verifySharedCustomerWalletHolds(t *testing.T, ctx context.Context, owner, runtime *sql.DB) {
+	const record = "SELECT wlt.record_customer_manual_withdrawal_event($1,$2,$3,$4,900,$5,$6,'Synthetic fixture')"
+	assertEvent := func(t *testing.T, actor, withdrawal, stage, operation, operator, want string) {
+		t.Helper()
+		var state string
+		if err := runtime.QueryRowContext(ctx, record, withdrawal, stage, operation, actor, operator, nil).Scan(&state); err != nil || state != want {
+			t.Fatalf("%s for %s: result=%q err=%v", stage, withdrawal, state, err)
+		}
+	}
+	for _, name := range []string{"hold-vs-hold", "hold-vs-checkout"} {
+		t.Run(name, func(t *testing.T) {
+			funding, actor := name+"-funding", name+"-customer"
+			executeFixture(t, ctx, owner, fundingIntentFixture, funding, actor, "PROVIDER", "sandbox", funding, int64(1000))
+			executeFixture(t, ctx, owner, `INSERT INTO wlt.wallet_funding_journal
+				(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency)
+				VALUES ($1,$2,'customer','sandbox',$1,1000,0,'YER')`, funding, actor)
+			first, second := name+"-first", name+"-second"
+			assertEvent(t, actor, first, "REQUESTED", first+"-request", "request-operator", "RECORDED")
+			assertEvent(t, actor, second, "REQUESTED", second+"-request", "request-operator", "RECORDED")
+
+			start := make(chan struct{})
+			outcomes := make(chan error, 2)
+			approve := func(withdrawal string) {
+				<-start
+				var state string
+				outcomes <- runtime.QueryRowContext(ctx, record, withdrawal, "APPROVED_HELD", withdrawal+"-approve", actor, "approve-operator", nil).Scan(&state)
+			}
+			wins := 0
+			if name == "hold-vs-checkout" {
+				tx, err := runtime.BeginTx(ctx, nil)
+				if err != nil {
+					t.Fatal(err)
+				}
+				defer tx.Rollback()
+				var state string
+				if err = tx.QueryRowContext(ctx, record, first, "APPROVED_HELD", first+"-approve", actor, "approve-operator", nil).Scan(&state); err != nil || state != "RECORDED" {
+					t.Fatalf("initial hold state=%q err=%v", state, err)
+				}
+				checkout := blockedWalletOperation(t, ctx, owner, tx, "wlt.allocate_order_payment", func(operationCtx context.Context) error {
+					var state string
+					return owner.QueryRowContext(operationCtx, "SELECT wlt.allocate_order_payment($1,$2,'store-a',$3,'WALLET',900,900)", second+"-checkout", actor, strings.Repeat("a", 64)).Scan(&state)
+				})
+				if err = tx.Commit(); err != nil {
+					t.Fatal(err)
+				}
+				assertSQLState(t, <-checkout, "23514")
+				wins = 1
+			} else {
+				go approve(first)
+				go approve(second)
+				close(start)
+				for range 2 {
+					if err := <-outcomes; err == nil {
+						wins++
+					} else {
+						assertSQLState(t, err, "23514")
+					}
+				}
+			}
+			var posted, available int64
+			if err := runtime.QueryRowContext(ctx, "SELECT balance_yer,available_yer FROM wlt.customer_wallet_availability WHERE actor_id=$1", actor).Scan(&posted, &available); err != nil || wins != 1 || posted != 1000 || available != 100 {
+				t.Fatalf("shared wallet wins=%d posted=%d available=%d: %v", wins, posted, available, err)
+			}
+			_, err := owner.ExecContext(ctx, `INSERT INTO wlt.wallet_funding_journal
+				(funding_id,actor_id,beneficiary_role,provider_id,provider_reference,amount_yer,provider_fee_yer,currency,reverses_funding_id)
+				VALUES ($1,$2,'customer','sandbox-reversal',$3,1000,0,'YER',$3)`, name+"-reversal", actor, funding)
+			assertSQLState(t, err, "23514")
+			if name == "hold-vs-hold" {
+				var held string
+				if err = runtime.QueryRowContext(ctx, "SELECT withdrawal_id FROM wlt.customer_manual_withdrawal_status WHERE customer_actor_id=$1 AND current_stage='APPROVED_HELD'", actor).Scan(&held); err != nil {
+					t.Fatal(err)
+				}
+				assertEvent(t, actor, held, "APPROVED_HELD", held+"-approve", "approve-operator", "REPLAYED")
+				_, err = runtime.ExecContext(ctx, record, held, "REJECTED", held+"-reject", actor, "other-operator", nil)
+				assertSQLState(t, err, "23514")
+				_, err = runtime.ExecContext(ctx, record, held, "RECONCILED_COMPLETED", held+"-complete", actor, "other-operator", "unchecked-statement")
+				assertSQLState(t, err, "23514")
+			}
+		})
+	}
+}

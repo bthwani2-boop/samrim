@@ -118,7 +118,7 @@ BEGIN
         RAISE EXCEPTION 'invalid captain COD hold' USING ERRCODE = '23514';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('wlt:cod-order:' || p_order, 0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_captain, 0));
+    PERFORM wlt.lock_wallet_rights(p_captain);
     SELECT * INTO prior FROM wlt.captain_cod_holds WHERE assignment_id = p_assignment;
     IF FOUND THEN
         IF ROW(prior.order_id, prior.captain_actor_id, prior.store_id, prior.order_total_yer, prior.cash_yer)
@@ -182,7 +182,7 @@ BEGIN
         RAISE EXCEPTION 'captain COD hold unavailable' USING ERRCODE = '23514';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('wlt:cod-order:' || hold.order_id, 0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_captain, 0));
+    PERFORM wlt.lock_wallet_rights(p_captain);
     IF EXISTS (SELECT 1 FROM wlt.captain_cod_collections WHERE assignment_id = p_assignment) THEN
         RAISE EXCEPTION 'cannot release debited COD hold' USING ERRCODE = '23514';
     END IF;
@@ -220,7 +220,7 @@ BEGIN
         RAISE EXCEPTION 'captain COD hold unavailable' USING ERRCODE = '23514';
     END IF;
     PERFORM pg_advisory_xact_lock(hashtextextended('wlt:cod-order:' || hold.order_id, 0));
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_captain, 0));
+    PERFORM wlt.lock_wallet_rights(p_captain);
     SELECT * INTO prior FROM wlt.captain_cod_collections WHERE assignment_id = p_assignment;
     IF FOUND THEN
         IF prior.operation_id <> p_operation THEN
@@ -240,15 +240,11 @@ BEGIN
 END;
 $debit$;
 
--- Protect Captain personal funding backing active COD holds or debited collections
--- from reversal, sharing the exact per-actor advisory lock.
-CREATE OR REPLACE FUNCTION wlt.guard_reserved_funding_reversal() RETURNS trigger
+-- Protect both role-scoped balances from reversal of committed or held funds.
+CREATE FUNCTION wlt.guard_reserved_funding_reversal() RETURNS trigger
 LANGUAGE plpgsql SET search_path = pg_catalog AS $guard$
 BEGIN
-    IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'read committed required for funding reversal' USING ERRCODE = '42501';
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || NEW.actor_id, 0));
+    PERFORM wlt.lock_wallet_rights(NEW.actor_id);
     IF NOT EXISTS (SELECT 1 FROM wlt.wallet_funding_journal WHERE reverses_funding_id = NEW.reverses_funding_id)
        AND (CASE NEW.beneficiary_role
            WHEN 'customer' THEN wlt.available_order_wallet_yer(NEW.actor_id)
@@ -259,6 +255,9 @@ BEGIN
     RETURN NEW;
 END;
 $guard$;
+REVOKE ALL ON FUNCTION wlt.guard_reserved_funding_reversal() FROM PUBLIC;
+CREATE TRIGGER wallet_funding_reservation_guard BEFORE INSERT ON wlt.wallet_funding_journal
+FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL) EXECUTE FUNCTION wlt.guard_reserved_funding_reversal();
 
 REVOKE ALL ON wlt.captain_cod_holds, wlt.captain_cod_releases, wlt.captain_cod_collections FROM PUBLIC;
 REVOKE ALL ON FUNCTION wlt.available_captain_cod_cover_yer(text),

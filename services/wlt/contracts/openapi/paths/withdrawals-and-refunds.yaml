@@ -54,6 +54,11 @@ paths:
     post:
       operationId: recordOperatorCustomerManualWithdrawalEvent
       summary: Record an exceptional Customer manual withdrawal stage transition with segregation of duties
+      description: >-
+        Approval reserves posted Customer funds and reduces spendable balance for all competing wallet uses.
+        A pending request can be rejected before a hold. A held request remains open until an independently
+        verified release or reconciled debit exists. This event command cannot finalize or release an approved
+        hold on the strength of a supplied statement reference alone.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

@@ -34,23 +34,18 @@ ON wlt.order_payment_allocations FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_
 CREATE TRIGGER order_payment_releases_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON wlt.order_payment_releases FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 
--- One derived read model: posted journal minus outstanding reservations.
--- Expose aggregate amounts only, not the private reservation identities or quotes.
-CREATE VIEW wlt.customer_wallet_availability WITH (security_barrier=true) AS
-SELECT b.actor_id,b.balance_yer,
-       b.balance_yer-COALESCE((
-           SELECT sum(r.wallet_yer) FROM wlt.order_payment_allocations r
-           WHERE r.actor_id=b.actor_id AND r.wallet_yer>0
-             AND NOT EXISTS (SELECT 1 FROM wlt.order_payment_releases x WHERE x.checkout_id=r.checkout_id)
-       ),0) AS available_yer
-FROM wlt.customer_wallet_balances b;
-REVOKE ALL ON wlt.customer_wallet_availability FROM PUBLIC;
-GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_runtime;
-
-CREATE FUNCTION wlt.available_order_wallet_yer(p_actor text) RETURNS numeric
-LANGUAGE sql STABLE SET search_path=pg_catalog AS $available$
-    SELECT COALESCE((SELECT available_yer FROM wlt.customer_wallet_availability WHERE actor_id=p_actor),0);
-$available$;
+-- All decisions that consume, release or reverse wallet rights take the same
+-- transaction lock before reading current availability.
+CREATE FUNCTION wlt.lock_wallet_rights(p_actor text) RETURNS void
+LANGUAGE plpgsql SET search_path=pg_catalog AS $lock$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'read committed required for wallet rights' USING ERRCODE='42501';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_actor, 0));
+END;
+$lock$;
+REVOKE ALL ON FUNCTION wlt.lock_wallet_rights(text) FROM PUBLIC;
 
 -- Owner-only transaction boundary until DSH quote authenticity, current Identity
 -- authorization, effective terms and a dedicated least-privilege command are implemented.
@@ -72,7 +67,7 @@ BEGIN
        OR (p_method='MIXED' AND (p_wallet<=0 OR p_wallet>=p_total)) THEN
         RAISE EXCEPTION 'invalid payment allocation' USING ERRCODE='23514';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:'||p_actor,0));
+    PERFORM wlt.lock_wallet_rights(p_actor);
     SELECT * INTO prior FROM wlt.order_payment_allocations WHERE checkout_id=p_checkout;
     IF FOUND THEN
         IF ROW(prior.actor_id,prior.store_id,prior.quote_digest,prior.method,prior.total_yer,prior.wallet_yer)
@@ -103,7 +98,7 @@ BEGIN
         OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason<>btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid release' USING ERRCODE='23514';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:'||p_actor,0));
+    PERFORM wlt.lock_wallet_rights(p_actor);
     IF NOT EXISTS(SELECT 1 FROM wlt.order_payment_allocations WHERE checkout_id=p_checkout AND actor_id=p_actor) THEN
         RAISE EXCEPTION 'allocation unavailable' USING ERRCODE='23514';
     END IF;
@@ -119,32 +114,9 @@ BEGIN
 END;
 $release$;
 
--- The existing funding writer must not reverse money already reserved. Both
--- paths serialize on the same actor lock, and retries of existing reversals
--- remain safe. No automatic release on timeouts or uncertain financial state.
-CREATE FUNCTION wlt.guard_reserved_funding_reversal() RETURNS trigger
-LANGUAGE plpgsql SET search_path=pg_catalog AS $guard$
-BEGIN
-    IF current_setting('transaction_isolation')<>'read committed' THEN
-        RAISE EXCEPTION 'read committed required for funding reversal' USING ERRCODE='42501';
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:'||NEW.actor_id,0));
-    IF NOT EXISTS(SELECT 1 FROM wlt.wallet_funding_journal WHERE reverses_funding_id=NEW.reverses_funding_id)
-       AND (CASE NEW.beneficiary_role
-           WHEN 'customer' THEN wlt.available_order_wallet_yer(NEW.actor_id)
-           WHEN 'captain' THEN COALESCE((SELECT balance_yer FROM wlt.captain_personal_funding_balances WHERE actor_id=NEW.actor_id),0)
-           ELSE 0 END) < NEW.amount_yer THEN
-        RAISE EXCEPTION 'funding reserved or insufficient' USING ERRCODE='23514';
-    END IF;
-    RETURN NEW;
-END;
-$guard$;
-CREATE TRIGGER wallet_funding_reservation_guard BEFORE INSERT ON wlt.wallet_funding_journal
-FOR EACH ROW WHEN (NEW.reverses_funding_id IS NOT NULL) EXECUTE FUNCTION wlt.guard_reserved_funding_reversal();
-
 REVOKE ALL ON wlt.order_payment_allocations,wlt.order_payment_releases FROM PUBLIC;
-REVOKE ALL ON FUNCTION wlt.available_order_wallet_yer(text),wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint),
-    wlt.release_order_payment(text,text,text,text),wlt.guard_reserved_funding_reversal() FROM PUBLIC;
+REVOKE ALL ON FUNCTION wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint),
+    wlt.release_order_payment(text,text,text,text) FROM PUBLIC;
 
 -- Customer-scoped recovery projection. The transport binds both predicates to
 -- the authenticated actor and checkout identity; no quote digest, decision

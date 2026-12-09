@@ -45,6 +45,36 @@ ON wlt.customer_manual_withdrawal_events FOR EACH STATEMENT EXECUTE FUNCTION wlt
 CREATE TRIGGER order_refund_compensations_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON wlt.order_refund_compensations FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 
+-- Derive availability once from posted liability and every outstanding claim
+-- on the Customer wallet. A withdrawal approval reserves funds until there is
+-- an admitted release or a reconciled ledger debit.
+CREATE VIEW wlt.customer_wallet_availability WITH (security_barrier=true) AS
+SELECT b.actor_id,b.balance_yer,
+       b.balance_yer-COALESCE((
+           SELECT sum(hold.amount_yer)
+           FROM (
+               SELECT a.wallet_yer AS amount_yer
+               FROM wlt.order_payment_allocations a
+               WHERE a.actor_id=b.actor_id AND a.wallet_yer>0
+                 AND NOT EXISTS (SELECT 1 FROM wlt.order_payment_releases r WHERE r.checkout_id=a.checkout_id)
+               UNION ALL
+               SELECT e.amount_yer
+               FROM wlt.customer_manual_withdrawal_events e
+               WHERE e.customer_actor_id=b.actor_id AND e.stage='APPROVED_HELD'
+                 AND NOT EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events r
+                                 WHERE r.withdrawal_id=e.withdrawal_id AND r.stage='REJECTED')
+           ) hold
+       ),0) AS available_yer
+FROM wlt.customer_wallet_balances b;
+REVOKE ALL ON wlt.customer_wallet_availability FROM PUBLIC;
+GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_runtime;
+
+CREATE FUNCTION wlt.available_order_wallet_yer(p_actor text) RETURNS numeric
+LANGUAGE sql STABLE SET search_path=pg_catalog AS $available$
+    SELECT COALESCE((SELECT available_yer FROM wlt.customer_wallet_availability WHERE actor_id=p_actor),0);
+$available$;
+REVOKE ALL ON FUNCTION wlt.available_order_wallet_yer(text) FROM PUBLIC;
+
 CREATE VIEW wlt.customer_manual_withdrawal_status WITH (security_barrier = true) AS
 SELECT DISTINCT ON (e.withdrawal_id)
        e.withdrawal_id, e.customer_actor_id, e.amount_yer, e.currency,
@@ -76,7 +106,6 @@ CREATE FUNCTION wlt.record_customer_manual_withdrawal_event(
 DECLARE
     prior wlt.customer_manual_withdrawal_events%ROWTYPE;
     req wlt.customer_manual_withdrawal_events%ROWTYPE;
-    appr wlt.customer_manual_withdrawal_events%ROWTYPE;
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev'
         OR current_setting('transaction_isolation') <> 'read committed' THEN
@@ -93,7 +122,10 @@ BEGIN
        OR (p_stage <> 'RECONCILED_COMPLETED' AND p_statement_ref IS NOT NULL) THEN
         RAISE EXCEPTION 'invalid customer manual withdrawal event' USING ERRCODE = '23514';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:customer-withdrawal:' || p_customer, 0));
+    PERFORM wlt.lock_wallet_rights(p_customer);
+    IF p_stage = 'RECONCILED_COMPLETED' THEN
+        RAISE EXCEPTION 'withdrawal reconciliation requires independently verified transfer evidence' USING ERRCODE = '23514';
+    END IF;
     SELECT * INTO prior FROM wlt.customer_manual_withdrawal_events WHERE operation_id = p_operation;
     IF FOUND THEN
         IF prior.withdrawal_id = p_withdrawal AND prior.stage = p_stage
@@ -115,18 +147,13 @@ BEGIN
         IF wlt.available_order_wallet_yer(p_customer) < p_amount THEN
             RAISE EXCEPTION 'insufficient available customer wallet balance' USING ERRCODE = '23514';
         END IF;
-    ELSIF p_stage = 'RECONCILED_COMPLETED' THEN
-        SELECT * INTO appr FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'APPROVED_HELD';
-        IF NOT FOUND OR appr.customer_actor_id <> p_customer OR appr.amount_yer <> p_amount OR appr.actor_id = p_actor THEN
-            RAISE EXCEPTION 'manual withdrawal reconciliation requires distinct prior approval' USING ERRCODE = '23514';
-        END IF;
     ELSIF p_stage = 'REJECTED' THEN
         SELECT * INTO req FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'REQUESTED';
         IF NOT FOUND OR req.customer_actor_id <> p_customer OR req.amount_yer <> p_amount THEN
             RAISE EXCEPTION 'manual withdrawal rejection requires prior request' USING ERRCODE = '23514';
         END IF;
-        IF EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'RECONCILED_COMPLETED') THEN
-            RAISE EXCEPTION 'reconciled withdrawal cannot be rejected' USING ERRCODE = '23514';
+        IF EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'APPROVED_HELD') THEN
+            RAISE EXCEPTION 'held withdrawal requires independent release evidence' USING ERRCODE = '23514';
         END IF;
     END IF;
     INSERT INTO wlt.customer_manual_withdrawal_events (

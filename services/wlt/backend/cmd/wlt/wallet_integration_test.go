@@ -991,6 +991,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		verifyHistoricalFundingStatus(t, ctx, owner, reader, identity, sandboxDSN, origin, two, captain, session)
 	})
 	t.Run("captain COD coverage", func(t *testing.T) { verifyCaptainCodCoverage(t, ctx, owner, reader) })
+	t.Run("shared Customer wallet holds", func(t *testing.T) { verifySharedCustomerWalletHolds(t, ctx, owner, executor) })
 	if !t.Failed() {
 		t.Log("WLT durable wallet readback, in-flight revocation, balanced journal, duplicate rejection and least privilege verified")
 	}
