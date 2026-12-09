@@ -18,8 +18,16 @@ const cases = [
   ["listCurrentCaptainPersonalFundingTransactions", "captain", "GET", "/v1/captains/me/personal-funding/transactions", true],
   ["getCurrentCaptainCodCoverage", "captain", "GET", "/v1/captains/me/cod-coverage", false],
   ["getCurrentCaptainCodHold", "captain", "GET", "/v1/captains/me/cod-holds/assign-0001", false],
+  ["getCurrentCaptainSettlementDestination", "captain", "GET", "/v1/captains/me/settlement-destination", false],
+  ["getCurrentCaptainSettlementIntake", "captain", "GET", "/v1/captains/me/settlement-intake", false],
+  ["recordCurrentCaptainSettlementIntake", "captain", "POST", "/v1/captains/me/settlement-intake", false],
   ["getOwnedMerchantCommercialAgreementReview", "merchant", "GET", "/v1/merchants/stores/store-a/commercial-agreement", false],
+  ["getOwnedMerchantStoreCommissionReceivables", "merchant", "GET", "/v1/merchants/stores/store-a/commission-receivables", false],
   ["getOperatorCommercialAgreementReview", "operator", "GET", "/v1/operators/stores/store-a/commercial-agreement", false],
+  ["getOperatorStoreCommissionReceivables", "operator", "GET", "/v1/operators/stores/store-a/commission-receivables", false],
+  ["recordOperatorStoreCommissionRemittance", "operator", "POST", "/v1/operators/stores/store-a/commission-receivables/remittances", false],
+  ["getOperatorBeneficiaryDestination", "operator", "GET", "/v1/operators/beneficiaries/captain/wallet-one/destination", false],
+  ["recordOperatorBeneficiaryDestination", "operator", "POST", "/v1/operators/beneficiaries/captain/wallet-one/destination", false],
   ["recordIsolatedMerchantAgreementDecision", "merchant", "POST", "/v1/merchants/stores/store-a/commercial-agreement/decisions", false],
   ["recordIsolatedFinanceAgreementProposal", "operator", "POST", "/v1/operators/stores/store-a/commercial-agreement/proposals", false],
   ["recordIsolatedFinanceAgreementDecision", "operator", "POST", "/v1/operators/stores/store-a/commercial-agreement/decisions", false],
@@ -38,8 +46,11 @@ test("every contracted WLT operation uses one native and role-bound browser admi
       assert.equal(request.token, credential, name);
       assert.equal(request.maxBytes, history ? 8192 : 4096, name);
     };
+    const otherMethodContracted = cases.some(([, , m, p]) => m === otherMethod && p === path);
     check(admitRequest(host, native, method, path, undefined, body), host, native);
-    assert.throws(() => admitRequest(host, native, otherMethod, path, undefined, "{}"), { status: 503 });
+    if (!otherMethodContracted) {
+      assert.throws(() => admitRequest(host, native, otherMethod, path, undefined, "{}"), { status: 503 });
+    }
     if (method === "POST") {
       assert.throws(() => admitRequest(host, native, method, path, undefined, ""), { status: 400 });
     }
@@ -59,7 +70,9 @@ test("every contracted WLT operation uses one native and role-bound browser admi
       } else {
         check(admitRequest(browser, grant, method, path, undefined, body, role), browser, grant);
         assert.throws(() => admitRequest(browser, native, method, path, undefined, body, role), { status: 401 });
-        assert.throws(() => admitRequest(browser, grant, otherMethod, path, undefined, "{}", role), { status: 403 });
+        if (!otherMethodContracted) {
+          assert.throws(() => admitRequest(browser, grant, otherMethod, path, undefined, "{}", role), { status: 403 });
+        }
         if (history) check(admitRequest(browser, grant, method, path, cursor, body, role), browser, grant, "?cursor=" + cursor);
         else assert.throws(() => admitRequest(browser, grant, method, path, cursor, body, role), { status: 400 });
       }

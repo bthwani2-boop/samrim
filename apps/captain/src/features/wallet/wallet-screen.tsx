@@ -8,6 +8,7 @@ import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-nat
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
+import { CaptainSettlementSection } from "./captain-settlement-section";
 import { createCaptainWalletAccess } from "./wallet-access";
 import { createCaptainWalletReaders } from "./wallet-transport";
 
@@ -117,13 +118,7 @@ export default function CaptainWalletScreen() {
       <ScrollView contentContainerStyle={{ padding: 20, gap: 16, maxWidth: 760, width: "100%", alignSelf: "center" }}>
         <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 28, fontWeight: "700" }}>المحفظة</Text>
         <CaptainFunding key={JSON.stringify([standing.actorId, workspace.familyId, standing.version, workspace.session.sessionExpiresAt])} standing={standing} session={workspace.session} familyId={workspace.familyId} />
-        <View style={{ padding: 18, gap: 8, borderWidth: 1, borderColor: theme.borderColor,
-          borderRadius: 14, backgroundColor: theme.surface }}>
-          <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>العمليات المالية</Text>
-          <Text testID="captain-financial-operations-unavailable" style={{ color: theme.colorSecondary, lineHeight: 26 }}>
-            الشحن، والأرباح، والتسويات والسحب غير متاحة من هذه الشاشة حاليًا.
-          </Text>
-        </View>
+        <CaptainSettlementSection key={`settlement:${JSON.stringify([standing.actorId, workspace.familyId, standing.version, workspace.session.sessionExpiresAt])}`} standing={standing} session={workspace.session} familyId={workspace.familyId} />
       </ScrollView>
     </SafeAreaView>
   );

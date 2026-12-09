@@ -101,7 +101,7 @@ async function readAdmittedOwner<T>({ url, token, maxBytes }: ReturnType<typeof 
 // retires. No command is retried by transport; no activation is implied.
 export async function requestIsolatedAgreementCommand<T>(origin: string, bearer: string, path: string,
   body: string, signal: AbortSignal, settle: (status: number, value: unknown) => T,
-  browserRole?: "merchant" | "operator", dispatch?: () => void): Promise<T> {
+  browserRole?: "captain" | "merchant" | "operator", dispatch?: () => void): Promise<T> {
   const { url, token, maxBytes } = admitRequest(origin, bearer, "POST", path, undefined, body, browserRole);
   return exchangeOwner(url, token, "POST", signal, maxBytes, commandStatuses, settle, body, dispatch);
 }
@@ -127,6 +127,9 @@ async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST"
   signal.addEventListener("abort", stop, { once: true });
   const deadline = setTimeout(stop, financialExchangeBudgetMs);
 
+  let dispatched = false;
+  const unavailableError = () =>
+    new WltReadError(503, method === "POST" ? (dispatched ? "UNCONFIRMED" : "NOT_SENT") : undefined);
   let outcome: { ok: true; value: T } | { ok: false; error: unknown };
   try {
     let response: Response;
@@ -135,6 +138,7 @@ async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST"
         assertCurrent();
         dispatch?.();
         assertCurrent();
+        dispatched = true;
         const reply = await fetch(url, {
           method, signal: lifetime.signal, redirect: "error", credentials: "omit", cache: "no-store",
           headers: { Accept: "application/json", Authorization: "Bearer " + bearer,
@@ -143,12 +147,12 @@ async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST"
         });
         if (!current()) {
           discardResponse(reply);
-          throw new WltReadError(503);
+          throw unavailableError();
         }
         return reply;
       }), stopped]);
     } catch {
-      throw new WltReadError(503);
+      throw unavailableError();
     }
     const admitted = await consumeResponse(response, maxBytes, lifetime, statuses);
     assertCurrent();
@@ -164,8 +168,13 @@ async function exchangeOwner<T>(url: URL, bearer: string, method: "GET" | "POST"
   // timer cannot establish freshness, nor may cleanup extend the deadline.
   if (!current()) {
     if (!controller.signal.aborted) controller.abort();
-    throw new WltReadError(503);
+    throw unavailableError();
   }
-  if (!outcome.ok) throw outcome.error;
+  if (!outcome.ok) {
+    if (method === "POST" && outcome.error instanceof WltReadError && outcome.error.outcome === undefined) {
+      throw unavailableError();
+    }
+    throw outcome.error;
+  }
   return outcome.value;
 }

@@ -1,14 +1,16 @@
+type Outcome = "NOT_SENT" | "REJECTED" | "UNCONFIRMED";
+
 export class WltReadError extends Error {
   readonly status: number;
+  readonly outcome?: Outcome;
 
-  constructor(status: number) {
+  constructor(status: number, outcome?: Outcome) {
     super("WLT wallet read unavailable");
     this.name = "WltReadError";
     this.status = status;
+    if (outcome !== undefined) this.outcome = outcome;
   }
 }
-
-type Outcome = "NOT_SENT" | "REJECTED" | "UNCONFIRMED";
 
 export class WltDecisionError extends Error {
   constructor(readonly outcome: Outcome, readonly status: number) {

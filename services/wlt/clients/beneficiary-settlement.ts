@@ -176,10 +176,10 @@ function settleDestinationResponse(
 ): BeneficiaryDestinationReceipt {
   if (status === 200) return parseBeneficiaryDestinationReceipt(value, expected);
   const error = captureJsonRecord(value, ["error"])?.error;
-  if (status === 409 && error === "DESTINATION_CONFLICT") throw new WltReadError(409);
-  if (status === 503 && error === "DESTINATION_UNCONFIRMED") throw new WltReadError(503);
+  if (status === 409 && error === "DESTINATION_CONFLICT") throw new WltReadError(409, "REJECTED");
+  if (status === 503 && error === "DESTINATION_UNCONFIRMED") throw new WltReadError(503, "UNCONFIRMED");
   const common = commonOwnerRejectionCode(status);
-  if (common && error === common) throw new WltReadError(status);
+  if (common && error === common) throw new WltReadError(status, "REJECTED");
   throw new WltReadError(502);
 }
 
@@ -193,6 +193,40 @@ export function readCurrentCaptainSettlementDestination(
   const op = wltOperations.getCurrentCaptainSettlementDestination;
   return readOwner(origin, bearer, op.method, op.path, signal, (v) =>
     parseBeneficiaryDestinationReadback(v, actorId, "captain"),
+  );
+}
+
+export function readOperatorBeneficiaryDestination(
+  origin: string,
+  bearer: string,
+  beneficiaryRole: BeneficiaryRole,
+  actorId: string,
+  signal: AbortSignal,
+): Promise<BeneficiaryDestinationReadback> {
+  const path = operatorDestinationPath(beneficiaryRole, actorId);
+  return readOwner(origin, bearer, "GET", path, signal, (v) =>
+    parseBeneficiaryDestinationReadback(v, actorId, beneficiaryRole),
+  );
+}
+
+export function recordOperatorBeneficiaryDestination(
+  origin: string,
+  bearer: string,
+  beneficiaryRole: BeneficiaryRole,
+  actorId: string,
+  input: BeneficiaryDestinationInput,
+  signal: AbortSignal,
+): Promise<BeneficiaryDestinationReceipt> {
+  const path = operatorDestinationPath(beneficiaryRole, actorId);
+  const prepared = prepareBeneficiaryDestinationInput(input);
+  const expected = { actorId, beneficiaryRole, operationId: prepared.operationId, status: prepared.status };
+  return requestIsolatedAgreementCommand(
+    origin,
+    bearer,
+    path,
+    JSON.stringify(prepared),
+    signal,
+    (status, value) => settleDestinationResponse(status, value, expected),
   );
 }
 

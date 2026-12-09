@@ -1,6 +1,6 @@
 import { isPublicId } from "@bthwani/dsh";
 import { parseExplicitHttpOrigin } from "@bthwani/http-json";
-import { type BrowserIdentitySession, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId, isIdentityCredential, isIdentityOwnerGrant } from "@bthwani/identity";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid } from "./financial-domain.ts";
 import { decodeFundingHistoryCursor } from "./funding-cursor.ts";
@@ -37,6 +37,8 @@ function operationPolicy(method: FinancialMethod, path: string): OperationPolicy
       const value = segments[index];
       if (part === "{storeID}") return isPublicId(value);
       if (part === "{checkoutID}" || part === "{assignmentID}") return fundingIdValid(value);
+      if (part === "{beneficiaryRole}") return value === "merchant" || value === "captain";
+      if (part === "{actorId}") return isIdentityActorId(value);
       return part === value;
     })) return { role: wltBrowserGrantRoles[operation][0],
       ...(operation === "listCurrentCaptainPersonalFundingTransactions" || operation === "listCurrentCustomerWalletTransactions" ? {cursor:true} : {}) };

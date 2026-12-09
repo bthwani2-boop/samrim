@@ -8,6 +8,7 @@ export {
   type BeneficiaryDestinationReceipt, type BeneficiaryRole, createBrowserFinanceBeneficiaryDestination,
   type DestinationIdentifierType, type DestinationStatus, parseBeneficiaryDestinationReadback,
   parseBeneficiaryDestinationReceipt, prepareBeneficiaryDestinationInput, readCurrentCaptainSettlementDestination,
+  readOperatorBeneficiaryDestination, recordOperatorBeneficiaryDestination,
 } from "./beneficiary-settlement.ts";
 export { type CaptainCodCoverage, type CaptainCodHold, type CaptainCodHoldReadback, parseCaptainCodCoverage, parseCaptainCodHoldReadback } from "./cod-coverage-readback.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
@@ -30,8 +31,9 @@ export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCu
 export { resolveWltBrowserOrigin, wltDevelopmentBrowserOrigin } from "./request-admission.ts";
 export {
   type CaptainSettlementIntake, type CaptainSettlementIntakeInput, type CaptainSettlementIntakeReadback,
-  type CaptainSettlementIntakeReceipt, parseCaptainSettlementIntakeReadback, parseCaptainSettlementIntakeReceipt,
-  prepareCaptainSettlementIntakeInput, readCurrentCaptainSettlementIntake, recordCurrentCaptainSettlementIntake,
+  type CaptainSettlementIntakeReceipt, createBrowserCaptainSettlement, parseCaptainSettlementIntakeReadback,
+  parseCaptainSettlementIntakeReceipt, prepareCaptainSettlementIntakeInput,
+  readCurrentCaptainSettlementIntake, recordCurrentCaptainSettlementIntake,
 } from "./settlement-intake.ts";
 export { type CaptainPersonalFundingBalance, type CustomerWalletBalance, parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
 export { createBrowserWallet, readCurrentCaptainCodCoverage, readCurrentCaptainCodHold, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";

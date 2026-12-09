@@ -2,13 +2,16 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { wltOperations } from "./generated/wlt-operations.ts";
 import {
+  parseBeneficiaryDestinationReadback,
   parseCaptainCodCoverage,
   parseCaptainCodHoldReadback,
   parseCaptainPersonalFundingBalance,
+  parseCaptainSettlementIntakeReadback,
   parseCommercialAgreementReview,
   parseCustomerOrderPaymentReadback,
   parseCustomerWalletBalance,
   parseFundingHistory,
+  parseStoreCommissionReceivablesSummary,
 } from "./index.ts";
 
 // Cross-domain read projection proof belongs to the client boundary, not the
@@ -75,6 +78,29 @@ const cases = [
     parse: value => parseCommercialAgreementReview(value, storeId),
     values: [{ storeId, proposal }, { storeId, proposal: null }],
     nested: [["proposal"]],
+  },
+  {
+    operations: ["getOperatorStoreCommissionReceivables", "getOwnedMerchantStoreCommissionReceivables"],
+    parse: value => parseStoreCommissionReceivablesSummary(value, storeId),
+    values: [{ storeId, currency, totalAccruedYer: "5000", totalClearedYer: "2000", outstandingYer: "3000", receivableCount: 2, remittanceCount: 1 }],
+  },
+  {
+    operations: ["getCurrentCaptainSettlementDestination", "getOperatorBeneficiaryDestination"],
+    parse: value => parseBeneficiaryDestinationReadback(value, actorId, "captain"),
+    values: [
+      { actorId, beneficiaryRole: "captain", destination: { destinationId: "dest-0001", providerId: "jawali", identifierType: "PHONE", receivingIdentifier: "777123456", officialName: "أحمد علي", status: "VERIFIED" } },
+      { actorId, beneficiaryRole: "captain", destination: null },
+    ],
+    nested: [["destination"]],
+  },
+  {
+    operations: ["getCurrentCaptainSettlementIntake"],
+    parse: value => parseCaptainSettlementIntakeReadback(value, actorId),
+    values: [
+      { actorId, intake: { intakeId: "intake-0001", operationId: "intake-0001", requestedAmountYer: "5000", currency, destinationId: "dest-0001", intakeState: "READY_FOR_PAYOUT" } },
+      { actorId, intake: null },
+    ],
+    nested: [["intake"]],
   },
 ];
 

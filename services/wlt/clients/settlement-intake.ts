@@ -1,9 +1,11 @@
 import { captureJsonRecord } from "@bthwani/http-json";
-import { isIdentityActorId } from "@bthwani/identity";
+import { type BrowserIdentitySession, isIdentityActorId } from "@bthwani/identity";
+import { parseBeneficiaryDestinationReadback } from "./beneficiary-settlement.ts";
+import { createBrowserFinancialAccess } from "./browser-financial-access.ts";
 import { WltReadError } from "./errors.ts";
 import { fundingIdValid } from "./financial-domain.ts";
 import { wltOperations } from "./generated/wlt-operations.ts";
-import { commonOwnerRejectionCode, readOwner, requestIsolatedAgreementCommand } from "./transport.ts";
+import { commonOwnerRejectionCode, readBrowserOwner, readOwner, requestIsolatedAgreementCommand } from "./transport.ts";
 
 const positiveInt64YerMax = 9223372036854775807n;
 const positiveYerPattern = /^[1-9][0-9]{0,18}$/;
@@ -146,11 +148,77 @@ export function recordCurrentCaptainSettlementIntake(
     (status, value) => {
       if (status === 200) return parseCaptainSettlementIntakeReceipt(value, expected);
       const error = captureJsonRecord(value, ["error"])?.error;
-      if (status === 409 && error === "INTAKE_CONFLICT") throw new WltReadError(409);
-      if (status === 503 && error === "INTAKE_UNCONFIRMED") throw new WltReadError(503);
+      if (status === 409 && error === "INTAKE_CONFLICT") throw new WltReadError(409, "REJECTED");
+      if (status === 503 && error === "INTAKE_UNCONFIRMED") throw new WltReadError(503, "UNCONFIRMED");
       const common = commonOwnerRejectionCode(status);
-      if (common && error === common) throw new WltReadError(status);
+      if (common && error === common) throw new WltReadError(status, "REJECTED");
       throw new WltReadError(502);
     },
   );
+}
+
+export function createBrowserCaptainSettlement(
+  identityOrigin: string,
+  wltOrigin: string,
+  session: BrowserIdentitySession,
+) {
+  const access = createBrowserFinancialAccess(identityOrigin, wltOrigin, session, ["captain"]);
+  const actorId = session.actorId;
+  return Object.freeze({
+    readDestination(signal: AbortSignal) {
+      const op = wltOperations.getCurrentCaptainSettlementDestination;
+      return access.execute("getCurrentCaptainSettlementDestination", signal, (grant, lifetime, dispatch) =>
+        readBrowserOwner(
+          wltOrigin,
+          grant,
+          "captain",
+          op.path,
+          lifetime,
+          (v) => parseBeneficiaryDestinationReadback(v, actorId, "captain"),
+          undefined,
+          dispatch,
+        ),
+      );
+    },
+    readIntake(signal: AbortSignal) {
+      const op = wltOperations.getCurrentCaptainSettlementIntake;
+      return access.execute("getCurrentCaptainSettlementIntake", signal, (grant, lifetime, dispatch) =>
+        readBrowserOwner(
+          wltOrigin,
+          grant,
+          "captain",
+          op.path,
+          lifetime,
+          (v) => parseCaptainSettlementIntakeReadback(v, actorId),
+          undefined,
+          dispatch,
+        ),
+      );
+    },
+    recordIntake(input: CaptainSettlementIntakeInput, signal: AbortSignal) {
+      const prepared = prepareCaptainSettlementIntakeInput(input);
+      const expected = { actorId, operationId: prepared.operationId, requestedAmountYer: prepared.requestedAmountYer };
+      const op = wltOperations.recordCurrentCaptainSettlementIntake;
+      return access.execute("recordCurrentCaptainSettlementIntake", signal, (grant, lifetime, dispatch) =>
+        requestIsolatedAgreementCommand(
+          wltOrigin,
+          grant,
+          op.path,
+          JSON.stringify(prepared),
+          lifetime,
+          (status, value) => {
+            if (status === 200) return parseCaptainSettlementIntakeReceipt(value, expected);
+            const error = captureJsonRecord(value, ["error"])?.error;
+            if (status === 409 && error === "INTAKE_CONFLICT") throw new WltReadError(409);
+            if (status === 503 && error === "INTAKE_UNCONFIRMED") throw new WltReadError(503);
+            const common = commonOwnerRejectionCode(status);
+            if (common && error === common) throw new WltReadError(status);
+            throw new WltReadError(502);
+          },
+          "captain",
+          dispatch,
+        ),
+      );
+    },
+  });
 }

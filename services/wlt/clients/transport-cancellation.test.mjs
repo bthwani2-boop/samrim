@@ -482,6 +482,14 @@ async function financialCases() {
       (base, bearer, signal) => sdk.readCurrentCaptainPersonalFunding(base, bearer, actor, signal),
       { actorId: actor, currency: "YER", postedPersonalFundingYer: "12" },
     ],
+    getCurrentCaptainSettlementDestination: [
+      (base, bearer, signal) => sdk.readCurrentCaptainSettlementDestination(base, bearer, actor, signal),
+      { actorId: actor, beneficiaryRole: "captain", destination: null },
+    ],
+    getCurrentCaptainSettlementIntake: [
+      (base, bearer, signal) => sdk.readCurrentCaptainSettlementIntake(base, bearer, actor, signal),
+      { actorId: actor, intake: null },
+    ],
     getCurrentCustomerOrderPaymentAllocation: [
       (base, bearer, signal) => sdk.readCurrentCustomerOrderPaymentAllocation(base, bearer, actor, "checkout-0001", signal), allocation,
     ],
@@ -489,17 +497,33 @@ async function financialCases() {
       (base, bearer, signal) => sdk.readCurrentCustomerWallet(base, bearer, actor, signal),
       { actorId: actor, currency: "YER", balanceYer: "12", availableYer: "12" },
     ],
+    getOperatorBeneficiaryDestination: [
+      (base, bearer, signal) => sdk.readOperatorBeneficiaryDestination(base, bearer, "captain", actor, signal),
+      { actorId: actor, beneficiaryRole: "captain", destination: null },
+    ],
     getOperatorCommercialAgreementReview: [
       (base, bearer, signal) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal), agreement,
     ],
+    getOperatorStoreCommissionReceivables: [
+      (base, bearer, signal) => sdk.readOperatorStoreCommissionReceivables(base, bearer, "store-a", signal),
+      { storeId: "store-a", currency: "YER", totalAccruedYer: "5000", totalClearedYer: "2000", outstandingYer: "3000", receivableCount: 2, remittanceCount: 1 },
+    ],
     getOwnedMerchantCommercialAgreementReview: [
       (base, bearer, signal) => sdk.readOwnedMerchantCommercialAgreementReview(base, bearer, "store-a", signal), agreement,
+    ],
+    getOwnedMerchantStoreCommissionReceivables: [
+      (base, bearer, signal) => sdk.readOwnedMerchantStoreCommissionReceivables(base, bearer, "store-a", signal),
+      { storeId: "store-a", currency: "YER", totalAccruedYer: "5000", totalClearedYer: "2000", outstandingYer: "3000", receivableCount: 2, remittanceCount: 1 },
     ],
     listCurrentCaptainPersonalFundingTransactions: [
       (base, bearer, signal) => sdk.readCurrentCaptainPersonalFundingTransactions(base, bearer, actor, signal), history,
     ],
     listCurrentCustomerWalletTransactions: [
       (base, bearer, signal) => sdk.readCurrentCustomerWalletTransactions(base, bearer, actor, signal), history,
+    ],
+    recordCurrentCaptainSettlementIntake: [
+      (base, bearer, signal) => sdk.recordCurrentCaptainSettlementIntake(base, bearer, actor, { operationId: "intake-0001", requestedAmountYer: "5000" }, signal),
+      { actorId: actor, intakeId: "intake-0001", operationId: "intake-0001", requestedAmountYer: "5000", currency: "YER", state: "RECORDED" },
     ],
     recordIsolatedFinanceAgreementDecision: [
       (base, bearer, signal) => sdk.recordIsolatedFinanceAgreementDecision(base, bearer, "store-a", { ...decision, decision: "FINANCE_APPROVED" }, signal), decisionReceipt,
@@ -510,6 +534,14 @@ async function financialCases() {
     recordIsolatedMerchantAgreementDecision: [
       (base, bearer, signal) => sdk.recordIsolatedMerchantAgreementDecision(base, bearer, "store-a", decision, signal), decisionReceipt,
     ],
+    recordOperatorBeneficiaryDestination: [
+      (base, bearer, signal) => sdk.recordOperatorBeneficiaryDestination(base, bearer, "captain", actor, { operationId: "dest-0001", providerId: "jawali", identifierType: "PHONE", receivingIdentifier: "777123456", officialName: "أحمد علي", status: "VERIFIED", reason: "verified" }, signal),
+      { actorId: actor, beneficiaryRole: "captain", destinationId: "dest-0001", operationId: "dest-0001", status: "VERIFIED", state: "RECORDED" },
+    ],
+    recordOperatorStoreCommissionRemittance: [
+      (base, bearer, signal) => sdk.recordOperatorStoreCommissionRemittance(base, bearer, "store-a", { operationId: "remit-0001", clearanceKind: "VERIFIED_REMITTANCE", amountYer: "2000", evidenceReference: "REF-0001", reason: "settled" }, signal),
+      { storeId: "store-a", operationId: "remit-0001", clearanceKind: "VERIFIED_REMITTANCE", amountYer: "2000", currency: "YER", evidenceReference: "REF-0001", state: "RECORDED" },
+    ],
   };
   const expected = Object.keys(wltOperations).filter(name => name !== "getWltDevelopmentHealth").sort();
   assert.deepEqual(Object.keys(wltBrowserGrantRoles).sort(), expected);
@@ -518,7 +550,8 @@ async function financialCases() {
     const operation = wltOperations[name];
     assert.ok(operation.method === "GET" || operation.method === "POST");
     const path = operation.path.replace("{storeID}", "store-a")
-      .replace("{checkoutID}", "checkout-0001").replace("{assignmentID}", "assign-0001");
+      .replace("{checkoutID}", "checkout-0001").replace("{assignmentID}", "assign-0001")
+      .replace("{beneficiaryRole}", "captain").replace("{actorId}", actor);
     assert.ok(!path.includes("{"), name);
     return { name, invoke, reply, path, method: operation.method, command: operation.method === "POST" };
   });
@@ -935,7 +968,7 @@ test("all WLT native operations settle domain evidence within the original excha
       t.mock.method(performance,"now",()=>elapsed);
       t.mock.method(Object,"freeze", value => {
         if (value && typeof value === "object" &&
-            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"operationId") && Object.hasOwn(value,"state")))) {
+            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"totalAccruedYer") || Object.hasOwn(value,"operationId") && Object.hasOwn(value,"state")))) {
           settlements++;
           if (phase === "deadline") elapsed = 12000;
           if (phase === "cancel") caller.abort();

@@ -173,10 +173,10 @@ function settleRemittanceResponse(
 ): CommissionRemittanceReceipt {
   if (status === 200) return parseCommissionRemittanceReceipt(value, expected);
   const error = captureJsonRecord(value, ["error"])?.error;
-  if (status === 409 && error === "REMITTANCE_CONFLICT") throw new WltReadError(409);
-  if (status === 503 && error === "REMITTANCE_UNCONFIRMED") throw new WltReadError(503);
+  if (status === 409 && error === "REMITTANCE_CONFLICT") throw new WltReadError(409, "REJECTED");
+  if (status === 503 && error === "REMITTANCE_UNCONFIRMED") throw new WltReadError(503, "UNCONFIRMED");
   const common = commonOwnerRejectionCode(status);
-  if (common && error === common) throw new WltReadError(status);
+  if (common && error === common) throw new WltReadError(status, "REJECTED");
   throw new WltReadError(502);
 }
 
