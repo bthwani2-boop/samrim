@@ -165,13 +165,11 @@ BEGIN
 END;
 $withdraw$;
 
--- Owner-only once-only narrow platform-funded full-item removal compensation.
+-- Keep the compensation command closed until both owners can prove a credit.
 CREATE FUNCTION wlt.record_order_refund_compensation(
     p_adjustment text, p_order text, p_line text, p_customer text,
     p_line_amount bigint, p_comp_amount bigint, p_approved_by text, p_reason text
 ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $comp$
-DECLARE
-    prior wlt.order_refund_compensations%ROWTYPE;
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev'
         OR current_setting('transaction_isolation') <> 'read committed' THEN
@@ -187,26 +185,9 @@ BEGIN
        OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason <> btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
         RAISE EXCEPTION 'invalid order refund compensation' USING ERRCODE = '23514';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:order-comp:' || p_line, 0));
-    SELECT * INTO prior FROM wlt.order_refund_compensations WHERE adjustment_id = p_adjustment;
-    IF FOUND THEN
-        IF prior.order_id = p_order AND prior.order_line_id = p_line
-           AND prior.customer_actor_id = p_customer
-           AND prior.original_line_amount_yer = p_line_amount
-           AND prior.compensated_amount_yer = p_comp_amount
-           AND prior.approved_by = p_approved_by AND prior.reason = p_reason THEN
-            RETURN 'REPLAYED';
-        END IF;
-        RAISE EXCEPTION 'conflicting order refund compensation replay' USING ERRCODE = '23505';
-    END IF;
-    INSERT INTO wlt.order_refund_compensations (
-        adjustment_id, order_id, order_line_id, customer_actor_id,
-        original_line_amount_yer, compensated_amount_yer, approved_by, reason
-    ) VALUES (
-        p_adjustment, p_order, p_line, p_customer,
-        p_line_amount, p_comp_amount, p_approved_by, p_reason
-    );
-    RETURN 'RECORDED';
+    -- Caller amounts and adjustment IDs cannot establish a qualifying DSH
+    -- adjustment, collected funds, or a posted WLT credit, including on replay.
+    RAISE EXCEPTION 'compensation requires verified adjustment and collected funds' USING ERRCODE = '55000';
 END;
 $comp$;
 

@@ -173,7 +173,8 @@ paths:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
     post:
       operationId: recordOperatorOrderRefundCompensation
-      summary: Record a once-only platform-funded order line refund compensation
+      summary: Request a once-only platform-funded order line refund compensation
+      description: Requires an accepted DSH adjustment and WLT collection evidence before posting a credit. Until the owner evidence is admitted, the command returns COMPENSATION_UNCONFIRMED, including on replay.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -227,7 +228,7 @@ paths:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
         '503':
-          description: Refund compensation unconfirmed
+          description: Compensation evidence could not be verified or the owner is unavailable
           headers:
             Cache-Control:
               required: true

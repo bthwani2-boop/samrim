@@ -119,11 +119,6 @@ $dest$;
 CREATE FUNCTION wlt.record_settlement_intake(
     p_intake text, p_operation text, p_actor text, p_role text, p_store text, p_amount bigint
 ) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $intake$
-DECLARE
-    prior wlt.settlement_intakes%ROWTYPE;
-    active_dest text;
-    dest_status text;
-    next_state text;
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
         OR session_user NOT IN ('bthwani_wlt_owner', 'bthwani_wlt_runtime')
@@ -139,33 +134,9 @@ BEGIN
        OR p_amount IS NULL OR p_amount <= 0 THEN
         RAISE EXCEPTION 'invalid settlement intake' USING ERRCODE = '23514';
     END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:settlement-intake:' || p_role || ':' || p_actor, 0));
-    SELECT * INTO prior FROM wlt.settlement_intakes WHERE operation_id = p_operation;
-    IF FOUND THEN
-        IF prior.intake_id = p_intake AND prior.beneficiary_actor_id = p_actor
-           AND prior.beneficiary_role = p_role AND prior.store_id IS NOT DISTINCT FROM p_store
-           AND prior.requested_amount_yer = p_amount THEN
-            RETURN 'REPLAYED';
-        END IF;
-        RAISE EXCEPTION 'conflicting settlement intake replay' USING ERRCODE = '23505';
-    END IF;
-    SELECT d.destination_id, d.status INTO active_dest, dest_status
-    FROM wlt.current_beneficiary_destinations d
-    WHERE d.beneficiary_actor_id = p_actor AND d.beneficiary_role = p_role;
-    IF FOUND AND dest_status = 'VERIFIED' THEN
-        next_state := 'READY_FOR_PAYOUT';
-    ELSE
-        active_dest := NULL;
-        next_state := 'FINANCE_REVIEW_REQUEST';
-    END IF;
-    INSERT INTO wlt.settlement_intakes (
-        intake_id, operation_id, beneficiary_actor_id, beneficiary_role,
-        store_id, requested_amount_yer, destination_id, intake_state
-    ) VALUES (
-        p_intake, p_operation, p_actor, p_role,
-        p_store, p_amount, active_dest, next_state
-    );
-    RETURN 'RECORDED';
+    -- A verified destination establishes routing only. No admitted earnings
+    -- source currently supplies the actor/Store entitlement or open-intake authority.
+    RAISE EXCEPTION 'settlement intake requires verified eligible earnings' USING ERRCODE = '55000';
 END;
 $intake$;
 

@@ -126,6 +126,42 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("complete fresh WLT baseline rejected", err)
 	}
+	t.Run("deny settlement and compensation without owner evidence", func(t *testing.T) {
+		var state string
+		err := executor.QueryRowContext(ctx, `
+			SELECT wlt.record_beneficiary_destination(
+				'dest-proof-01','dest-proof-op','captain-proof','captain','synthetic',
+				'ACCOUNT','test-0001','Fixture','VERIFIED','operator-proof','native fixture')`).Scan(&state)
+		if err != nil || state != "RECORDED" {
+			t.Fatalf("verify receiving destination fixture: state=%q err=%v", state, err)
+		}
+		commands := []string{
+			`SELECT wlt.record_settlement_intake(
+				'intake-proof-01','intake-proof-op','captain-proof','captain',NULL,100)`,
+			`SELECT wlt.record_settlement_intake(
+				'intake-proof-02','intake-proof-op-02','captain-proof','captain',NULL,100)`,
+			`SELECT wlt.record_order_refund_compensation(
+				'adjust-proof-01','order-proof-01','line-proof-01','customer-proof',
+				100,100,'operator-proof','native fixture')`,
+		}
+		for _, command := range commands {
+			for attempt := 1; attempt <= 2; attempt++ {
+				err := executor.QueryRowContext(ctx, command).Scan(&state)
+				var pgErr *pq.Error
+				if !errors.As(err, &pgErr) || pgErr.Code != "55000" {
+					t.Fatalf("attempt %d of %s must require owner evidence, got %v", attempt, command, err)
+				}
+			}
+		}
+		var persisted bool
+		err = reader.QueryRowContext(ctx, `
+			SELECT EXISTS (SELECT 1 FROM wlt.latest_settlement_intakes WHERE beneficiary_actor_id='captain-proof')
+			    OR EXISTS (SELECT 1 FROM wlt.order_refund_compensation_readback WHERE order_id='order-proof-01')
+			    OR EXISTS (SELECT 1 FROM wlt.customer_wallet_balances WHERE actor_id='customer-proof')`).Scan(&persisted)
+		if err != nil || persisted {
+			t.Fatalf("rejected commands left durable effects: persisted=%t err=%v", persisted, err)
+		}
+	})
 	t.Run("commercial agreement proposals", func(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)

@@ -78,7 +78,7 @@ paths:
     post:
       operationId: recordCurrentCaptainSettlementIntake
       summary: Submit an idempotent settlement intake request for the current Captain
-      description: Records a positive whole-YER settlement intake in WLT. Pins the Captain's verified receiving destination when present (READY_FOR_PAYOUT), or records a Finance review request (FINANCE_REVIEW_REQUEST) without creating a hold or payout.
+      description: Requires WLT-verified eligible earnings. The command returns INTAKE_UNCONFIRMED until an eligible earnings source is admitted. A verified destination alone confers no payout eligibility.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

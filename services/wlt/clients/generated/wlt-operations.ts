@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: 2729ccf9ef9c760efe2c47f63dadf211094643eb9d0fc606521b76031adec5ce
+// Normalized OpenAPI SHA-256: 927940bb5f98470caef7df702a2a3960e821052bbdd0cd40dcc0ef65cb9c1e00
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCaptainCodCoverage: { method: "GET", path: "/v1/captains/me/cod-coverage" },
