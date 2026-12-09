@@ -59,7 +59,7 @@ test("Operator Vite security headers and CSP remain strict and fail-closed in pr
 
   const devNonce = Buffer.from("0123456789abcdef").toString("base64");
   const devCsp = buildOperatorCsp(true, devNonce);
-  assert.match(devCsp, new RegExp(`script-src 'self' 'nonce-${devNonce.replace(/[+/=]/g, "\\$&")}';`));
+  assert.deepEqual(devCsp.split(";").map(directive => directive.trim()).filter(directive => directive.startsWith("script-src ")), [`script-src 'self' 'nonce-${devNonce}'`]);
   assert.doesNotMatch(devCsp, /script-src[^;]*(?:unsafe-inline|unsafe-eval|strict-dynamic)/);
   for (const origin of [identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin]) {
     assert.ok(devCsp.includes(origin), `Development CSP missing canonical owner origin ${origin}`);
