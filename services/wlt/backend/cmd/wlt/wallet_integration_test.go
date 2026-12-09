@@ -126,6 +126,23 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
 		t.Fatal("complete fresh WLT baseline rejected", err)
 	}
+	t.Run("native constraint round trip preserves runtime admission", func(t *testing.T) {
+		var definition string
+		err := owner.QueryRowContext(ctx, `
+			SELECT pg_get_constraintdef(oid, false) FROM pg_constraint
+			WHERE conrelid='wlt.funding_intents'::regclass
+			  AND conname='funding_intents_provider_reference_check'`).Scan(&definition)
+		if err != nil {
+			t.Fatal(err)
+		}
+		executeFixture(t, ctx, owner, `
+			ALTER TABLE wlt.funding_intents
+			DROP CONSTRAINT funding_intents_provider_reference_check,
+			ADD CONSTRAINT funding_intents_provider_reference_check `+definition)
+		if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+			t.Fatal("native deparse and restore changed runtime admission", err)
+		}
+	})
 	t.Run("deny settlement and compensation without owner evidence", func(t *testing.T) {
 		var state string
 		err := executor.QueryRowContext(ctx, `

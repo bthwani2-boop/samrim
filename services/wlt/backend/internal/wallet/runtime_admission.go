@@ -66,7 +66,7 @@ func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
 // Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
 // financial policy. Rederive from the fresh owner baseline after an intentional
 // schema change. Noncanonical deparse settings fail closed.
-const ownerTableCatalogFingerprint = "0c0efad3236f47423ac3bf91f3de89326c5961e6ccd12e820149d10ddd67ddb7"
+const ownerTableCatalogFingerprint = "fd21f8faf99587f21300daf1c27d8a6897d9f09268d11639801cf65b0f5a6430"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
@@ -411,7 +411,9 @@ SELECT
          LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=col.attrelid AND d.adnum=col.attnum
          WHERE col.attrelid=o.oid AND col.attnum>0 AND NOT col.attisdropped),
         (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
-          k.conname,k.contype,pg_catalog.pg_get_constraintdef(k.oid,false),
+          -- The precedence-aware deparser canonicalizes the associative
+          -- predicate grouping produced by a native dump and restore.
+          k.conname,k.contype,pg_catalog.pg_get_constraintdef(k.oid,true),
           k.conenforced,k.convalidated,k.condeferrable,k.condeferred,k.connoinherit,k.conperiod,
           CASE WHEN k.conindid=0 THEN NULL ELSE k.conindid::regclass::text END
         ) ORDER BY k.conname COLLATE "C")
