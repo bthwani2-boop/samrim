@@ -29,18 +29,36 @@ func New(db *sql.DB, schema string, identity Identity) (*Scope, error) {
 	}
 	return &Scope{db: db, schema: schema, identity: identity}, nil
 }
+
+// Actor admits one current Identity observation in the lifetime of the
+// caller's request. Native sessions and operation-bound browser grants
+// are distinct credentials, not fallback authentication mechanisms.
 func (h *Scope) Actor(ctx context.Context, token string) (string, int) {
 	if token == "" {
 		return "", http.StatusUnauthorized
 	}
-	if grant, ok := ctx.Value(browserCustomerContext{}).(browserCustomerCredential); ok && grant.token == token {
+	if ctx.Err() != nil {
+		return "", http.StatusServiceUnavailable
+	}
+	var subject identityaccess.VerifiedActor
+	var err error
+	if grant, ok := ctx.Value(browserCustomerContext{}).(browserCustomerCredential); ok {
+		if grant.token != token || grant.operation == "" {
+			return "", http.StatusUnauthorized
+		}
 		owner, ok := h.identity.(browserCustomerResolver)
 		if !ok {
 			return "", http.StatusServiceUnavailable
 		}
-		return customerActor(owner.ResolveBrowserOwnerGrant(ctx, token, string(grant.operation)))
+		subject, err = owner.ResolveBrowserOwnerGrant(ctx, token, grant.operation)
+	} else {
+		subject, err = h.identity.ResolveCurrentSession(ctx, token)
 	}
-	subject, err := h.identity.ResolveCurrentSession(ctx, token)
+	// The response from Identity is usable only while the original
+	// observation is live, even if an injected resolver ignores cancellation.
+	if ctx.Err() != nil {
+		return "", http.StatusServiceUnavailable
+	}
 	return customerActor(subject, err)
 }
 

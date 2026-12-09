@@ -1,0 +1,206 @@
+paths:
+  /v1/captains/me/active-assignment:
+    get:
+      operationId: getCurrentCaptainActiveAssignment
+      summary: Read the current active delivery assignment for the verified Captain
+      description: DSH independently verifies the current Identity Captain bearer or operation-bound browser grant and returns either the single active unreleased, non-terminal delivery assignment for that Captain or null when unassigned. Enables authoritative recovery and active-mission offer suppression.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Current active delivery assignment or null when unassigned
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaptainActiveAssignmentView' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/dispatch-offers:
+    get:
+      operationId: listCurrentCaptainDispatchOffers
+      summary: List unexpired platform dispatch offers for the verified Captain
+      description: DSH independently verifies the current Identity Captain bearer or operation-bound browser grant and returns only open unexpired offers belonging to that Captain, exposing coarse service-city delivery area only. Never exposes full Customer address or coordinates.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Open platform dispatch offers for the verified Captain
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaptainDispatchOfferList' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/dispatch-offers/{offerID}/accept:
+    post:
+      operationId: acceptCurrentCaptainDispatchOffer
+      summary: Atomically accept a live platform dispatch offer
+      description: DSH verifies the current Identity Captain and atomically validates APPROVED standing, offer expiry, Order exclusivity, and Captain exclusivity. At most one Captain wins assignment; losing offers are superseded. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: offerID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/DispatchIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/AcceptDispatchOfferRequest' }
+      responses:
+        '200':
+          description: Atomic assignment recorded or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptDispatchOfferReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/DispatchConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/dispatch-offers/{offerID}/decline:
+    post:
+      operationId: declineCurrentCaptainDispatchOffer
+      summary: Durably decline a live platform dispatch offer
+      description: DSH verifies the current Identity Captain and records a durable DECLINED outcome for the offered Captain. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: offerID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/DispatchIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/DeclineDispatchOfferRequest' }
+      responses:
+        '200':
+          description: Offer declined or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeclineDispatchOfferReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/DispatchConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+components:
+  responses:
+    MethodNotAllowed:
+      description: Unsupported HTTP method for this dispatch resource
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: METHOD_NOT_ALLOWED }
+    DispatchConflict:
+      description: Offer already resolved, expired, or competing assignment won
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [DISPATCH_CONFLICT] }
+  schemas:
+    DispatchIdentifier:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{8,128}$'
+    CaptainDispatchOffer:
+      type: object
+      additionalProperties: false
+      required: [offerId, orderId, coarseDeliveryArea, offeredAt, expiresAt]
+      properties:
+        offerId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        orderId: { type: string, pattern: '^order-[A-Za-z0-9._-]{1,122}$' }
+        coarseDeliveryArea: { type: string, minLength: 2, maxLength: 120 }
+        offeredAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    CaptainDispatchOfferList:
+      type: object
+      additionalProperties: false
+      required: [actorId, items]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/CaptainDispatchOffer' }
+    AcceptDispatchOfferRequest:
+      type: object
+      additionalProperties: false
+      required: [assignmentId, operationId]
+      properties:
+        assignmentId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        operationId: { $ref: '#/components/schemas/DispatchIdentifier' }
+    AcceptDispatchOfferReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, offerId, assignmentId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        offerId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        assignmentId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        state: { type: string, enum: [ASSIGNED, REPLAYED] }
+    DeclineDispatchOfferRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId]
+      properties:
+        operationId: { $ref: '#/components/schemas/DispatchIdentifier' }
+    DeclineDispatchOfferReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, offerId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        offerId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        state: { type: string, enum: [DECLINED, REPLAYED] }
+    CaptainActiveAssignment:
+      type: object
+      additionalProperties: false
+      required: [assignmentId, orderId, offerId, assignedByActorId, assignedAt]
+      properties:
+        assignmentId: { $ref: '#/components/schemas/DispatchIdentifier' }
+        orderId: { type: string, pattern: '^order-[A-Za-z0-9._-]{1,122}$' }
+        offerId:
+          oneOf:
+            - { $ref: '#/components/schemas/DispatchIdentifier' }
+            - { type: 'null' }
+        assignedByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignedAt: { type: string, format: date-time }
+    CaptainActiveAssignmentView:
+      type: object
+      additionalProperties: false
+      required: [actorId, assignment]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignment:
+          oneOf:
+            - { $ref: '#/components/schemas/CaptainActiveAssignment' }
+            - { type: 'null' }

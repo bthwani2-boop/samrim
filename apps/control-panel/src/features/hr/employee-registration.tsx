@@ -12,8 +12,8 @@ import {
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";
-import Link from "next/link";
 import { type FormEvent, useLayoutEffect, useRef, useState } from "react";
+import { Link } from "react-router";
 import styles from "./employees.module.css";
 
 type EmployeeRegistrationResult =
@@ -22,7 +22,7 @@ type EmployeeRegistrationResult =
 
 const registrationRecoveryPort = {
   ...browserRecoveryStorage,
-  lock: <T,>(key: string, action: () => Promise<T>) => withBrowserRecoveryLock(key, undefined, action),
+  lock: <T,>(key: string, action: () => Promise<T>, signal?: AbortSignal) => withBrowserRecoveryLock(key, signal, action),
 };
 const fields = [
   { name: "displayName", label: "الاسم الكامل" },
@@ -79,7 +79,7 @@ export default function EmployeeRegistration({
       setView(next);
     }
 
-    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId).then(recovery => {
+    void openEmployeeRegistrationRecovery(registrationRecoveryPort, "company", actorId, session.controller.signal).then(recovery => {
       restore({ ...initialView, recovery });
     }).catch(() => {
       restore({ ...initialView, result: recoveryUnavailable });
@@ -212,7 +212,7 @@ export default function EmployeeRegistration({
         </fieldset>
       )}
       {result ? <p role={result.status === "confirmed" ? "status" : "alert"}>{result.message}</p> : null}
-      {result?.status === "confirmed" && <Link prefetch={false} href={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</Link>}
+      {result?.status === "confirmed" && <Link to={`/hr/employees/${encodeURIComponent(result.id)}`}>فتح سجل الموظف</Link>}
     </form>
   );
 }

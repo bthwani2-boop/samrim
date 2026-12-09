@@ -26,13 +26,15 @@ function runPowerShell(body) {
   return JSON.parse(result.stdout);
 }
 
-test("launcher declares the runtime required by native Next link resolution", () => {
-  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();child=$app.ChildScript;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
+test("launcher declares the runtime required by native Vite link resolution", () => {
+  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();cli=$app.CliScript;child=$app.ChildScript;args=$app.DevArguments;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
   assert.equal(result.parseErrors, 0);
   assert.equal(result.minimum, "7.2");
   // This is the application's installed executable on disk, not a root module import.
-  const serverFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js");
-  assert.equal(result.child, realpathSync(serverFile));
+  const viteFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/vite/bin/vite.js");
+  assert.equal(realpathSync(result.cli), realpathSync(viteFile));
+  assert.equal(result.child, null);
+  assert.equal(result.args, "--host 127.0.0.1 --port 13000 --strictPort");
 });
 
 test("only missing reverse mappings can be restored; unrelated and conflicting mappings are untouched", () => {
@@ -71,8 +73,8 @@ test("native app admission requires the exact manifest invocation, executable an
   assert.deepEqual(result, ["missing", "starting", "ready", ...Array(12).fill("conflict")]);
 });
 
-test("Next child listener must be the exact installed server entry and native executable", () => {
-  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[3]; $app | Add-Member -Force -NotePropertyName ChildScript -NotePropertyValue (Join-Path $app.Directory 'node_modules/next/dist/server/lib/start-server.js'); $node='native-node.exe'; $cmd='node "'+(Join-Path $app.Directory 'node_modules/next/dist/bin/next')+'" dev -H 127.0.0.1 -p '+$app.Port; $parent=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$cmd;ProcessId=10}; $childCmd='node "'+$app.ChildScript+'"'; $child=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$childCmd;ProcessId=11;ParentProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $states=@((Get-AppState $app @($parent,$child) @($listener) $node)); $child.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.ExecutablePath=$node; $child.CommandLine=$childCmd+' extra'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine='node "'+(Join-Path $app.Directory 'foreign/next/dist/server/lib/start-server.js')+'"'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine=$childCmd; $child.ParentProcessId=12; $states+=Get-AppState $app @($parent,$child) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
+test("Operator Vite listener must be the exact installed CLI and native executable without foreign children", () => {
+  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[3]; $node='native-node.exe'; $cmd='node "'+(Join-Path $app.Directory 'node_modules/vite/bin/vite.js')+'" --host 127.0.0.1 --port '+$app.Port+' --strictPort'; $owner=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$cmd;ProcessId=10}; $child=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine='node "'+$app.Directory+'\foreign.js"';ProcessId=11;ParentProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=10}; $childListener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $states=@((Get-AppState $app @($owner) @($listener) $node),(Get-AppState $app @($owner,$child) @($childListener) $node)); $owner.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($owner) @($listener) $node; $owner.ExecutablePath=$node; $owner.CommandLine=$cmd+' --host'; $states+=Get-AppState $app @($owner) @($listener) $node; $owner.CommandLine=$cmd; $listener.LocalAddress='0.0.0.0'; $states+=Get-AppState $app @($owner) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["ready", "conflict", "conflict", "conflict", "conflict"]);
 });
 
@@ -91,6 +93,20 @@ test("SSH refuses ambiguous forwarding before a selected listener binds", () => 
   assert.deepEqual(result, ["conflict", "conflict", "missing"]);
 });
 
+test("Compose observation reports independent owner failure, rejects conflicts and never proposes starts", () => {
+  const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $states=@(Get-ComposeObservation $rows $dir); $rows[3].State='restarting';$rows[3].Health='';$states+=Get-ComposeObservation $rows $dir; $rows[3].State='exited';$rows[3].ExitCode=1;$states+=Get-ComposeObservation $rows $dir; $rows[3].ExitCode=0;$states+=Get-ComposeObservation $rows $dir; $states+=Get-ComposeObservation @($rows|Where-Object Service -ne 'wlt') $dir; $states+=Get-ComposeObservation ($rows+@($rows[0])) $dir; $states+=Get-ComposeObservation $rows 'C:\foreign'; ConvertTo-Json -InputObject $states -Compress`);
+  const prefix = "postgres=healthy; identity=healthy; dsh=healthy; wlt=";
+  const suffix = "; mailpit=healthy; payment-mock=not provisioned";
+  assert.deepEqual(result, [
+    prefix + "healthy" + suffix,
+    prefix + "restarting; explicit diagnosis required" + suffix,
+    prefix + "exited (1); explicit owner procedure required" + suffix,
+    prefix + "exited (0); explicit owner procedure required" + suffix,
+    prefix + "missing; explicit owner procedure required" + suffix,
+    "conflicting native Compose inventory", "conflicting native Compose inventory",
+  ]);
+});
+
 test("Compose Watch admits only the exact native selected executable and pair", () => {
   const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "unverified", "conflict", "conflict", "conflict", "conflict"]);
@@ -101,20 +117,37 @@ test("native Docker selection rejects ambiguous, absent, relative and erroneous 
   assert.deepEqual(result, {selected:true,rejected:[true,true,true,true,true,true,true]});
 });
 
-test("Compose lifecycle requires fresh native selection before container observation or Watch mutation", () => {
-  const result = runPowerShell(String.raw`$root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid()); $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra'); $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live'); try { $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture){$kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif('watch' -in $Arguments){'watch'}else{throw 'unexpected native mutation'}; $script:events+=$kind; $p=[pscustomobject]@{HasExited=($kind -ne 'watch');ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}; $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}else{''}; [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=[Threading.Tasks.Task]::FromResult('')}}; $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name='bthwani-live-'+$owner+'-1';Labels=('com.docker.compose.oneoff=False,com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}}); $script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10; $denied=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $denied @() $docker}; $first=@($script:events); $script:events=@(); $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress; $ready=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $ready @($client,$plugin) $docker}; $second=@($script:events); $script:events=@(); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $foreign @($client,$plugin) $docker}; $third=@($script:events); $script:events=@(); $missing=New-ComposeSession;  $script:warningCount=0; 1..3|ForEach-Object{Update-ComposeSession $missing @() $docker 3>&1|ForEach-Object{if($_ -isnot [Management.Automation.WarningRecord] -or $_.Message -notlike 'Watch --no-up*'){throw 'Unexpected startup output'};$script:warningCount++}}; if($script:warningCount -ne 1){throw 'Missing native Watch warning'}; [pscustomobject]@{first=$first;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=@($script:events);missing=$missing.State}|ConvertTo-Json -Compress } finally { Remove-Item -LiteralPath $root -Recurse -Force }`);
-  assert.deepEqual(result,{first:["plugin"],blocked:true,second:["plugin","containers"],ready:"containers ready; Watch ready",third:["plugin","containers"],foreign:"conflicting or unverified Watch; no duplicate started",fourth:["plugin","containers","watch"],missing:"starting native Watch"});
-});
-test("Compose start plan preserves running services and does not create missing or failed containers", () => {
-  const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $ready=Get-ComposeStartPlan $rows $dir; $rows[2].State='exited';$rows[2].Health='';$start=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=1;$failed=Get-ComposeStartPlan $rows $dir; $rows[2].ExitCode=0;$missing=Get-ComposeStartPlan @($rows|Where-Object Service -ne 'identity') $dir; $duplicate=Get-ComposeStartPlan ($rows+@($rows[0])) $dir; $foreign=Get-ComposeStartPlan $rows 'C:\foreign'; ConvertTo-Json -InputObject @($ready,$start,$failed,$missing,$duplicate,$foreign) -Depth 4 -Compress`);
-  assert.deepEqual(result, [
-    { State: "ready", Start: [] },
-    { State: "start", Start: ["dsh"] },
-    { State: "needs native diagnosis", Start: [] },
-    { State: "missing provisioned container; explicit owner procedure required", Start: [] },
-    { State: "conflict", Start: [] },
-    { State: "conflict", Start: [] },
-  ]);
+test("native Watch starts once for provisioned owners including a refused owner; conflicts and denial never mutate", () => {
+  const result = runPowerShell(String.raw`
+    $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid())
+    $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra')
+    $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live')
+    try {
+      $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'
+      $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}
+      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels=('com.docker.compose.oneoff=False,com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
+      $rows[3].State='exited'; $rows[3].Health=''; $rows[3].ExitCode=1
+      function Set-Inventory($rows){$script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10}
+      Set-Inventory $rows
+      function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture){
+        $kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif(($Arguments -join ' ') -ceq $tail){'watch'}else{throw 'unexpected native mutation'}
+        $script:events+=$kind; $p=[pscustomobject]@{HasExited=($kind -ne 'watch');ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}
+        $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}else{''}
+        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=[Threading.Tasks.Task]::FromResult('')}
+      }
+      $denied=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $denied @() $docker}; $first=@($script:events); $script:events=@()
+      $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress
+      $ready=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $ready @($client,$plugin) $docker}; $second=@($script:events); $script:events=@()
+      $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $foreign @($client,$plugin) $docker}; $third=@($script:events); $script:events=@()
+      $new=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fourth=@($script:events); $script:events=@()
+      $new.Watch.Process.HasExited=$true; $new.NextProbe=[datetime]::MinValue; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fifth=@($script:events); $script:events=@()
+      Set-Inventory @($rows|Where-Object Service -ne 'wlt'); $missing=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $missing @() $docker}; $sixth=@($script:events); $script:events=@()
+      Set-Inventory $rows; $rows[0].Health='unhealthy'; Set-Inventory $rows; $db=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $db @() $docker}; $seventh=@($script:events)
+      [pscustomobject]@{first=$first;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=$fourth;failed=$new.WatchFailed;fifth=$fifth;sixth=$sixth;seventh=$seventh}|ConvertTo-Json -Compress
+    } finally { Remove-Item -LiteralPath $root -Recurse -Force }
+  `);
+  const observation = "postgres=healthy; identity=healthy; dsh=healthy; wlt=exited (1); explicit owner procedure required; mailpit=not provisioned; payment-mock=not provisioned";
+  assert.deepEqual(result, {first:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:["plugin","containers","watch"],failed:true,fifth:["plugin","containers"],sixth:["plugin","containers"],seventh:["plugin","containers"]});
 });
 
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
@@ -129,20 +162,32 @@ test("shared connection loop does not start app servers, browser pages or Androi
     function Start-ScheduledTask { $script:unexpected+='task'; throw 'implicit task startup' }
     function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
     function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
-    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready' }
+    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready'; $script:composeObserved=$true }
     function Get-OwnerHealthReady { $true }
     function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
-    function adb.exe {
-      $global:LASTEXITCODE=0
-      $script:adbCalls+=($args -join ' ')
-      if($args[0] -eq 'devices'){return 'test-device device'}
-      if($args[2] -eq 'reverse' -and $args[3] -eq '--list'){return @(8081,8082,8083,3211,3212,3213 | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+    function Invoke-AndroidBridgeClient($Adb, $Arguments, $Clock, $BudgetMs) {
+      if(!$script:composeObserved -or $Adb -ne 'adb.exe' -or $BudgetMs -ne 4000){$script:unexpected+='admission'}
+      $script:adbCalls+=($Arguments -join ' ')
+      if($Arguments[0] -eq 'devices'){return [pscustomobject]@{Success=$true; Lines=@('test-device device')}}
+      if($Arguments[2] -eq 'reverse' -and $Arguments[3] -eq '--list'){
+        $ports=if($script:repairScenario){3211,3212,3213,8081}else{3211,3212,3213,8081,8082,8083}
+        return [pscustomobject]@{Success=$true; Lines=@($ports | ForEach-Object {"UsbFfs tcp:$_ tcp:$_"})}
+      }
+      if($script:repairScenario -and $Arguments[3] -eq '--no-rebind'){
+        return [pscustomobject]@{Success=$false; Lines=@()}
+      }
       $script:unexpected+='adb'; throw 'unexpected Android command'
     }
     Invoke-LiveConnections -Once 6>$null
-    [pscustomobject]@{calls=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
+    $healthy=$script:adbCalls; $script:adbCalls=@(); $script:composeObserved=$false; $script:repairScenario=$true
+    Invoke-LiveConnections -Once 6>$null
+    [pscustomobject]@{healthy=$healthy;uncertain=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
   `);
-  assert.deepEqual(result, {calls:["devices", "-s test-device reverse --list", "-s test-device reverse --list"],unexpected:[]});
+  assert.deepEqual(result, {
+    healthy:["devices", "-s test-device reverse --list"],
+    uncertain:["devices", "-s test-device reverse --list", "-s test-device reverse --no-rebind tcp:8082 tcp:8082", "-s test-device reverse --list"],
+    unexpected:[],
+  });
 });
 
 test("owner health observation uses the original loopback endpoint and never follows redirects", async () => {
@@ -173,4 +218,21 @@ test("owner health observation uses the original loopback endpoint and never fol
   } finally {
     await new Promise(resolve => server.close(resolve));
   }
+});
+
+test("native Android bridge has a shared deadline and never publishes failed or expired stdout", () => {
+  const result = runPowerShell(String.raw`$pwsh=(Get-Process -Id $PID).Path
+    $prefix=@('-NoProfile','-NonInteractive','-Command')
+    $ok=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'first'; Write-Output 'second'")) ([Diagnostics.Stopwatch]::StartNew()) 5000
+    $failed=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'untrusted'; exit 7")) ([Diagnostics.Stopwatch]::StartNew()) 5000
+    $clock=[Diagnostics.Stopwatch]::StartNew()
+    $timeout=Invoke-AndroidBridgeClient $pwsh ($prefix+@("Write-Output 'partial'; Start-Sleep -Seconds 12")) $clock 1200
+    $elapsed=$clock.ElapsedMilliseconds
+    $exhausted=Invoke-AndroidBridgeClient 'cannot-be-started' @() $clock 1
+    [pscustomobject]@{ok=$ok;failed=$failed;timeout=$timeout;elapsed=$elapsed;exhausted=$exhausted}|ConvertTo-Json -Depth 5 -Compress`);
+  assert.deepEqual(result.ok, { Success: true, Lines: ["first", "second"] });
+  assert.deepEqual(result.failed, { Success: false, Lines: [] });
+  assert.deepEqual(result.timeout, { Success: false, Lines: [] });
+  assert.ok(result.elapsed < 7000, `hung client blocked for ${result.elapsed} ms`);
+  assert.deepEqual(result.exhausted, { Success: false, Lines: [] });
 });

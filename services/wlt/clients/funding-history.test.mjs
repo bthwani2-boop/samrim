@@ -323,3 +323,20 @@ test("financial projections reject non-JSON prototypes even with exact own field
   assert.throws(() => parseFundingHistory(page(exoticItems)), { status: 502 });
   assert.deepEqual(parseCustomerWalletBalance(Object.assign(Object.create(null), balance)), balance);
 });
+
+test("merged and reconciled financial history remains deeply immutable", () => {
+  const entries = Array.from({ length: 10 }, (_, i) => ({
+    fundingId: "funding-" + (19 - i), amountYer: "1", postedAt: "2026-11-27T00:00:00Z",
+  }));
+  const head = { ...page(entries), hasMore: true,
+    nextCursor: Buffer.from(entries[9].postedAt + "|" + entries[9].fundingId).toString("base64url") };
+  const tail = { ...head, items: [{ ...entries[9], fundingId: "funding-09" }], hasMore: false, nextCursor: null };
+  const merged = mergeFundingHistory(head, tail);
+  const reconciled = reconcileFundingHistory(merged, head, true);
+  for (const value of [merged, reconciled.history]) {
+    assert.ok(Object.isFrozen(value));
+    assert.ok(Object.isFrozen(value.items));
+    assert.ok(value.items.every(Object.isFrozen));
+    assert.throws(() => value.items.pop(), TypeError);
+  }
+});

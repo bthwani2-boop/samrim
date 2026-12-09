@@ -1,4 +1,4 @@
-import { Alert } from "antd";
+import { OperatorAlert } from "../../components/operator-ui";
 import styles from "../operator-shell/operator-shell.module.css";
 
 export const operatorIdentityUnavailableMessage =
@@ -15,7 +15,7 @@ export default function OperatorWorkspaceGate({ hasWorkspace, identityUnavailabl
     <main className={styles.entryLayout} aria-labelledby="workspace-denied-title">
       <section className={styles.entryPanel}>
         <h1 id="workspace-denied-title">الوصول إلى هذه المساحة غير متاح</h1>
-        <Alert showIcon type={identityUnavailable ? "error" : "warning"} title={identityUnavailable
+        <OperatorAlert type={identityUnavailable ? "error" : "warning"} title={identityUnavailable
           ? "تعذّر التحقق من الوصول" : hasWorkspace ? "صلاحية غير متاحة" : "تسجيل الدخول مطلوب"}
           description={description} />
         <p>

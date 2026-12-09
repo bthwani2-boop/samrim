@@ -2,7 +2,7 @@ import { type CustomerAddressChange, createBrowserCustomerCommerce, isCustomerAd
 import { IdentityClientError, isIdentitySessionContextLost, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
 import type { OwnerOperationClock } from "../access/owner-operation-lifetime.ts";
-import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, definitiveAddressRejection, runAddressOperation } from "./address-operations.ts";
+import { type AddressOperation, addressDenied, addressInvalid, addressUnavailable, runAddressOperation, settledAddressRejection } from "./address-operations.ts";
 
 type BrowserOwner = ReturnType<typeof createBrowserCustomerCommerce>;
 function identityFailure(error: unknown): never {
@@ -41,11 +41,8 @@ async function execute<T extends { actorId: string }>(
       return { ...receipt, familyId: session.familyId };
     } catch (error) {
       lifetime.throwIfAborted();
-      if (definitiveAddressRejection(error, kind)) {
-        if (error.settledExpiresAt === undefined) throw addressUnavailable();
-        constrain(error.settledExpiresAt);
-        throw error;
-      }
+      const refusal = settledAddressRejection(error, kind);
+      if (refusal) throw refusal.error;
       if (error instanceof IdentityClientError) return identityFailure(error);
       throw addressUnavailable();
     }

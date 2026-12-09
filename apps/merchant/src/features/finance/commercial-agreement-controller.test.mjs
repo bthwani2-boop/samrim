@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { WltDecisionError } from "@bthwani/wlt";
 import { createCommercialAgreementController } from "./commercial-agreement-controller.ts";
 import { submitAgreementDecision } from "./commercial-agreement-recovery.ts";
 
@@ -586,6 +587,71 @@ test("agreement UI has no owner transport and the feature has exactly one read/w
   const transport = readFileSync(new URL("./commercial-agreement-transport.ts", import.meta.url), "utf8");
   assert.equal([...transport.matchAll(/createBrowserMerchantAgreement\(/g)].length, 1);
   assert.equal([...transport.matchAll(/Platform\.OS === "web"/g)].length, 1);
+});
+
+test("agreement read and decision settlement cannot admit an expired or corrupted request during retirement", async t => {
+  for (const kind of ["read-success", "read-failure", "decision-success", "decision-refusal"]) {
+    for (const sample of [8100, 500, NaN]) {
+      await t.test(`${kind} / ${sample}`, async t => {
+        let mono = 100;
+        t.mock.method(performance, "now", () => mono);
+        let write;
+        const f = fixture(t, (_actor, _store, _draft, signal) => new Promise((resolve, reject) => { write = { signal, resolve, reject }; }));
+        const pending = { ...proposal, proposal: { ...proposal.proposal, reviewState: "AWAITING_MERCHANT_CONSENT" } };
+        let signal, settle, finished;
+        if (kind.startsWith("decision")) {
+          await f.open(pending);
+          finished = f.owner.decide(f.view(), "ACCEPTED", "exact terms");
+          signal = write.signal;
+          settle = kind === "decision-success" ? write.resolve : () => write.reject(new WltDecisionError("REJECTED", 403));
+        } else {
+          f.publish(f.admitted);
+          signal = f.reads[0].signal;
+          settle = kind === "read-success" ? () => f.reads[0].resolve(pending) : () => f.reads[0].reject(Error("owner unavailable"));
+        }
+        const clear = globalThis.clearTimeout;
+        let retirement = true;
+        t.mock.method(globalThis, "clearTimeout", timer => {
+          clear(timer);
+          if (retirement) { retirement = false; mono = sample; }
+        });
+        mono = 8099;
+        settle();
+        await finished;
+        await turn();
+        assert.equal(signal.aborted, true);
+        assert.equal(f.reads.length, 1);
+        if (kind.startsWith("decision") && Number.isFinite(sample) && sample >= 8099) {
+          assert.equal(f.view().decision, "uncertain");
+        } else if (kind.startsWith("read") && Number.isFinite(sample) && sample >= 8099) {
+          assert.equal(f.view().state, "error");
+        } else {
+          assert.equal(f.view().state, "hidden");
+        }
+      });
+    }
+  }
+});
+
+test("agreement receipt crossing its original expiry during review timer installation cannot publish terms", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(t);
+  f.publish(f.admitted);
+  const schedule = globalThis.setTimeout;
+  let retirement = true;
+  t.mock.method(globalThis, "setTimeout", (fn, ms, ...args) => {
+    if (retirement) { retirement = false; mono = 1100; }
+    return schedule(fn, ms, ...args);
+  });
+  const states = [];
+  const stop = f.owner.subscribe(() => states.push(f.view().state));
+  t.after(stop);
+  f.reads[0].resolve(proposal, Date.now() + 1000);
+  await turn();
+  assert.equal(f.reads[0].signal.aborted, true);
+  assert.equal(f.view().state, "error");
+  assert.deepEqual(states, ["error"]);
 });
 
 test("agreement review rejects a corrupt initial elapsed window before WLT dispatch", async t => {

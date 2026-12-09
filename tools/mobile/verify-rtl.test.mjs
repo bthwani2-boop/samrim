@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { linkSync, mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { linkSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import test from "node:test";
@@ -8,8 +8,8 @@ import { fileURLToPath } from "node:url";
 import { sourceViolations, verifyRtl } from "./verify-rtl.mjs";
 
 const screen = "apps/customer/app/index.tsx";
-const document = "packages/tamagui-config/src/web-document.tsx";
-const entrypoint = 'export { default } from "@bthwani/tamagui-config/web-document";';
+const document = "packages/expo-experience/src/web-document.tsx";
+const entrypoint = 'export { default } from "@bthwani/expo-experience/web-document";';
 const spa = "apps/captain/public/index.html";
 const spaTemplate = '<!doctype html><html lang="ar" dir="rtl"><head><title>Captain</title></head><body><div id="root"></div></body></html>';
 const rootDocument = 'export default function Document(){return <html lang="ar" dir="rtl"><body /></html>;}';
@@ -95,9 +95,9 @@ function fixture(t) {
   };
   for (const app of ["customer", "merchant", "captain"]) mkdirSync(join(root,"apps",app,"app"), { recursive: true });
   for (const app of ["customer", "merchant", "captain"]) put("apps/" + app + "/public/index.html", app === "customer" ? customerTemplate : spaTemplate);
-  for (const pkg of ["design-system","tamagui-config"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
+  for (const pkg of ["design-system","expo-experience"]) mkdirSync(join(root,"packages",pkg,"src"), { recursive: true });
   for (const owner of ["identity","dsh","wlt"]) mkdirSync(join(root,"services",owner,"clients"), { recursive: true });
-  put("packages/tamagui-config/package.json", JSON.stringify({exports:{".":"./src/index.ts"}}));
+  put("packages/expo-experience/package.json", JSON.stringify({exports:{".":"./src/index.ts"}}));
   return {root,put};
 }
 
@@ -106,12 +106,12 @@ test("source inventory covers all authored app and shared rendering formats but 
   put("apps/customer/app/index.tsx", "export default function Screen(){return null;}");
   put("apps/merchant/src/build/layout.mts", 'I18nManager.forceRTL(false);');
   put("apps/captain/src/features/dispatch/layout.MJS", 'I18nManager.allowRTL(false);');
-  put("packages/tamagui-config/src/shared.tsx", 'import {LocaleProvider} from "expo-router";');
+  put("packages/expo-experience/src/shared.tsx", 'import {LocaleProvider} from "expo-router";');
   put("packages/design-system/src/shared.ts", 'document.documentElement.dir="ltr";');
   put("apps/customer/src/features/layout.test.mjs", 'I18nManager.forceRTL(true);');
   const result=verifyRtl(root);
   assert.equal(result.filesChecked,8);
-  for (const name of ["src/build/layout.mts","layout.MJS","tamagui-config/src/shared.tsx","design-system/src/shared.ts"]) {
+  for (const name of ["src/build/layout.mts","layout.MJS","expo-experience/src/shared.tsx","design-system/src/shared.ts"]) {
     assert.ok(result.issues.some(issue=>issue.includes(name)),name);
   }
   assert.equal(result.issues.length,4);
@@ -152,7 +152,7 @@ test("RTL inventory rejects missing and redirected shared source and service cli
 
 test("the retired document export and implementation cannot return", t => {
   const {root,put}=fixture(t);
-  put("packages/tamagui-config/package.json", JSON.stringify({exports:{"./web-document":"./src/alternate.tsx"}}));
+  put("packages/expo-experience/package.json", JSON.stringify({exports:{"./web-document":"./src/alternate.tsx"}}));
   put(document, rootDocument);
   const {issues}=verifyRtl(root);
   assert.ok(issues.some(issue=>issue.includes("retired Expo server document export")));
@@ -184,6 +184,54 @@ test("operational native SPAs retain Arabic RTL and reject retired server docume
     rmSync(join(root,file));
     assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)));
     put(file,template);
+  }
+});
+
+test("every authored SPA shell rejects competing root, direction and executable authorities", t => {
+  const {root,put}=fixture(t);
+  for (const app of ["customer", "merchant", "captain"]) {
+    const file = "apps/" + app + "/public/index.html";
+    const template = app === "customer" ? customerTemplate : spaTemplate;
+    const variants = [
+      template.replace('id="root"', 'id="root" dir="ltr"'),
+      template.replace('id="root"', 'id="root" lang="en"'),
+      template.replace('id="root"', 'id="root" style="direction:ltr"'),
+      template.replace('id="root"', 'id="root" onclick="this.dir=\'ltr\'"'),
+      template.replace('<body>', '<body onload="document.dir=\'ltr\'">'),
+      template.replace('<head>', '<head dir="ltr">'),
+      template.replace('<div id="root"></div>', '<section><div id="root"></div></section><div id="root"></div>'),
+      template.replace('<div id="root"></div>', '<noscript><div id="root"></div></noscript><div id="root"></div>'),
+      template.replace('</head>', '<script>document.documentElement.dir="ltr"</script></head>'),
+      template.replace('</head>', '<script src="/alternate.js"></script></head>'),
+      template.replace('</head>', '<style>#root{direction:ltr}</style></head>'),
+      template.replace('</head>', '<style id="expo-reset">#root{direction:ltr}</style></head>'),
+      template.replace('</head>', '<link rel="stylesheet" href="/alternate.css"></head>'),
+      template.replace('</head>', '<meta http-equiv="refresh" content="0;url=/alternate"></head>'),
+      template.replace('</head>', '<meta name="description" content="text" onload="document.dir=\'ltr\'"></head>'),
+    ];
+    for (const value of variants) {
+      put(file,value);
+      assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(file)),value);
+    }
+    put(file,template.replace('</head>','<link rel="manifest" href="/manifest.json"><link rel="icon" href="/favicon.ico"></head>')
+      .replace('<body>', '<body><noscript> يجب تفعيل JavaScript لتشغيل التطبيق. </noscript>'));
+    assert.deepEqual(verifyRtl(root).issues,[]);
+  }
+});
+
+test("native Expo reset is admitted but modified and duplicate style owners are refused", t => {
+  const {root,put}=fixture(t);
+  const appRoot = fileURLToPath(new URL("../../apps/captain/public/index.html", import.meta.url));
+  const nativeShell = readFileSync(appRoot,"utf8");
+  put(spa,nativeShell);
+  assert.deepEqual(verifyRtl(root).issues,[]);
+  for (const changed of [
+    nativeShell.replace("</style>", "#root { direction: ltr; }</style>"),
+    nativeShell.replace("</head>", '<style id="other">body{direction:ltr}</style></head>'),
+    nativeShell.replace("</style>", '</style><link rel="stylesheet" href="/other.css">'),
+  ]) {
+    put(spa,changed);
+    assert.ok(verifyRtl(root).issues.some(issue=>issue.includes(spa)));
   }
 });
 

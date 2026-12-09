@@ -40,57 +40,53 @@ function refusalOperation(path: string, method: Method): IdentityOperation | und
   return undefined;
 }
 
-/** One owner refusal boundary. A status is not a receipt until the generated
- * operation and exact JSON error agree. Unknown, malformed and contradictory
- * responses never establish a command rejection or a retired session. */
-export function confirmedOwnerError(path: string, method: Method, status: number, value: unknown, contextBound: boolean): string | undefined {
+/** Resolve the owner refusal contract before acquiring a response body.
+ * The same exact code set admits the receipt; an empty set has no evidence
+ * to read. Status alone never establishes a command rejection. */
+export function ownerRefusal(path: string, method: Method, status: number, contextBound: boolean): ((value: unknown) => string | undefined) | undefined {
   const operation = refusalOperation(path, method);
-  const failure = captureJsonRecord(value, ["error"]);
-  if (!operation || operation === "getIdentityDevelopmentHealth" ||
-      !failure || typeof failure.error !== "string") return undefined;
-  const code = failure.error;
+  if (!operation || operation === "getIdentityDevelopmentHealth") return undefined;
   const is = (...names: IdentityOperation[]) => names.includes(operation);
   const browserFamily = is("getBrowserSession", "renewBrowserSession", "revokeBrowserSession", "getBrowserOperatorAccess", "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission");
   const persistentContext = contextBound && is("revokePersistentIdentitySession", "rotatePersistentIdentitySession");
+  const codes: string[] = [];
   switch (status) {
     case 400:
-      return code === "INVALID_REQUEST" ? code : undefined;
+      codes.push("INVALID_REQUEST");
+      break;
     case 401:
-      return code === "UNAUTHORIZED" && !is("issueCustomerPhoneChallenge") ? code : undefined;
+      if (!is("issueCustomerPhoneChallenge")) codes.push("UNAUTHORIZED");
+      break;
     case 403:
-      switch (code) {
-        case "FORBIDDEN": return code;
-        case "VERIFICATION_REQUIRED":
-          return is("admitVerifiedCurrentCustomerAsMerchant", "resumeVerifiedCurrentCustomerMerchantSession",
-            "admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "MERCHANT_NOT_ACTIVE":
-          return is("resumeVerifiedCurrentCustomerMerchantSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "CAPTAIN_NOT_APPROVED":
-          return is("admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        case "CAPTAIN_NOT_ACTIVE":
-          return is("resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession") ? code : undefined;
-        default: return undefined;
-      }
+      codes.push("FORBIDDEN");
+      if (is("admitVerifiedCurrentCustomerAsMerchant", "resumeVerifiedCurrentCustomerMerchantSession",
+        "admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession")) codes.push("VERIFICATION_REQUIRED");
+      if (is("resumeVerifiedCurrentCustomerMerchantSession", "verifyBrowserPhoneSession")) codes.push("MERCHANT_NOT_ACTIVE");
+      if (is("admitVerifiedCustomerAsApprovedCaptain", "resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession")) codes.push("CAPTAIN_NOT_APPROVED");
+      if (is("resumeApprovedCaptainRoleSession", "verifyBrowserPhoneSession")) codes.push("CAPTAIN_NOT_ACTIVE");
+      break;
     case 404:
-      return code === "NOT_FOUND" && is("getEffectiveOperatorPermission", "reviewOriginalOperatorPermissions", "manageOriginalOperatorPermission", "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission") ? code : undefined;
+      if (is("getEffectiveOperatorPermission", "reviewOriginalOperatorPermissions", "manageOriginalOperatorPermission",
+        "reviewBrowserOriginalOperatorPermissions", "manageBrowserOriginalOperatorPermission")) codes.push("NOT_FOUND");
+      break;
     case 409:
-      switch (code) {
-        case "SESSION_CONTEXT_CHANGED":
-          return browserFamily || persistentContext || (contextBound && is("issueBrowserOwnerGrant")) ? code : undefined;
-        case "SIGN_OUT_REQUIRED":
-          return is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey", "beginBrowserOperatorBootstrap", "finishBrowserOperatorBootstrap", "beginBrowserOperatorRecovery", "finishBrowserOperatorRecovery") ? code : undefined;
-        case "ALREADY_PROVISIONED":
-          return is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain") ? code : undefined;
-        case "CONFLICT":
-          return is("manageOriginalOperatorPermission", "manageBrowserOriginalOperatorPermission", "establishPersistentIdentitySession", "rotatePersistentIdentitySession",
-            "verifyBrowserPhoneSession", "renewBrowserSession", "revokeBrowserSession") ? code : undefined;
-        default: return undefined;
-      }
+      if (browserFamily || persistentContext || (contextBound && is("issueBrowserOwnerGrant"))) codes.push("SESSION_CONTEXT_CHANGED");
+      if (is("verifyBrowserPhoneSession", "beginBrowserOperatorPasskey", "finishBrowserOperatorPasskey",
+        "beginBrowserOperatorBootstrap", "finishBrowserOperatorBootstrap", "beginBrowserOperatorRecovery", "finishBrowserOperatorRecovery")) codes.push("SIGN_OUT_REQUIRED");
+      if (is("admitVerifiedCurrentCustomerAsMerchant", "admitVerifiedCustomerAsApprovedCaptain")) codes.push("ALREADY_PROVISIONED");
+      if (is("manageOriginalOperatorPermission", "manageBrowserOriginalOperatorPermission", "establishPersistentIdentitySession",
+        "rotatePersistentIdentitySession", "verifyBrowserPhoneSession", "renewBrowserSession", "revokeBrowserSession")) codes.push("CONFLICT");
+      break;
     case 429:
-      return code === "PHONE_CHALLENGE_LIMIT" && is("issueCustomerPhoneChallenge") ? code : undefined;
+      if (is("issueCustomerPhoneChallenge")) codes.push("PHONE_CHALLENGE_LIMIT");
+      break;
     case 503:
-      return code === "OWNER_UNAVAILABLE" ? code : undefined;
-    default:
-      return undefined;
+      codes.push("OWNER_UNAVAILABLE");
+      break;
   }
+  if (codes.length === 0) return undefined;
+  return (value) => {
+    const failure = captureJsonRecord(value, ["error"]);
+    return failure && typeof failure.error === "string" && codes.includes(failure.error) ? failure.error : undefined;
+  };
 }

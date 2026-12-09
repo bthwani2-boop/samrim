@@ -26,7 +26,7 @@ type ownerGrantOperation struct {
 	destination string
 	id          string
 	roles       []string
-	permission  string // exact current Operator permission; empty for participant operations
+	permissions []string // all current Operator permissions; empty for participant operations
 }
 
 func ownerOperationFrom(headers http.Header) (ownerGrantOperation, bool) {
@@ -105,11 +105,7 @@ func (h *browserSessionHTTP) issueOwnerGrant(w http.ResponseWriter, ctx context.
 		return
 	}
 	if scope.role == "operator" {
-		if operation.permission == "" {
-			browserFailure(w, ErrForbidden)
-			return
-		}
-		permission, err := h.owner.LookupPermission(ctx, *credentials.access, operation.permission)
+		permission, err := h.owner.LookupPermissions(ctx, *credentials.access, operation.permissions)
 		if err != nil {
 			browserFailure(w, err)
 			return
@@ -195,11 +191,7 @@ func (h *browserSessionHTTP) resolveOwnerGrant(w http.ResponseWriter, r *http.Re
 		return
 	}
 	if role == "operator" {
-		if operation.permission == "" {
-			browserFailure(w, ErrForbidden)
-			return
-		}
-		permission, err := h.owner.LookupPermission(ctx, digest, operation.permission)
+		permission, err := h.owner.LookupPermissions(ctx, digest, operation.permissions)
 		if errors.Is(err, ErrUnauthorized) {
 			deny()
 			return

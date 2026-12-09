@@ -1,5 +1,5 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import AppearancePreferences from "@bthwani/expo-experience/appearance-preferences";
 import { type Href, Link } from "expo-router";
 import { Pressable, ScrollView, Text } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";

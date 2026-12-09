@@ -1,0 +1,353 @@
+paths:
+  /v1/stores/{storeID}/captain-invitations:
+    post:
+      operationId: inviteMerchantStoreCaptain
+      summary: Invite a Captain to affiliate with a Store
+      description: DSH verifies the current Identity Merchant and Store authority and issues an immutable Store-Captain invitation. Platform-suspended or revoked Captains are rejected. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InviteStoreCaptainRequest' }
+      responses:
+        '200':
+          description: Invitation recorded or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/InviteStoreCaptainReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/MembershipConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/store-invitations:
+    get:
+      operationId: listCurrentCaptainStoreInvitations
+      summary: List open unexpired Store affiliation invitations for the verified Captain
+      description: DSH independently verifies the current Identity Captain and returns only open unexpired Store invitations addressed to that Captain.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Open Store invitations for the verified Captain
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaptainStoreInvitationList' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/store-invitations/{invitationID}/accept:
+    post:
+      operationId: acceptCurrentCaptainStoreInvitation
+      summary: Accept an open Store affiliation invitation
+      description: DSH verifies the current Identity Captain and activates Store affiliation membership. Platform-suspended or revoked Captains are rejected. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: invitationID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/MembershipIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InvitationDecisionRequest' }
+      responses:
+        '200':
+          description: Invitation accepted or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/AcceptStoreInvitationReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/MembershipConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/store-invitations/{invitationID}/decline:
+    post:
+      operationId: declineCurrentCaptainStoreInvitation
+      summary: Decline an open Store affiliation invitation
+      description: DSH verifies the current Identity Captain and durably declines the invitation. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: invitationID
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/MembershipIdentifier' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/InvitationDecisionRequest' }
+      responses:
+        '200':
+          description: Invitation declined or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/DeclineStoreInvitationReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/MembershipConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/store-memberships:
+    get:
+      operationId: listCurrentCaptainStoreMemberships
+      summary: List active Store-affiliated Captain memberships for the verified Captain
+      description: DSH verifies the current Identity Captain and returns active Store affiliations owned by that Captain.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Active Store memberships for the verified Captain
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/CaptainStoreMembershipList' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/captains/me/store-memberships/{storeID}/leave:
+    post:
+      operationId: leaveCurrentCaptainStoreMembership
+      summary: Leave a Store affiliation as the verified Captain
+      description: DSH verifies the current Identity Captain and transitions their Store membership to LEFT with optimistic version concurrency check. Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/LeaveStoreMembershipRequest' }
+      responses:
+        '200':
+          description: Store membership left or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/LeaveStoreMembershipReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/MembershipConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+  /v1/stores/{storeID}/captain-memberships/{captainActorId}:
+    patch:
+      operationId: changeMerchantStoreCaptainMembership
+      summary: Suspend, restore, or remove a Store-affiliated Captain membership
+      description: DSH verifies the current Identity Merchant and Store authority and applies an audited versioned membership transition (ACTIVE, SUSPENDED, or REMOVED). Exact operation replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        - name: captainActorId
+          in: path
+          required: true
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainStandingPathActorId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/ChangeStoreCaptainMembershipRequest' }
+      responses:
+        '200':
+          description: Membership updated or exact operation replayed
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/ChangeStoreCaptainMembershipReceipt' }
+        '400': { $ref: '../dsh.openapi.yaml#/components/responses/Invalid' }
+        '401': { $ref: '../dsh.openapi.yaml#/components/responses/Unauthorized' }
+        '403': { $ref: '../dsh.openapi.yaml#/components/responses/Forbidden' }
+        '405': { $ref: '#/components/responses/MethodNotAllowed' }
+        '409': { $ref: '#/components/responses/MembershipConflict' }
+        '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+
+components:
+  responses:
+    MethodNotAllowed:
+      description: Unsupported HTTP method for this store-captain membership resource
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, const: METHOD_NOT_ALLOWED }
+    MembershipConflict:
+      description: Membership version conflict, invalid transition, expired invitation, or idempotency conflict
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [error]
+            properties:
+              error: { type: string, enum: [MEMBERSHIP_CONFLICT] }
+  schemas:
+    MembershipIdentifier:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{8,128}$'
+    InviteStoreCaptainRequest:
+      type: object
+      additionalProperties: false
+      required: [invitationId, captainActorId, operationId, labelName, expiresAt]
+      properties:
+        invitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        captainActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        operationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        labelName: { type: string, minLength: 2, maxLength: 100 }
+        expiresAt: { type: string, format: date-time }
+    InviteStoreCaptainReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, invitationId, captainActorId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        invitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        captainActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        state: { type: string, enum: [INVITED, REPLAYED] }
+    CaptainStoreInvitation:
+      type: object
+      additionalProperties: false
+      required: [invitationId, storeId, invitedByActorId, labelName, invitedAt, expiresAt]
+      properties:
+        invitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        invitedByActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        labelName: { type: string, minLength: 2, maxLength: 100 }
+        invitedAt: { type: string, format: date-time }
+        expiresAt: { type: string, format: date-time }
+    CaptainStoreInvitationList:
+      type: object
+      additionalProperties: false
+      required: [actorId, items]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/CaptainStoreInvitation' }
+    InvitationDecisionRequest:
+      type: object
+      additionalProperties: false
+      required: [operationId]
+      properties:
+        operationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+    AcceptStoreInvitationReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, invitationId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        invitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        state: { type: string, enum: [ACCEPTED, REPLAYED] }
+    DeclineStoreInvitationReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, invitationId, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        invitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        state: { type: string, enum: [DECLINED, REPLAYED] }
+    CaptainStoreMembership:
+      type: object
+      additionalProperties: false
+      required: [storeId, captainActorId, status, version, sourceInvitationId, updatedAt]
+      properties:
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        captainActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        status: { type: string, enum: [ACTIVE] }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        sourceInvitationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        updatedAt: { type: string, format: date-time }
+    CaptainStoreMembershipList:
+      type: object
+      additionalProperties: false
+      required: [actorId, items]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '#/components/schemas/CaptainStoreMembership' }
+    LeaveStoreMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, operationId, reason]
+      properties:
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        operationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    LeaveStoreMembershipReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, status, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        status: { type: string, const: LEFT }
+        state: { type: string, enum: [LEFT, REPLAYED] }
+    ChangeStoreCaptainMembershipRequest:
+      type: object
+      additionalProperties: false
+      required: [expectedVersion, newStatus, operationId, reason]
+      properties:
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        newStatus: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED] }
+        operationId: { $ref: '#/components/schemas/MembershipIdentifier' }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    ChangeStoreCaptainMembershipReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, storeId, captainActorId, newStatus, state]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        captainActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        newStatus: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED] }
+        state: { type: string, enum: [ACTIVE, SUSPENDED, REMOVED, REPLAYED] }

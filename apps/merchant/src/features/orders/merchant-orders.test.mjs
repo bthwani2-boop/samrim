@@ -7,7 +7,7 @@ import { createMerchantOrders } from "./merchant-orders.ts";
 const id = "order-" + "a".repeat(32);
 const other = "order-" + "b".repeat(32);
 const firstTarget = { kind: "list" };
-const secondTarget = { kind: "list", after: id, previous: firstTarget };
+const secondTarget = { kind: "list", after: { orderId: id, storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" }, previous: firstTarget };
 function fixture() {
   const session = { actorId: "actor-a", role: "merchant", sessionExpiresAt: new Date(Date.now() + 120000).toISOString() };
   const admitted = { foreground: true, enabled: true, busy: false, visit: {}, session,
@@ -17,12 +17,12 @@ function fixture() {
   const source = { getSnapshot: () => state, subscribe(listener) { listeners.add(listener); return () => listeners.delete(listener); } };
   const calls = [];
   const owner = createMerchantOrders("actor-a", "store-a", (target, signal, receipt) =>
-    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve, reject })));
+    new Promise((resolve, reject) => calls.push({ target, signal, receipt, resolve: (value, expiresAt = Date.parse(receipt.sessionExpiresAt)) => resolve({ value, expiresAt }), reject })));
   const close = owner.bindWorkspace(source);
   return { owner, calls, admitted, close, listeners, source, silent(next) { state = next; }, publish(next) { state = next; for (const notify of [...listeners]) notify(); } };
 }
 const page = (orders = [id], cursor = id) => ({ kind: "list", page: {
-  actorId: "actor-a", storeId: "store-a", orders: orders.map(orderId => ({ orderId, storeId: "store-a", confirmedAt: "2026-12-03T00:00:00Z" })),
+  actorId: "actor-a", storeId: "store-a", orders: orders.map(orderId => ({ orderId, storeId: "store-a", confirmedAt: orderId === other ? "2026-12-02T23:59:59Z" : "2026-12-03T00:00:00Z" })),
   ...(cursor ? { nextCursor: cursor } : {}),
 } });
 const detail = (orderId = id) => ({ kind: "detail", preparation: {
@@ -59,7 +59,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   f.publish(admitted);
   calls[0].resolve(page()); await settle();
   owner.lookup(owner.getSnapshot(), other);
-  calls[1].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  calls[1].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "unavailable", target: { kind: "detail", orderId: other, returnTo: firstTarget }, notFound: true });
   owner.back(owner.getSnapshot());
   calls[2].resolve(page()); await settle();
@@ -71,7 +71,7 @@ test("lookup distinguishes the owner's scoped miss from outage and conceals revo
   assert.deepEqual(calls[4].target, { kind: "detail", orderId: other, returnTo: firstTarget });
   f.publish({ ...admitted, foreground: false });
   assert.equal(calls[4].signal.aborted, true);
-  calls[4].reject(new DshPublicError(404, "NOT_FOUND")); await settle();
+  calls[4].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
   assert.deepEqual(owner.getSnapshot(), { kind: "hidden" });
 });
 
@@ -446,4 +446,130 @@ test("orders reject a corrupt initial elapsed window before DSH dispatch", async
   await settle();
   assert.equal(f.calls.length, 0);
   assert.notEqual(f.owner.getSnapshot().kind, "ready");
+});
+
+test("order settlement rechecks original elapsed lifetime after transport retirement", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite"]) {
+    for (const outcome of ["page", "detail", "miss"]) {
+      await t.test(invalidation + ":" + outcome, async t => {
+        let mono = 100;
+        t.mock.method(performance, "now", () => mono);
+        const f = fixture(); t.after(f.close);
+        f.publish(f.admitted);
+        if (outcome !== "page") {
+          f.calls[0].resolve(page()); await settle();
+          f.owner.lookup(f.owner.getSnapshot(), other);
+        }
+        const call = f.calls.at(-1);
+        call.signal.addEventListener("abort", () => {
+          mono = invalidation === "elapsed" ? 20100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        if (outcome === "miss") call.reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt)));
+        else call.resolve(outcome === "page" ? page() : detail(other));
+        await settle();
+        const result = f.owner.getSnapshot();
+        assert.notEqual(result.kind, "ready");
+        assert.equal(result.notFound, undefined);
+        assert.equal(call.signal.aborted, true);
+      });
+    }
+  }
+});
+
+
+test("order projection cannot outlive a shorter native receipt", async t => {
+  let mono = 100;
+  t.mock.method(performance, "now", () => mono);
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page(), Date.now() + 1000);
+  await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  mono += 1001;
+  assert.equal(f.owner.getSnapshot().kind, "hidden");
+});
+
+
+test("order receipt and scoped absence survive neither shortening nor a changed visit during retirement", async t => {
+  for (const kind of ["shorter-receipt", "shorter-session", "withdrawn", "replacement", "absence-expired"]) {
+    await t.test(kind, async t => {
+      let mono = 100;
+      const start = Date.parse("2026-12-01T00:00:00Z");
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+      t.mock.method(performance, "now", () => mono);
+      const f = fixture(); t.after(f.close);
+      f.publish(f.admitted);
+      if (kind === "absence-expired") {
+        f.calls[0].resolve(page()); await settle();
+        f.owner.lookup(f.owner.getSnapshot(), other);
+        f.calls[1].reject(new DshPublicError(404, "NOT_FOUND", Date.parse(f.admitted.session.sessionExpiresAt))); await settle();
+        assert.equal(f.owner.getSnapshot().notFound, true);
+        const session = { ...f.admitted.session, sessionExpiresAt: new Date(start + 1000).toISOString() };
+        f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+        mono += 1001;
+        assert.equal(f.owner.getSnapshot().kind, "hidden");
+        return;
+      }
+      f.calls[0].signal.addEventListener("abort", () => {
+        if (kind === "shorter-receipt") mono += 1001;
+        else if (kind === "shorter-session") {
+          const session = { ...f.admitted.session, sessionExpiresAt: new Date(start + 1000).toISOString() };
+          f.publish({ ...f.admitted, session, standing: { ...f.admitted.standing, session } });
+          mono += 1001;
+        } else if (kind === "withdrawn") f.publish({ ...f.admitted, foreground: false });
+        else f.publish({ ...f.admitted, visit: {} });
+      });
+      f.calls[0].resolve(page(), kind === "shorter-receipt" ? start + 1000 : start + 120000);
+      await settle();
+      assert.notEqual(f.owner.getSnapshot().kind, "ready");
+      if (kind === "replacement") {
+        assert.equal(f.calls.length, 2);
+        f.calls[1].resolve(page([], null)); await settle();
+        assert.equal(f.owner.getSnapshot().content.page.orders.length, 0);
+      }
+    });
+  }
+});
+
+
+test("only a settled scoped miss can survive, and only for its original shorter receipt", async t => {
+  for (const bound of ["unsettled", "short", "expired", "invalid"]) {
+    await t.test(bound, async t => {
+      let mono = 100;
+      const start = Date.parse("2026-12-07T00:00:00Z");
+      t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: start });
+      t.mock.method(performance, "now", () => mono);
+      const f = fixture(); t.after(f.close);
+      f.publish(f.admitted);
+      f.calls[0].resolve(page()); await settle();
+      f.owner.lookup(f.owner.getSnapshot(), other);
+      f.calls[1].reject(new DshPublicError(404, "NOT_FOUND", bound === "unsettled" ? undefined : bound === "short" ? start + 1000 : bound === "expired" ? start : NaN));
+      await settle();
+      if (bound === "short") {
+        assert.equal(f.owner.getSnapshot().notFound, true);
+        mono += 1001;
+        assert.equal(f.owner.getSnapshot().kind, "hidden");
+      } else assert.equal(f.owner.getSnapshot().notFound, undefined);
+    });
+  }
+});
+
+test("Merchant continuation refuses an owner page crossing its exact prior confirmation boundary and can retry", async t => {
+  const f = fixture(); t.after(f.close);
+  f.publish(f.admitted);
+  f.calls[0].resolve(page()); await settle();
+  f.owner.next(f.owner.getSnapshot());
+  const crossing = page([other], null);
+  crossing.page.orders[0].confirmedAt = "2026-12-03T00:00:00Z";
+  f.calls[1].resolve(crossing); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+  f.owner.refresh();
+  const duplicate = page([id], null);
+  duplicate.page.orders[0].confirmedAt = "2026-12-02T23:59:59Z";
+  f.calls[2].resolve(duplicate); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "unavailable");
+  f.owner.refresh();
+  f.calls[3].resolve(page([other], null)); await settle();
+  assert.equal(f.owner.getSnapshot().kind, "ready");
+  assert.equal(f.owner.getSnapshot().content.page.orders[0].orderId, other);
 });

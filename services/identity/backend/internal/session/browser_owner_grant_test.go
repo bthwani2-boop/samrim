@@ -2,6 +2,7 @@ package session
 
 import (
 	"net/http"
+	"slices"
 	"strings"
 	"testing"
 	"time"
@@ -62,6 +63,8 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"getCurrentCustomerOrderPaymentAllocation", []string{"customer"}},
 		{"getCurrentCaptainPersonalFundingBalance", []string{"captain"}},
 		{"listCurrentCaptainPersonalFundingTransactions", []string{"captain"}},
+		{"getCurrentCaptainCodCoverage", []string{"captain"}},
+		{"getCurrentCaptainCodHold", []string{"captain"}},
 		{"getCityStoreOperationalPolicy", []string{"operator"}},
 		{"replaceCityStoreOperationalPolicy", []string{"operator"}},
 		{"listCityStoreOperationalPolicyHistory", []string{"operator"}},
@@ -70,10 +73,15 @@ func TestOwnerGrantSealing(t *testing.T) {
 		{"previewCityDeliveryPolicy", []string{"operator"}},
 		{"getCityFulfillmentPolicy", []string{"operator"}},
 		{"replaceCityFulfillmentPolicy", []string{"operator"}},
+		{"readOrderStageTarget", []string{"operator"}},
 		{"getOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"changeOperatorStoreRegistrationPolicy", []string{"operator"}},
 		{"listOperatorStoreRegistrationPolicyHistory", []string{"operator"}},
 		{"getCurrentCaptainStanding", []string{"captain"}},
+		{"getCurrentCaptainActiveAssignment", []string{"captain"}},
+		{"listCurrentCaptainDispatchOffers", []string{"captain"}},
+		{"acceptCurrentCaptainDispatchOffer", []string{"captain"}},
+		{"declineCurrentCaptainDispatchOffer", []string{"captain"}},
 		{"listOperatorStorePublicationReview", []string{"operator"}},
 		{"listOperatorCaptainInterest", []string{"operator"}},
 		{"markOperatorCaptainInterestContacted", []string{"operator"}},
@@ -214,7 +222,7 @@ func TestCustomerOrderOwnerGrantPurposes(t *testing.T) {
 		}
 		for _, role := range []string{"captain", "merchant", "operator"} {
 			if operation == "readOrderPreparation" && role == "operator" {
-				if admitted.permission != "operations" {
+				if !slices.Equal(admitted.permissions, []string{"operations"}) {
 					t.Fatal("preparation must require Operations")
 				}
 				operator, allowed := admitted.purpose(role)
@@ -257,21 +265,21 @@ func TestCustomerOrderOwnerGrantPurposes(t *testing.T) {
 
 func TestOperatorOwnerGrantPermissionBinding(t *testing.T) {
 	for _, op := range []string{"listCompanyEmployees", "registerCompanyEmployee", "getCompanyEmployee", "changeCompanyEmployeeProfile", "listCompanyEmployeeProfileChanges", "getCompanyEmployeeRegistrationAudit"} {
-		if grantOperation(t, op).permission != "hr" {
+		if !slices.Equal(grantOperation(t, op).permissions, []string{"hr"}) {
 			t.Fatal("wrong company employee grant permission", op)
 		}
 	}
 	for _, op := range []string{"getOperatorCommercialAgreementReview", "recordIsolatedFinanceAgreementProposal", "recordIsolatedFinanceAgreementDecision", "getOperatorStoreFinancialStanding"} {
-		if grantOperation(t, op).permission != "finance" {
+		if !slices.Equal(grantOperation(t, op).permissions, []string{"finance"}) {
 			t.Fatal("wrong finance permission", op)
 		}
 	}
 	for _, op := range []string{"listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"} {
-		if grantOperation(t, op).permission != "operations" {
+		if !slices.Equal(grantOperation(t, op).permissions, []string{"operations"}) {
 			t.Fatal("wrong Captain review permission", op)
 		}
 	}
-	if grantOperation(t, "listMerchantEmployees").permission != "" {
+	if len(grantOperation(t, "listMerchantEmployees").permissions) != 0 {
 		t.Fatal("merchant must not acquire operator scope")
 	}
 }
@@ -279,16 +287,23 @@ func TestOperatorOwnerGrantPermissionBinding(t *testing.T) {
 func TestOperatorCatalogGrantPurpose(t *testing.T) {
 	for _, op := range []string{"listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft"} {
 		grant := grantOperation(t, op)
-		if grant.permission != "catalog" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+		if !slices.Equal(grant.permissions, []string{"catalog"}) || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatal("invalid catalog authority", op)
 		}
 	}
 }
 
 func TestOperatorPolicyGrantPurpose(t *testing.T) {
-	for _, op := range []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"} {
+	for _, op := range []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"} {
 		grant := grantOperation(t, op)
-		if grant.permission != "platform_policies" || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+		want := []string{"platform_policies"}
+		switch op {
+		case "replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget":
+			want = append(want, "operations")
+		case "changeOperatorStoreRegistrationPolicy":
+			want = append(want, "merchant")
+		}
+		if !slices.Equal(grant.permissions, want) || grant.destination != "dsh" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatalf("invalid policy grant %s: %+v", op, grant)
 		}
 	}
@@ -297,7 +312,7 @@ func TestOperatorPolicyGrantPurpose(t *testing.T) {
 func TestOperatorCaptainInterestGrantPurpose(t *testing.T) {
 	for _, op := range []string{"listOperatorCaptainInterest", "markOperatorCaptainInterestContacted"} {
 		grant := grantOperation(t, op)
-		if grant.destination != "dsh" || grant.permission != "operations" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+		if grant.destination != "dsh" || !slices.Equal(grant.permissions, []string{"operations"}) || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 			t.Fatal("invalid Captain interest scope", op)
 		}
 	}
@@ -305,7 +320,7 @@ func TestOperatorCaptainInterestGrantPurpose(t *testing.T) {
 
 func TestOperatorPublicationGrantPurpose(t *testing.T) {
 	grant := grantOperation(t, "listOperatorStorePublicationReview")
-	if grant.destination != "dsh" || grant.permission != "merchant" || len(grant.roles) != 1 || grant.roles[0] != "operator" {
+	if grant.destination != "dsh" || !slices.Equal(grant.permissions, []string{"merchant"}) || len(grant.roles) != 1 || grant.roles[0] != "operator" {
 		t.Fatal("publication review must retain exact merchant permission", grant)
 	}
 }

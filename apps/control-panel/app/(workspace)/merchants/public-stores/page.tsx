@@ -1,9 +1,9 @@
-"use client";
-
 import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import Link from "next/link";
+import { useMemo } from "react";
+import { Link } from "react-router";
 import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -19,14 +19,14 @@ const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
 
 async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // The layout gate alone is not an authorization check for parallel RSC rendering.
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="المتاجر المنشورة" description="يتطلب هذا العرض صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
-  const scope = parsePublicStoreBrowse(await searchParams);
+  const scope = parsePublicStoreBrowse(searchParams);
   const owner = dshDevelopmentBrowserOrigin;
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
@@ -93,7 +93,7 @@ async function load({
       {!scope?.city && !error ? <p role="status">حدد مدينة لقراءة متاجرها من DSH.</p> : null}
       {verticalsError ? <p role="status">{verticalsError}</p> : null}
       {error ? <p role="alert">{error}</p> : null}
-      {error && scope?.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+      {error && scope?.cursor ? <Link to={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
         العودة إلى أول صفحة
       </Link> : null}
       {page && scope ? (
@@ -104,7 +104,7 @@ async function load({
               {page.items.map(store => (
                 <li key={store.id} className={styles.sectionCard}>
                   <strong>{store.name}</strong>
-                  <Link prefetch={false} href={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
+                  <Link to={publicStoreDetailHref(store.id, { city: scope.city, query: scope.query, vertical: scope.vertical })}>
                     عرض التفاصيل والعروض المنشورة
                   </Link>
                   <span>المدينة: {store.cityId} — القطاع: {store.verticalId}</span>
@@ -115,10 +115,10 @@ async function load({
             </ul>
           )}
           <nav aria-label="صفحات المتاجر" style={{ display: "flex", gap: "1rem", marginBlock: "1rem" }}>
-            {scope.cursor ? <Link prefetch={false} href={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
+            {scope.cursor ? <Link to={publicStorePageHref({ city: scope.city, query: scope.query, vertical: scope.vertical })}>
               العودة إلى أول صفحة
             </Link> : null}
-            {page.nextCursor ? <Link prefetch={false} href={publicStorePageHref({
+            {page.nextCursor ? <Link to={publicStorePageHref({
               city: scope.city, query: scope.query, vertical: scope.vertical, cursor: page.nextCursor,
             })}>عرض الصفحة التالية</Link> : null}
           </nav>
@@ -128,4 +128,4 @@ async function load({
   );
 }
 
-export default function PublicStoresMonitor(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function PublicStoresMonitor() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

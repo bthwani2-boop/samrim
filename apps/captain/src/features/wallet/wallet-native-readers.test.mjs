@@ -4,9 +4,9 @@ import { createNativeCaptainWalletReaders } from "./wallet-native-readers.ts";
 
 const nativeSession = () => ({ actorId: "captain-a", role: "captain", sessionExpiresAt: new Date(Date.now() + 60000).toISOString() });
 const standing = { actorId: "captain-a", version: 3, status: "APPROVED" };
-const balance = () => ({ actorId: standing.actorId, currency: "YER", postedPersonalFundingYer: "9223372036854775808" });
+const coverage = () => ({ actorId: standing.actorId, currency: "YER", postedPersonalFundingYer: "9223372036854775808", activeCodHoldYer: "300", debitedCodYer: "200", availableCodCoverYer: "9223372036854775308" });
 const history = () => ({ actorId: standing.actorId, currency: "YER", items: [], hasMore: false, nextCursor: null });
-const wallet = () => ({ actorId: standing.actorId, balance: balance(), history: history() });
+const wallet = () => ({ actorId: standing.actorId, coverage: coverage(), history: history() });
 const fundingCursor = Buffer.from("2026-12-03T00:00:00Z|funding-0001").toString("base64url");
 
 test("wallet transport rejects absent admitted WLT origin before entering the credential owner", async () => {
@@ -26,10 +26,10 @@ test("wallet transport binds verified Captain context and only the configured WL
   const fetch = t.mock.method(globalThis, "fetch", async (url, init) => {
     const path = new URL(String(url)).pathname;
     assert.equal(new URL(String(url)).origin, wltOrigin);
-    assert.ok(["/v1/captains/me/personal-funding", "/v1/captains/me/personal-funding/transactions"].includes(path));
+    assert.ok(["/v1/captains/me/cod-coverage", "/v1/captains/me/personal-funding/transactions"].includes(path));
     assert.equal(init.method, "GET");
     assert.equal(init.headers.Authorization, `Bearer ${credential}`);
-    return Response.json(path.endsWith("/transactions") ? history() : balance(), { headers: { "Cache-Control": "no-store" } });
+    return Response.json(path.endsWith("/transactions") ? history() : coverage(), { headers: { "Cache-Control": "no-store" } });
   });
   const withOwner = async (lifetime, expected, initiating, family, mutation, read) => {
     assert.equal(lifetime, signal);

@@ -7,7 +7,6 @@ import (
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
-	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 )
 
@@ -36,12 +35,7 @@ func readDirectory(ctx context.Context, db *sql.DB, schema string, actor identit
 		return directoryPage{}, err
 	}
 	defer tx.Rollback()
-	if err := admitOrderTransaction(ctx, tx, schema, false); err != nil {
-		return directoryPage{}, err
-	}
-	// Use the existing transaction-local namespace owner. All directory
-	// statements are constant SQL and all selectors are bound values.
-	if err := ownerschema.BindTransaction(ctx, tx, schema); err != nil {
+	if err := bindOrderTransaction(ctx, tx, schema, false); err != nil {
 		return directoryPage{}, err
 	}
 	customer := actor.Role == identityaccess.CustomerRole

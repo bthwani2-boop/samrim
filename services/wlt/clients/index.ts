@@ -3,6 +3,7 @@
 
 export { type AgreementDecisionInput, type AgreementProposalInput, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft } from "./agreement-command-input.ts";
 export { claimAgreementRecovery, isAgreementRecoveryFingerprint } from "./agreement-recovery.ts";
+export { type CaptainCodCoverage, type CaptainCodHold, type CaptainCodHoldReadback, parseCaptainCodCoverage, parseCaptainCodHoldReadback } from "./cod-coverage-readback.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export { WltDecisionError, WltProposalError, WltReadError } from "./errors.ts";
 export { decodeFundingHistoryCursor } from "./funding-cursor.ts";
@@ -16,4 +17,4 @@ export { isolatedNativeWltOrigin, isolatedWltAddress } from "./native-connection
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
 export { resolveWltBrowserOrigin, wltDevelopmentBrowserOrigin } from "./request-admission.ts";
 export { type CaptainPersonalFundingBalance, type CustomerWalletBalance, parseCaptainPersonalFundingBalance, parseCustomerWalletBalance } from "./wallet-balance.ts";
-export { createBrowserWallet, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";
+export { createBrowserWallet, readCurrentCaptainCodCoverage, readCurrentCaptainCodHold, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, readCurrentCustomerOrderPaymentAllocation, readCurrentCustomerWallet, readCurrentCustomerWalletTransactions } from "./wallet-read.ts";

@@ -13,10 +13,11 @@ import (
 )
 
 type fakeIdentity struct {
-	actor            identityaccess.VerifiedActor
-	denied           bool
-	permissionDenied bool
-	permission       string
+	actor                identityaccess.VerifiedActor
+	denied               bool
+	permissionDenied     bool
+	permission           string
+	additionalPermission string
 }
 
 func (x fakeIdentity) ResolveCurrentSession(_ context.Context, _ string) (identityaccess.VerifiedActor, error) {
@@ -26,8 +27,20 @@ func (x fakeIdentity) ResolveCurrentSession(_ context.Context, _ string) (identi
 	return x.actor, nil
 }
 func (x fakeIdentity) RequireOperatorPermission(_ context.Context, _ string, actor, permission string) error {
-	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || x.permission != permission || permission == "" {
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || (x.permission != permission && x.additionalPermission != permission) || permission == "" {
 		return errors.New("denied")
+	}
+	return nil
+}
+
+func (x fakeIdentity) RequireOperatorPermissions(_ context.Context, _, actor string, scopes []string) error {
+	if x.permissionDenied || x.actor.Subject != actor || x.actor.Role != identityaccess.OperatorRole || len(scopes) != 2 || scopes[0] == scopes[1] {
+		return identityaccess.ErrForbidden
+	}
+	for _, scope := range scopes {
+		if scope == "" || (x.permission != scope && x.additionalPermission != scope) {
+			return identityaccess.ErrForbidden
+		}
 	}
 	return nil
 }

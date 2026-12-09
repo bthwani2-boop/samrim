@@ -1,7 +1,7 @@
 "use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { IdentityClientError, isOperatorActorId, type OperatorPermissionRevision } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import styles from "../operator-shell/operator-shell.module.css";
 import { operatorIdentity } from "../session/operator-browser-session";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -10,7 +10,7 @@ import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";
 
 async function load({ actorId }: Readonly<{ actorId: string }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  type Review = { status: "available"; originalActorId: string; permissions: OperatorPermissionRevision[] } | { status: "invalid" | "denied" | "notFound" | "unavailable" };
+  type Review = { status: "available"; originalActorId: string; permissions: readonly OperatorPermissionRevision[] } | { status: "invalid" | "denied" | "notFound" | "unavailable" };
   let review: Review = { status: "invalid" };
   if (!browserAccess.originalOperator) review = { status: "denied" };
   else if (isOperatorActorId(actorId)) {
@@ -30,7 +30,7 @@ async function load({ actorId }: Readonly<{ actorId: string }>, browserAccess: B
   };
   return (
     <main className={styles.workspace}>
-      <Link prefetch={false} href="/access">الوصول والصلاحيات</Link>
+      <Link to="/access">الوصول والصلاحيات</Link>
       <h1>صلاحيات المشغّل</h1>
       {review.status === "available" ? (
         <>

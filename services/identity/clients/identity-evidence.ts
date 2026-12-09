@@ -5,6 +5,7 @@ export interface VerifiedIdentitySession {
   actorId: string;
   role: IdentityRole;
   sessionExpiresAt: string;
+  familyId?: string;
 }
 export interface IssuedRoleSession {
   accessToken: string;
@@ -12,6 +13,10 @@ export interface IssuedRoleSession {
 }
 
 const credential = /^[A-Za-z0-9_-]{42}[AEIMQUYcgkosw048]$/;
+const identityFamily = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export function isIdentityFamilyId(value: unknown): value is string {
+  return typeof value === "string" && identityFamily.test(value);
+}
 export function isIdentityCredential(value: unknown): value is string {
   return typeof value === "string" && value.length === 43 && credential.test(value);
 }
@@ -38,65 +43,93 @@ export function sessionExpiryMilliseconds(value: unknown): number | null {
   return instant + Number(fraction.padEnd(3, "0").slice(0, 3));
 }
 
-/** A browser visit must not regain expired Identity authority when the
- * wall clock moves backwards. Project elapsed monotonic time onto the most
- * recent nondecreasing wall-time anchor. A forward wall correction tightens
- * the bound; an invalid monotonic clock fails closed for this visit.
- * This is a client-side deadline, not a substitute for owner verification. */
-export function createIdentityExpiryClock(): () => number {
-  let anchorWall = Date.now();
-  const sample = createMonotonicClock();
-  let anchorMonotonic = sample();
-  return () => {
-    const wall = Date.now(), monotonic = sample();
-    if (!Number.isFinite(anchorWall) || anchorMonotonic === null ||
-        !Number.isFinite(wall) || monotonic === null) {
-      anchorWall = Infinity;
-      return Infinity;
+/** Each observation is one nondecreasing, permanently retired-on-failure
+ * time source. Capture even caller-supplied sources once: a repaired clock
+ * must not resurrect a rejected receipt or be admitted through composition. */
+const retainedClocks = new WeakMap<() => number, () => number>();
+function retainExpiryClock(source: () => number): () => number {
+  const retained = retainedClocks.get(source);
+  if (retained) return retained;
+  let latest = 0;
+  let retired = false;
+  const read = () => {
+    if (!retired) {
+      try {
+        const value = source();
+        if (Number.isFinite(value) && value >= latest && value <= Number.MAX_SAFE_INTEGER) {
+          latest = value;
+          return latest;
+        }
+      } catch { /* The failed observation is not recoverable. */ }
+      retired = true;
     }
-    const estimated = anchorWall + (monotonic - anchorMonotonic);
-    if (wall > estimated) {
+    return Infinity;
+  };
+  retainedClocks.set(source, read);
+  retainedClocks.set(read, read);
+  return read;
+}
+
+/** Project native monotonic elapsed time onto the latest admitted wall-time
+ * anchor. Legitimate backward wall corrections never extend authority;
+ * invalid clock samples permanently retire this observation. */
+export function createIdentityExpiryClock(): () => number {
+  const sample = createMonotonicClock();
+  function wallTime(): number | null {
+    const wall = Date.now();
+    return Number.isSafeInteger(wall) && wall >= 0 && wall <= 8_640_000_000_000_000 ? wall : null;
+  }
+  let anchorWall: number | null = null;
+  let anchorMonotonic: number | null = null;
+  try {
+    anchorWall = wallTime();
+    anchorMonotonic = sample();
+  } catch { /* An unavailable initial observation remains unavailable. */ }
+  return retainExpiryClock(() => {
+    if (anchorWall === null || anchorMonotonic === null) return Infinity;
+    const wall = wallTime();
+    const monotonic = sample();
+    if (wall === null || monotonic === null) return Infinity;
+    const projected = anchorWall + (monotonic - anchorMonotonic);
+    if (wall > projected) {
       anchorWall = wall;
       anchorMonotonic = monotonic;
       return wall;
     }
-    return estimated;
-  };
+    return projected;
+  });
 }
 
-/** A detached receipt retains one original observation clock. Reusing an
- * admitted receipt must never establish a new wall-time anchor. This clock
- * constrains presentation only; Identity still owns actual authorization. */
+/** A detached receipt retains its original observation, not a renewed wall
+ * anchor. Re-admission may add a narrower independent visit but cannot
+ * mutate an earlier consumer's authority. */
 const sessionClocks = new WeakMap<object, () => number>();
 export function identitySessionClock(session: object, admittedNow?: () => number): () => number {
   let now = sessionClocks.get(session);
   if (!now) {
-    now = admittedNow ?? createIdentityExpiryClock();
+    now = admittedNow === undefined ? createIdentityExpiryClock() : retainExpiryClock(admittedNow);
     sessionClocks.set(session, now);
   }
   return now;
 }
 
-// A derived receipt keeps every contributing observation, without mutating
-// the clock of a prior independent consumer. Flatten repeated compositions
-// so re-admission of the same evidence never builds a recursive clock chain.
+// Compositions share the permanently retained leaf observations. Flatten
+// repeated compositions without discarding a leaf's failure or accumulating
+// recursive clock chains. Each independent receipt keeps its own scope.
 const clockSources = new WeakMap<() => number, readonly (() => number)[]>();
 function combineExpiryClocks(first: () => number, second: () => number): () => number {
-  if (first === second) return first;
+  const incoming = retainExpiryClock(second);
+  if (first === incoming) return first;
   const left = clockSources.get(first) ?? [first];
-  const right = clockSources.get(second) ?? [second];
+  const right = clockSources.get(incoming) ?? [incoming];
   const sources = [...new Set([...left, ...right])];
   if (sources.length === left.length) return first;
-  if (sources.length === right.length) return second;
-  const now = () => {
+  if (sources.length === right.length) return incoming;
+  const now = retainExpiryClock(() => {
     let latest = 0;
-    for (const source of sources) {
-      const value = source();
-      if (!Number.isFinite(value) || value < 0) return Infinity;
-      latest = Math.max(latest, value);
-    }
+    for (const source of sources) latest = Math.max(latest, source());
     return latest;
-  };
+  });
   clockSources.set(now, sources);
   return now;
 }
@@ -127,15 +160,17 @@ export function isIdentityActorId(value: unknown): value is string {
 }
 
 export function sessionFrom(value: unknown, admittedNow?: () => number): VerifiedIdentitySession {
-  const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"]);
+  const session = captureJsonRecord(value, ["actorId", "role", "sessionExpiresAt"], ["familyId"]);
   if (!session ||
       !isIdentityActorId(session.actorId) || typeof session.role !== "string" ||
-      !["customer", "merchant", "captain", "operator"].includes(session.role)) {
+      !["customer", "merchant", "captain", "operator"].includes(session.role) ||
+      (Object.hasOwn(session, "familyId") && !isIdentityFamilyId(session.familyId))) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
   const now = identityReceiptClock(value as object, admittedNow);
   if (!validSessionExpiry(session.sessionExpiresAt, now())) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-  const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"], sessionExpiresAt: session.sessionExpiresAt });
+  const admitted = Object.freeze({ actorId: session.actorId, role: session.role as VerifiedIdentitySession["role"],
+    sessionExpiresAt: session.sessionExpiresAt, ...(session.familyId === undefined ? {} : { familyId: session.familyId as string }) });
   identitySessionClock(admitted, now);
   return admitted;
 }

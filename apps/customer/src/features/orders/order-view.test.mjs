@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
+import { DshPublicError } from "@bthwani/dsh";
+import { IdentityClientError } from "@bthwani/identity";
 import { createOrderView, hiddenOrderView, readOrderDetailTarget } from "./order-view.ts";
 
 test("order feature consumes the canonical presentation owner without a private deadline engine", () => {
@@ -46,6 +48,54 @@ function harness(t, overrides = {}) {
     tick(ms) { t.mock.timers.tick(ms); },
   };
 }
+
+test("order presentation distinguishes contracted session/permission denial from unavailable evidence", async t => {
+  const cases = [
+    [new IdentityClientError(401, "UNAUTHORIZED"), "session-required"],
+    [new DshPublicError(401, "UNAUTHORIZED"), "session-required"],
+    [new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"), "session-required"],
+    [new IdentityClientError(403, "FORBIDDEN"), "denied"],
+    [new DshPublicError(403, "FORBIDDEN"), "denied"],
+    [new IdentityClientError(503, "OWNER_UNAVAILABLE"), "unavailable"],
+    [new DshPublicError(503, "OWNER_UNAVAILABLE"), "unavailable"],
+    [new DshPublicError(401, "UNEXPECTED"), "unavailable"],
+    [Object.assign(new Error("untrusted"), { status: 401, code: "UNAUTHORIZED" }), "unavailable"],
+  ];
+  for (const [error, kind] of cases) {
+    const h = harness(t);
+    h.queue.push(Promise.reject(error));
+    h.focus(true);
+    await settle();
+    assert.deepEqual(h.state(), { kind });
+    h.view.stop();
+    t.mock.timers.reset();
+  }
+});
+
+test("order refusal retires private content during continuation and revalidation", async t => {
+  const h = harness(t);
+  h.focus(true);
+  await settle();
+  const original = h.state();
+  h.queue.push(Promise.reject(new DshPublicError(403, "FORBIDDEN")));
+  h.view.more(original);
+  await settle();
+  assert.deepEqual(h.state(), { kind: "denied" });
+  assert.equal(h.view.visible(original), hiddenOrderView);
+  assert.equal(h.view.canOpen(original, id(2), "store-a"), false);
+  h.view.stop();
+  t.mock.timers.reset();
+
+  const v = harness(t, { verify: async () => { throw new IdentityClientError(401, "UNAUTHORIZED"); } });
+  v.focus(true);
+  await settle();
+  const before = v.state();
+  v.tick(15000);
+  await settle();
+  assert.deepEqual(v.state(), { kind: "session-required" });
+  assert.equal(v.view.visible(before), hiddenOrderView);
+  assert.equal(v.view.canOpen(before, id(2), "store-a"), false);
+});
 
 test("foreground admission, pagination and account-bound cursor", async t => {
   const h = harness(t);
@@ -470,4 +520,93 @@ test("order expiry conceals without automatic reread until explicit refresh", as
   await settle();
   assert.equal(h.calls.length, 2);
   assert.deepEqual(h.state().content.page.orders, [row(1)]);
+});
+
+
+test("an abort observer reopening the view is not concealed by retired cleanup", async t => {
+  const pending = deferred(), signals = [];
+  const h = harness(t, { read: async (_target, signal) => {
+    signals.push(signal);
+    if (signals.length === 1) {
+      signal.addEventListener("abort", () => h.view.refresh(), { once: true });
+      return pending.promise;
+    }
+    return receipt([row(3)], undefined, "customer-b");
+  } });
+  h.focus(true);
+  h.view.hide();
+  await settle();
+  const successor = h.state();
+  assert.equal(signals.length, 2);
+  assert.equal(signals[0].aborted, true);
+  assert.equal(signals[1].aborted, false);
+  assert.equal(successor.kind, "ready");
+  assert.equal(successor.actorId, "customer-b");
+  pending.resolve(receipt([row(2)]));
+  await settle();
+  assert.equal(h.state(), successor);
+});
+
+test("retirement during initial loading publication prevents any obsolete dispatch", async t => {
+  const h = harness(t);
+  h.observe(next => {
+    if (next.kind === "loading") {
+      h.observe(undefined);
+      h.view.hide();
+      h.view.sync();
+    }
+  });
+  h.focus(true);
+  await settle();
+  assert.equal(h.calls.length, 1);
+  assert.equal(h.state().kind, "ready");
+  assert.equal(h.calls[0].signal.aborted, false);
+});
+
+test("an expiry cleanup abort observer can establish a fresh successor without old expiry overwriting it", async t => {
+  const pending = deferred(), signals = [];
+  const h = harness(t, { read: async (_target, signal) => {
+    signals.push(signal);
+    if (signals.length === 1) return receipt([row(2)], id(2), actor, now + 500);
+    if (signals.length === 2) {
+      signal.addEventListener("abort", () => h.view.refresh(), { once: true });
+      return pending.promise;
+    }
+    return receipt([row(3)], undefined, "customer-b", now + 60000);
+  } });
+  h.focus(true);
+  await settle();
+  h.view.more(h.state());
+  h.tick(500);
+  await settle();
+  assert.equal(signals.length, 3);
+  assert.equal(signals[1].aborted, true);
+  assert.equal(signals[2].aborted, false);
+  assert.equal(h.state().kind, "ready");
+  assert.equal(h.state().actorId, "customer-b");
+  const successor = h.state();
+  pending.resolve(receipt([row(1)]));
+  await settle();
+  assert.equal(h.state(), successor);
+});
+
+test("a settled verification cannot resume an obsolete queued page after a publication observer refreshes", async t => {
+  const pending = deferred();
+  const h = harness(t, { verify: () => pending.promise });
+  h.focus(true);
+  await settle();
+  h.tick(15000);
+  h.view.more(h.state());
+  h.queue.push(receipt([row(4)], undefined, "customer-b"));
+  h.observe(next => {
+    if (next.kind === "ready" && !next.busy) {
+      h.observe(undefined);
+      h.view.refresh();
+    }
+  });
+  pending.resolve(session());
+  await settle();
+  assert.equal(h.calls.length, 2);
+  assert.equal(h.calls[1].after, undefined);
+  assert.equal(h.state().actorId, "customer-b");
 });

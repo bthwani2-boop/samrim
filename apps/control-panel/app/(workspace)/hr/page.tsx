@@ -1,3 +1,5 @@
-import { redirect } from "next/navigation";
+import { Navigate } from "react-router";
 
-export default function Page() { redirect("/hr/employees"); }
+export default function Page() {
+  return <Navigate to="/hr/employees" replace />;
+}

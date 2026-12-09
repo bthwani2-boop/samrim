@@ -1,5 +1,5 @@
 name: CI
-run-name: CI / ${{ github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation' }} / ${{ github.head_ref || github.ref_name }}
+run-name: CI / ${{ github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation' }} / ${{ github.head_ref || github.ref_name }}${{ github.event_name == 'workflow_dispatch' && inputs.check == 'affected' && format(' / base:{0}', inputs.comparison_base || 'merge-base-main') || '' }}
 
 on:
   push:
@@ -28,6 +28,10 @@ on:
         description: Optional ancestor SHA for affected checks (otherwise merge base with main)
         required: false
         type: string
+      expected_sha:
+        description: Exact dispatch commit SHA (required on development branches)
+        required: false
+        type: string
   pull_request:
     branches: [main]
 
@@ -38,7 +42,7 @@ env:
   CI_SOURCE_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
 
 concurrency:
-  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'automatic' }}-${{ inputs.comparison_base || 'default' }}
+  group: ci-${{ github.ref }}-${{ github.event_name }}-${{ inputs.check || 'automatic' }}-${{ inputs.comparison_base || 'default' }}-${{ github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest' }}-${{ github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted' }}
   cancel-in-progress: true
 
 jobs:
@@ -54,6 +58,7 @@ jobs:
         env:
           CHECK: ${{ inputs.check }}
           REQUESTED_BASE: ${{ inputs.comparison_base }}
+          EXPECTED_SHA: ${{ inputs.expected_sha }}
         run: |
           case "$GITHUB_REF" in
             refs/heads/main|refs/heads/codex/*) ;;
@@ -63,6 +68,11 @@ jobs:
             full|affected|shared-tests|validation|quality|typescript-tests|backend|race-all|race-identity|race-dsh|race-wlt|security) ;;
             *) echo 'Unsupported manual check' >&2; exit 1 ;;
           esac
+          if [[ "$GITHUB_REF" == refs/heads/codex/* || -n "$EXPECTED_SHA" ]]; then
+            [[ "$EXPECTED_SHA" =~ ^[0-9a-fA-F]{40}$ && "${EXPECTED_SHA,,}" == "$GITHUB_SHA" ]] || {
+              echo 'Expected SHA must match the native dispatch commit; branch may have advanced' >&2; exit 1;
+            }
+          fi
           if [[ -n "$REQUESTED_BASE" ]]; then
             [[ "$CHECK" == affected && "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]] || {
               echo 'Comparison base requires affected and a full lowercase commit SHA' >&2; exit 1;
@@ -178,7 +188,11 @@ jobs:
         with:
           go-version-file: .go-version
           check-latest: false
-          cache: false
+          cache: true
+          cache-dependency-path: |
+            services/identity/backend/go.sum
+            services/dsh/backend/go.sum
+            services/wlt/backend/go.sum
       - &go_executable
         name: Export absolute pinned Go executable
         shell: bash
@@ -247,7 +261,7 @@ jobs:
   affected:
     name: Development diagnostics
     needs: workspace
-    if: ${{ github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests') }}
+    if: ${{ (github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 15
     env:
@@ -259,7 +273,7 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
         with:
           ref: ${{ env.CI_SOURCE_SHA }}
-          fetch-depth: ${{ inputs.check == 'shared-tests' && 1 || 0 }}
+          fetch-depth: ${{ github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests' && 1 || 0 }}
           persist-credentials: false
       - *source
       - *node
@@ -268,17 +282,28 @@ jobs:
       - *install
       - *go
       - *go_executable
+      - name: Cache Nx deterministic task results
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: .nx/cache
+          key: nx-cache-${{ runner.os }}-${{ runner.arch }}-${{ env.CI_SOURCE_SHA }}
+          restore-keys: |
+            nx-cache-${{ runner.os }}-${{ runner.arch }}-
       - name: Run native affected project checks
-        if: ${{ inputs.check == 'affected' }}
+        if: ${{ github.event_name == 'push' || inputs.check == 'affected' }}
         shell: bash
         env:
           REQUESTED_BASE: ${{ inputs.comparison_base }}
+          BEFORE: ${{ github.event_name == 'push' && github.event.before || '' }}
         run: |
           set -euo pipefail
-          if [[ -n "$REQUESTED_BASE" ]]; then
+          if [[ -n "${REQUESTED_BASE:-}" ]]; then
             [[ "$REQUESTED_BASE" =~ ^[0-9a-f]{40}$ ]] || exit 1
             git merge-base --is-ancestor "$REQUESTED_BASE" "$CI_SOURCE_SHA"
             base="$REQUESTED_BASE"
+          elif [[ "${BEFORE:-}" =~ ^[0-9a-f]{40}$ && "$BEFORE" != '0000000000000000000000000000000000000000' ]] &&
+               git merge-base --is-ancestor "$BEFORE" "$CI_SOURCE_SHA" 2>/dev/null; then
+            base="$BEFORE"
           else
             base="$(git merge-base refs/remotes/origin/main "$CI_SOURCE_SHA")"
           fi
@@ -299,23 +324,27 @@ jobs:
             package.json pnpm-lock.yaml pnpm-workspace.yaml .node-version patches; then
             pnpm check:apps:source
           fi
-          pnpm exec nx affected -t typecheck,test --base="$base" --head="$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache
+          pnpm exec nx affected -t typecheck,test --base="$base" --head="$CI_SOURCE_SHA" --parallel=4
           # Shared source suites have a canonical inventory outside the Nx projects.
           if source_changed .github tools tests infra .specify governance AGENTS.md REPOSITORY-STRUCTURE.md \
             package.json pnpm-lock.yaml pnpm-workspace.yaml nx.json tsconfig.base.json .node-version .go-version patches; then
             node tools/dev/run-coverage.mjs --shared
           fi
       - name: Run shared source tests
-        if: ${{ inputs.check == 'shared-tests' }}
+        if: ${{ github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests' }}
         run: node tools/dev/run-coverage.mjs --shared
       - *source
 
   race_diagnostic:
-    name: Go Race (${{ inputs.check }})
+    name: Go Race (${{ matrix.module }})
     needs: workspace
     if: ${{ github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-') }}
     runs-on: ubuntu-24.04
-    timeout-minutes: 30
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        module: ${{ fromJSON(inputs.check == 'race-all' && '["race-identity","race-dsh","race-wlt"]' || format('["{0}"]', inputs.check)) }}
     env:
       GOTOOLCHAIN: local
       GOWORK: 'off'
@@ -329,7 +358,7 @@ jobs:
       - name: Execute scoped hosted Go Race
         shell: bash
         env:
-          CHECK: ${{ inputs.check }}
+          CHECK: ${{ matrix.module }}
         run: |
           case "$CHECK" in
             race-all) node tools/dev/check-go.mjs --ci ;;

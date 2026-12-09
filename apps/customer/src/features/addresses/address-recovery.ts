@@ -2,7 +2,7 @@ import { type CustomerAddress, type CustomerAddressChange, type CustomerAddressR
 import { parseJSONDocument } from "@bthwani/http-json";
 import { isIdentityActorId } from "@bthwani/identity";
 import { type MutationRecoveryPort, recoveryHash, runMutationRecovery, withRecoveryJournal } from "../mutation-recovery/mutation-recovery.ts";
-import { definitiveAddressRejection } from "./address-operations.ts";
+import { settledAddressRejection } from "./address-operations.ts";
 
 type Attempt = Readonly<{ id: string; expectedVersion: number; nonce: string; fingerprint: string }>;
 type Scope = Readonly<Pick<Attempt, "id" | "expectedVersion">>;
@@ -114,12 +114,13 @@ export function createAddressRecovery(port: MutationRecoveryPort, owner: Owner) 
           check();
         } catch (cause) {
           check();
-          if (definitiveAddressRejection(cause, "save") && cause.settledExpiresAt !== undefined) {
-            // No preceding unknown generation: the admitted owner rejection
-            // is sufficient to discard this uncommitted first command.
-            admit({ kind: "rejected", expiresAt: cause.settledExpiresAt });
+          const refusal = settledAddressRejection(cause, "save");
+          if (refusal) {
+            // No preceding unknown generation: only an authenticated owner
+            // refusal can discard this uncommitted first command.
+            admit({ kind: "rejected", expiresAt: refusal.expiresAt });
             await journal.replace(null);
-            return { kind: "rejected", status: cause.status };
+            return { kind: "rejected", status: refusal.error.status };
           }
           return { kind: "unknown" };
         }

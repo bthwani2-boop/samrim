@@ -1,5 +1,5 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { Link } from "expo-router";
 import { Pressable, Text } from "react-native";
 import CaptainHomeScreen from "../../src/features/dispatch/captain-home-screen";

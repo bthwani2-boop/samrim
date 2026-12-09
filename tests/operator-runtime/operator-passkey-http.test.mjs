@@ -204,7 +204,7 @@ test("Initial Operator enrollment retains uncertain outcome across focus verific
       isUserVerified:true,automaticPresenceSimulation:true,
     }});
     const section=page.locator('section[aria-labelledby="operator-root-bootstrap-title"]');
-    const submit=section.locator("button.ant-btn-primary");
+    const submit=section.getByRole("button",{name:"تسجيل مفتاح عبر Windows Hello",exact:true});
     try{
       await input.fill(noncanonicalAlias(proof));
       assert.equal(await submit.isDisabled(),true);

@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import CaptainProtectedRoute from "../src/features/access/protected-route";
 import CaptainNotificationsScreen from "../src/features/notifications/notifications-screen";
 

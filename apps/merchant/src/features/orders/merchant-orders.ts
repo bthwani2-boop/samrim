@@ -1,12 +1,13 @@
-import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation } from "@bthwani/dsh";
+import { DshPublicError, isOrderId, type MerchantOrderDirectory, type OrderPreparation, orderDirectoryEntryPrecedes } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantSession, type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access.ts";
 
-type DirectoryPage = Readonly<{ kind: "list"; after?: string; previous?: DirectoryPage }>;
+type DirectoryEntry = MerchantOrderDirectory["orders"][number];
+type DirectoryPage = Readonly<{ kind: "list"; after?: DirectoryEntry; previous?: DirectoryPage }>;
 type Target = DirectoryPage | Readonly<{ kind: "detail"; orderId: string; returnTo: DirectoryPage }>;
 export type OrderContent = { kind: "list"; page: MerchantOrderDirectory } | { kind: "detail"; preparation: OrderPreparation };
-export type MerchantOrderRead = (target: Target, signal: AbortSignal, session: MerchantSession) => Promise<OrderContent>;
+export type MerchantOrderRead = (target: Target, signal: AbortSignal, session: MerchantSession) => Promise<Readonly<{ value: OrderContent; expiresAt: number }>>;
 type View = { kind: "hidden" | "loading" } | { kind: "unavailable"; target: Target; notFound?: true } |
   { kind: "ready"; target: Target; content: OrderContent };
 const hidden: View = Object.freeze({ kind: "hidden" });
@@ -49,7 +50,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
   }
   function getSnapshot(): View {
     const owner = current();
-    return owner && (view.kind !== "ready" || evidenceNow !== undefined && Math.min(owner.expiry, validUntil) > evidenceNow()) ? view : hidden;
+    return owner && ((view.kind !== "ready" && !(view.kind === "unavailable" && view.notFound)) || evidenceNow !== undefined && Math.min(owner.expiry, validUntil) > evidenceNow()) ? view : hidden;
   }
   function armExpiry(expiry: number, now: () => number) {
     clearTimeout(timer);
@@ -74,36 +75,70 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
     request = controller;
     const deadline = createHttpDeadline(budgetMs);
     const now = owner.now;
-    const active = () => request === controller && !controller.signal.aborted && current();
-    timer = setTimeout(() => {
+
+    // One read owns one generation, receipt and original budget. Retirement
+    // may synchronously change the workspace or advance either clock.
+    const settle = (outcome: { kind: "receipt"; content: OrderContent; expiresAt: number } |
+      { kind: "missing"; expiresAt: number } | { kind: "failure" }) => {
       if (request !== controller) return;
-      if (retire()) publish(current() ? { kind: "unavailable", target } : hidden);
+      const before = current();
+      const bound = Math.min(owner.expiry, before?.expiry ?? 0,
+        outcome.kind === "failure" ? Infinity : outcome.expiresAt);
+      const eligible = !controller.signal.aborted && before !== undefined &&
+        sameMerchantStoreVisit(owner, before) && deadline.remaining() > 0 && bound > now();
+      if (!retire()) return;
+      const after = current();
+      if (!after || !sameMerchantStoreVisit(owner, after)) {
+        publish(hidden);
+        return;
+      }
+      const expiry = Math.min(bound, after.expiry);
+      const admitted = eligible && deadline.remaining() > 0 && expiry > now();
+      if (admitted && outcome.kind === "receipt") {
+        armExpiry(expiry, now);
+        publish({ kind: "ready", target, content: outcome.content });
+      } else {
+        const notFound = admitted && outcome.kind === "missing";
+        if (notFound) armExpiry(expiry, now);
+        publish({ kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) });
+      }
+    };
+
+    timer = setTimeout(() => {
+      settle({ kind: "failure" });
     }, Math.ceil(deadline.remaining()));
     publish({ kind: "loading" });
     void (async () => {
+      if (request !== controller) return;
+      let outcome: Parameters<typeof settle>[0];
       try {
-        if (!active()) return;
-        if (deadline.remaining() <= 0) throw new Error("ORDER_READ_EXPIRED");
-        const content = await read(target, controller.signal, owner.session);
-        const latest = active();
-        if (!latest) return;
-        const expiry = Math.min(owner.expiry, latest.expiry);
-        if (deadline.remaining() <= 0 || expiry <= now()) throw new Error("ORDER_READ_EXPIRED");
+        const latest = current();
+        if (controller.signal.aborted || !latest || !sameMerchantStoreVisit(owner, latest) ||
+          deadline.remaining() <= 0 || Math.min(owner.expiry, latest.expiry) <= now()) throw new Error("ORDER_READ_EXPIRED");
+        const receipt = await read(target, controller.signal, owner.session);
+        if (!Number.isSafeInteger(receipt.expiresAt)) throw new Error("ORDER_RECEIPT_INVALID");
+        const content = receipt.value;
         if (target.kind === "list") {
           if (content.kind !== "list" || content.page.actorId !== actorId || content.page.storeId !== storeId ||
             content.page.orders.some(order => order.storeId !== storeId)) throw new Error("ORDER_SCOPE_CHANGED");
+          const { orders, nextCursor } = content.page;
+          const first = orders[0];
+          const boundary = target.after;
+          // DSH owns the immutable confirmation ordering. Preserve the exact
+          // originating row for continuation, retry and detail return.
+          if ((nextCursor !== undefined && orders.at(-1)?.orderId !== nextCursor) ||
+            (boundary && ((first && !orderDirectoryEntryPrecedes(boundary, first)) ||
+              orders.some(row => row.orderId === boundary.orderId)))) throw new Error("ORDER_PAGE_INVALID");
         } else if (content.kind !== "detail" || content.preparation.storeId !== storeId ||
           content.preparation.orderId !== target.orderId) throw new Error("ORDER_SCOPE_CHANGED");
-        if (!retire() || !sameMerchantStoreVisit(owner, current() ?? null)) return;
-        armExpiry(expiry, now);
-        publish({ kind: "ready", target, content });
+        outcome = { kind: "receipt", content, expiresAt: receipt.expiresAt };
       } catch (error) {
-        if (request !== controller) return;
-        const latest = active();
-        const notFound = latest && deadline.remaining() > 0 && Math.min(owner.expiry, latest.expiry) > now() &&
-          target.kind === "detail" && error instanceof DshPublicError && error.status === 404 && error.code === "NOT_FOUND";
-        if (retire()) publish(current() ? { kind: "unavailable", target, ...(notFound ? { notFound: true } : {}) } : hidden);
+        const missingUntil = target.kind === "detail" && error instanceof DshPublicError &&
+          error.status === 404 && error.code === "NOT_FOUND" && Number.isSafeInteger(error.settledExpiresAt)
+          ? error.settledExpiresAt : undefined;
+        outcome = missingUntil === undefined ? { kind: "failure" } : { kind: "missing", expiresAt: missingUntil };
       }
+      settle(outcome);
     })();
   }
   function reconcile() {
@@ -113,7 +148,7 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
       if (!retire()) return;
       publish(hidden);
       if (owner && sameMerchantStoreVisit(owner, current() ?? null) && !request) load({ kind: "list" });
-    } else if (owner && view.kind === "ready" && owner.expiry < validUntil && evidenceNow) {
+    } else if (owner && (view.kind === "ready" || (view.kind === "unavailable" && view.notFound)) && owner.expiry < validUntil && evidenceNow) {
       armExpiry(owner.expiry, evidenceNow);
     }
   }
@@ -153,8 +188,11 @@ export function createMerchantOrders(actorId: string, storeId: string, read: Mer
     },
     next(expected: View) {
       if (getSnapshot() !== expected || expected.kind !== "ready" || expected.target.kind !== "list" || expected.content.kind !== "list") return;
-      const after = expected.content.page.nextCursor;
-      if (after) load({ kind: "list", after, previous: expected.target });
+      const { orders, nextCursor } = expected.content.page;
+      const after = orders.at(-1);
+      if (after && nextCursor === after.orderId) {
+        load(Object.freeze({ kind: "list", after: Object.freeze({ ...after }), previous: expected.target }));
+      }
     },
     previous(expected: View) {
       if (getSnapshot() !== expected || (expected.kind !== "ready" && expected.kind !== "unavailable") ||

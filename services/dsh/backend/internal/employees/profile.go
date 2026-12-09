@@ -10,7 +10,6 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
-	"github.com/lib/pq"
 )
 
 var errProfileConflict = errors.New("employee profile version conflict")
@@ -67,8 +66,6 @@ func scanProfileEvent(row rowScanner) (profileEvent, error) {
 	return event, nil
 }
 
-const profileEventColumns = "employee_id,version,acting_actor_id,recorded_at,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title"
-
 // A profile change is identified by the employee and the exact previous
 // version, not by a client-generated second identity. The locked row
 // serializes different authors; the immutable event is the replay receipt.
@@ -81,9 +78,8 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 		return profileEvent{}, err
 	}
 	defer tx.Rollback()
-	schema := pq.QuoteIdentifier(d.schema)
 	record, err := scanEmployee(tx.QueryRowContext(ctx, `SELECT id,display_name,department,job_title,start_date,end_date,profile_version
-		FROM `+schema+`.employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3 FOR UPDATE`, id, d.scope.kind, d.scope.id))
+		FROM employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3 FOR UPDATE`, id, d.scope.kind, d.scope.id))
 	if err != nil {
 		return profileEvent{}, err
 	}
@@ -91,7 +87,7 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 		return profileEvent{}, errProfileConflict
 	}
 	if input.ExpectedVersion < record.Version {
-		event, readErr := scanProfileEvent(tx.QueryRowContext(ctx, "SELECT "+profileEventColumns+" FROM "+schema+".employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version=$4", d.scope.kind, d.scope.id, id, input.ExpectedVersion+1))
+		event, readErr := scanProfileEvent(tx.QueryRowContext(ctx, `SELECT employee_id,version,acting_actor_id,recorded_at,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version=$4`, d.scope.kind, d.scope.id, id, input.ExpectedVersion+1))
 		if readErr != nil {
 			return profileEvent{}, errors.New("missing prior employee profile event")
 		}
@@ -110,7 +106,7 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 	if before == input.Profile {
 		return profileEvent{}, errProfileConflict
 	}
-	result, err := tx.ExecContext(ctx, `UPDATE `+schema+`.employees SET display_name=$1,department=$2,job_title=$3,profile_version=profile_version+1
+	result, err := tx.ExecContext(ctx, `UPDATE employees SET display_name=$1,department=$2,job_title=$3,profile_version=profile_version+1
 		WHERE id=$4 AND employer_kind=$5 AND employer_id=$6 AND profile_version=$7`,
 		input.Profile.DisplayName, input.Profile.Department, input.Profile.JobTitle, id, d.scope.kind, d.scope.id, input.ExpectedVersion)
 	if err != nil {
@@ -119,9 +115,9 @@ func (d directory) changeProfile(ctx context.Context, id, actor string, input pr
 	if n, e := result.RowsAffected(); e != nil || n != 1 {
 		return profileEvent{}, errors.New("unconfirmed employee profile update")
 	}
-	event, err := scanProfileEvent(tx.QueryRowContext(ctx, `INSERT INTO `+schema+`.employee_profile_changes
+	event, err := scanProfileEvent(tx.QueryRowContext(ctx, `INSERT INTO employee_profile_changes
 		(employer_kind,employer_id,employee_id,version,acting_actor_id,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING `+profileEventColumns,
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12) RETURNING employee_id,version,acting_actor_id,recorded_at,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title`,
 		d.scope.kind, d.scope.id, id, input.ExpectedVersion+1, actor, input.Reason, before.DisplayName, before.Department, before.JobTitle,
 		input.Profile.DisplayName, input.Profile.Department, input.Profile.JobTitle))
 	if err != nil {
@@ -147,9 +143,8 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 		return profileHistoryPage{}, err
 	}
 	defer tx.Rollback()
-	schema := pq.QuoteIdentifier(d.schema)
 	var version int64
-	if err = tx.QueryRowContext(ctx, "SELECT profile_version FROM "+schema+".employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3", id, d.scope.kind, d.scope.id).Scan(&version); err != nil {
+	if err = tx.QueryRowContext(ctx, "SELECT profile_version FROM employees WHERE id=$1 AND employer_kind=$2 AND employer_id=$3", id, d.scope.kind, d.scope.id).Scan(&version); err != nil {
 		return profileHistoryPage{}, err
 	}
 	if !jsonwire.ValidVersion(version) {
@@ -158,7 +153,7 @@ func (d directory) profileHistory(ctx context.Context, id string, before int64) 
 	if before != 0 {
 		version = min(version, before-1)
 	}
-	rows, err := tx.QueryContext(ctx, "SELECT "+profileEventColumns+" FROM "+schema+".employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version<=$4 ORDER BY version DESC LIMIT $5", d.scope.kind, d.scope.id, id, version, pageSize+1)
+	rows, err := tx.QueryContext(ctx, `SELECT employee_id,version,acting_actor_id,recorded_at,reason,old_display_name,old_department,old_job_title,new_display_name,new_department,new_job_title FROM employee_profile_changes WHERE employer_kind=$1 AND employer_id=$2 AND employee_id=$3 AND version<=$4 ORDER BY version DESC LIMIT $5`, d.scope.kind, d.scope.id, id, version, pageSize+1)
 	if err != nil {
 		return profileHistoryPage{}, err
 	}
@@ -242,12 +237,7 @@ func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errScope):
 		failure(w, scopeForbidden)
 	case errors.Is(err, sql.ErrNoRows), errors.Is(err, errProfileConflict):
-		if e := a.confirm(ctx); e != nil {
-			identityFailure(w, e)
-			return
-		}
-		if e := a.owner.verifyScope(ctx); e != nil {
-			directoryFailure(w, e)
+		if !a.admitKnownResult(w, ctx) {
 			return
 		}
 		if errors.Is(err, sql.ErrNoRows) {
@@ -260,7 +250,7 @@ func (a employeeAccess) changeProfile(w http.ResponseWriter, r *http.Request) {
 	default:
 		// After commit, a lost authorization/readback is an uncertain
 		// result, not proof of rollback. Do not release private fields.
-		if a.confirm(ctx) != nil || a.owner.verifyScope(ctx) != nil {
+		if identityErr, scopeErr := a.publication(ctx); identityErr != nil || scopeErr != nil {
 			failure(w, profileUnconfirmed)
 			return
 		}

@@ -2,7 +2,7 @@
 param([switch]$Once)
 
 # Native tools own application execution on demand. This file maintains shared connections,
-# existing backend containers and native Watch, and observes application ownership.
+# observes existing backend containers and application ownership, and admits native Watch.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -28,27 +28,51 @@ function Get-AndroidDevice([string[]]$Lines, [string]$Selected) {
     return $null
 }
 
+# Bound the whole maintenance pass, not just one ADB command. Only the
+# subprocess we start is disposable; never terminate the shared ADB server.
+function Invoke-AndroidBridgeClient([string]$Adb, [string[]]$Arguments, [Diagnostics.Stopwatch]$Clock, [int]$BudgetMs) {
+    $failed = [pscustomobject]@{ Success = $false; Lines = @() }
+    if ($Clock.ElapsedMilliseconds -ge $BudgetMs) { return $failed }
+    $info = [Diagnostics.ProcessStartInfo]::new($Adb)
+    $info.UseShellExecute = $false
+    $info.CreateNoWindow = $true
+    $info.RedirectStandardOutput = $true
+    $info.RedirectStandardError = $true
+    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
+    $client = [Diagnostics.Process]::Start($info)
+    try {
+        $output = $client.StandardOutput.ReadToEndAsync()
+        $diagnostics = $client.StandardError.ReadToEndAsync()
+        $remaining = [Math]::Max(0, $BudgetMs - $Clock.ElapsedMilliseconds)
+        if (!$client.WaitForExit([int]$remaining)) { return $failed }
+        $remaining = [Math]::Max(0, $BudgetMs - $Clock.ElapsedMilliseconds)
+        if ($client.ExitCode -ne 0 -or
+            ![Threading.Tasks.Task]::WaitAll([Threading.Tasks.Task[]]@($output, $diagnostics), [int]$remaining) -or
+            $Clock.ElapsedMilliseconds -ge $BudgetMs) { return $failed }
+        [pscustomobject]@{ Success = $true; Lines = @($output.Result -split '\r?\n' | Where-Object { $_ }) }
+    } finally {
+        try {
+            if (!$client.HasExited) { $client.Kill() }
+        } catch [InvalidOperationException] {
+            if (!$client.HasExited) { throw }
+        } finally { $client.Dispose() }
+    }
+}
+
 function Get-AppDefinitions {
     foreach ($folder in 'customer', 'merchant', 'captain', 'control-panel') {
         $directory = Join-Path $root "apps/$folder"
         $manifest = Get-Content (Join-Path $directory 'package.json') -Raw | ConvertFrom-Json
         $mobile = $folder -ne 'control-panel'
-        $pattern = if ($mobile) { '^expo (start --dev-client --localhost --port (\d+))$' } else { '^next (dev -H 127\.0\.0\.1 -p (\d+))$' }
+        $pattern = if ($mobile) { '^expo (start --dev-client --localhost --port (\d+))$' } else { '^vite (--host 127\.0\.0\.1 --port (\d+) --strictPort)$' }
         if ($manifest.scripts.dev -cnotmatch $pattern) { throw "Unexpected native dev invocation: $folder" }
         $arguments = $Matches[1]
         $port = [int]$Matches[2]
         $appId = if ($mobile) {
             (Get-Content (Join-Path $directory 'mobile.config.json') -Raw | ConvertFrom-Json).androidPackage
         }
-        $cli = if ($mobile) { 'node_modules/expo/bin/cli' } else { 'node_modules/next/dist/bin/next' }
-        $child = if (!$mobile) {
-            $package = Join-Path $directory 'node_modules/next'
-            if (Test-Path -LiteralPath $package -PathType Container) {
-                $target = [IO.Directory]::ResolveLinkTarget($package, $true)
-                if ($target) { $package = $target.FullName }
-                Join-Path $package 'dist/server/lib/start-server.js'
-            }
-        }
+        $cli = if ($mobile) { 'node_modules/expo/bin/cli' } else { 'node_modules/vite/bin/vite.js' }
+        $child = $null
         [pscustomobject]@{
             Folder = $folder; Name = $manifest.name; Port = $port; Mobile = $mobile
             AppId = $appId; Directory = $directory; CliScript = Join-Path $directory $cli
@@ -231,7 +255,7 @@ function Get-DevelopmentChromeObservation($Config, $Processes, $Listeners, [int]
     if ($version.Browser -notmatch '^Chrome/' -or $version.webSocketDebuggerUrl -notmatch '^ws://127\.0\.0\.1:9222/devtools/browser/') {
         return 'CDP identity not confirmed'
     }
-    return 'CDP ready; open owned contexts on demand'
+    return 'CDP ready; open owned pages on demand'
 }
 
 function Get-ComposeArguments {
@@ -239,6 +263,8 @@ function Get-ComposeArguments {
     '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
 }
 
+# Native Watch owns source updates; the connection loop does not start a
+# stopped owner on a timer or perform schema/data transitions.
 function Get-ComposeWatchArguments {
     Get-ComposeArguments
     'watch'; '--no-up'; '--prune=false'; 'identity'; 'dsh'; 'wlt'
@@ -286,32 +312,33 @@ function Get-ComposeWatchState($Processes, [string]$Docker, [string]$ComposePlug
     if ($related.Count -eq 2 -and $plugin.Count -eq 1) { return 'ready' }
     return 'conflict'
 }
-function Get-ComposeStartPlan($Rows, [string]$Directory) {
+
+function Get-ComposeObservation($Rows, [string]$Directory) {
     $required = @('postgres','identity','dsh','wlt')
     $optional = @('mailpit','payment-mock')
     $rows = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
-    $start = @()
-    $waiting = $false
     foreach ($row in $rows) {
         if ($row.Project -cne 'bthwani-live' -or $row.Service -cnotin ($required + $optional) -or
             $row.Name -cne "bthwani-live-$($row.Service)-1" -or
             "com.docker.compose.project.working_dir=$Directory" -notin ($row.Labels -split ',') -or
             'com.docker.compose.oneoff=False' -notin ($row.Labels -split ',') -or
             @($rows | Where-Object Service -ceq $row.Service).Count -ne 1) {
-            return [pscustomobject]@{ State = 'conflict'; Start = @() }
+            return 'conflicting native Compose inventory'
         }
-        if ($row.State -eq 'running' -and $row.Health -eq 'healthy') { continue }
-        if ($row.State -eq 'exited' -and $row.ExitCode -in 0,143) { $start += $row.Service; continue }
-        if ($row.State -eq 'restarting' -or ($row.State -eq 'running' -and $row.Health -eq 'starting')) {
-            $waiting = $true; continue
-        }
-        return [pscustomobject]@{ State = 'needs native diagnosis'; Start = @() }
     }
-    if (@($required | Where-Object { $_ -cnotin $rows.Service }).Count) {
-        return [pscustomobject]@{ State = 'missing provisioned container; explicit owner procedure required'; Start = @() }
+    $states = foreach ($service in ($required + $optional)) {
+        $row = $rows | Where-Object Service -ceq $service
+        $state = if (!$row) {
+            if ($service -cin $required) { 'missing; explicit owner procedure required' } else { 'not provisioned' }
+        } elseif ($row.State -eq 'running' -and $row.Health -eq 'healthy') { 'healthy' }
+        elseif ($row.State -eq 'running' -and $row.Health -eq 'starting') { 'starting' }
+        elseif ($row.State -eq 'running' -and !$row.Health -and $service -cin $optional) { 'running' }
+        elseif ($row.State -eq 'restarting') { 'restarting; explicit diagnosis required' }
+        elseif ($row.State -eq 'exited') { "exited ($($row.ExitCode)); explicit owner procedure required" }
+        else { 'not ready; explicit diagnosis required' }
+        "$service=$state"
     }
-    if ($waiting) { return [pscustomobject]@{ State = 'waiting for native readiness'; Start = @() } }
-    [pscustomobject]@{ State = $(if ($start.Count) { 'start' } else { 'ready' }); Start = $start }
+    return ($states -join '; ')
 }
 
 function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture) {
@@ -332,7 +359,7 @@ function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture) {
 function New-ComposeSession {
     [pscustomobject]@{
         Inventory = $null; InventoryKind = $null; PluginPath = $null
-        Startup = $null; Watch = $null; NextProbe = [datetime]::MinValue
+        Watch = $null; WatchFailed = $false; NextProbe = [datetime]::MinValue
         Blocked = $false; State = 'not checked'
     }
 }
@@ -343,21 +370,10 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
     }
     if ($Session.Watch -and $Session.Watch.Process.HasExited) {
         $Session.Watch.Process.Dispose(); $Session.Watch = $null
-        $Session.Blocked = $true
-        $Session.State = 'Watch exited; inspect native output and reconcile missed changes before restarting pnpm dev'
-    }
-    if ($Session.Startup) {
-        if (!$Session.Startup.Process.HasExited) { $Session.State = 'starting existing containers'; return }
-        $code = $Session.Startup.Process.ExitCode
-        $Session.Startup.Process.Dispose(); $Session.Startup = $null
-        if ($code -ne 0) {
-            $Session.Blocked = $true; $Session.State = 'Compose start failed; inspect native output'; return
-        }
-        $Session.NextProbe = [datetime]::MinValue
+        $Session.WatchFailed = $true
+        Write-Warning 'Native Watch exited; reconcile missed edits before explicitly restarting pnpm dev.'
     }
     if ($Session.Blocked) { return }
-    # The observation slot owns both native read-only phases. Refresh the
-    # selected plugin before each container inventory; never act on old selection.
     if ($Session.Inventory) {
         $job = $Session.Inventory
         $kind = $Session.InventoryKind
@@ -384,10 +400,7 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         }
         if ($kind -ceq 'plugin') {
             try { $Session.PluginPath = Read-ComposePluginPath $output }
-            catch {
-                $Session.PluginPath = $null; $Session.Blocked = $true
-                $Session.State = 'Native Compose executable selection unverified'; return
-            }
+            catch { $Session.PluginPath = $null; $Session.Blocked = $true; $Session.State = 'Native Compose executable selection unverified'; return }
             $Session.Inventory = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--format','json')) -Capture
             $Session.InventoryKind = 'containers'
             $Session.State = 'checking existing native containers'; return
@@ -397,33 +410,27 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         }
         try {
             $rows = @(($output -split '\r?\n') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
-            $plan = Get-ComposeStartPlan $rows (Join-Path $root 'infra')
+            $Session.State = Get-ComposeObservation $rows (Join-Path $root 'infra')
         } catch { $Session.Blocked = $true; $Session.State = 'Invalid native Compose inventory'; return }
+        if ($Session.State -eq 'conflicting native Compose inventory') { return }
         $watchState = Get-ComposeWatchState $Processes $Docker $Session.PluginPath
-        if ($watchState -in 'conflict','unverified') {
-            $Session.State = 'conflicting or unverified Watch; no duplicate started'; return
-        }
-        $Session.State = $plan.State
-        if ($plan.State -in 'start','ready' -and $watchState -eq 'missing') {
-            $mutations = @($Processes | Where-Object {
-                $_.Name -in 'docker.exe','docker-compose.exe' -and
-                $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
-                $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create)(?:\s|$)'
-            })
-            if ($mutations.Count) { $Session.State = 'Native Compose operation active; no competing mutation'; return }
-        }
-        if ($plan.State -eq 'start') {
-            if ($watchState -ne 'missing') { $Session.State = 'Watch active; stopped service requires native diagnosis'; return }
-            $Session.Startup = Start-NativeCompose $Docker ((Get-ComposeArguments) + @('--profile','*','start','--wait','--wait-timeout','45') + $plan.Start)
-            $Session.State = 'starting existing containers'; return
-        }
-        if ($plan.State -eq 'ready') {
-            if ($watchState -eq 'missing' -and !$Session.Watch) {
-                Write-Warning 'Watch --no-up monitors future edits; reconcile source changes missed while Watch was absent using the native owner procedure.'
-                $Session.Watch = Start-NativeCompose $Docker (Get-ComposeWatchArguments)
-                $Session.State = 'starting native Watch'
-            } else { $Session.State = "containers ready; Watch $watchState" }
-        }
+        $Session.State += "; Watch $watchState"
+        if ($watchState -ne 'missing' -or $Session.Watch -or $Session.WatchFailed) { return }
+        # A failed owner must not suppress watching the other owners or its own
+        # next source edit. Never create missing owner containers implicitly.
+        $regular = @($rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
+        if (@('postgres','identity','dsh','wlt' | Where-Object { $_ -cnotin $regular.Service }).Count) { return }
+        if (!($regular | Where-Object { $_.Service -ceq 'postgres' -and $_.State -eq 'running' -and $_.Health -eq 'healthy' })) { return }
+        if (@($regular | Where-Object { $_.Service -in 'identity','dsh','wlt' -and $_.State -notin 'running','exited' }).Count) { return }
+        $mutations = @($Processes | Where-Object {
+            $_.Name -in 'docker.exe','docker-compose.exe' -and
+            $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+            $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create|run|update)(?:\s|$)'
+        })
+        if ($mutations.Count) { $Session.State += '; native Compose operation active'; return }
+        Write-Warning 'Watch --no-up monitors future edits; reconcile missed source changes using the native owner procedure.'
+        $Session.Watch = Start-NativeCompose $Docker (Get-ComposeWatchArguments)
+        $Session.State += '; starting native Watch'
         return
     }
     if ([datetime]::UtcNow -ge $Session.NextProbe) {
@@ -501,29 +508,6 @@ function Invoke-LiveConnections([switch]$Once) {
                 $browserState = Get-DevelopmentChromeObservation $browserConfig $processes $listeners $browserSession
                 Report-State 'Development Web' $browserState
             } catch { Report-State 'Development Web' 'CDP unavailable; inspect the native Chrome task' }
-            if ($adb) {
-                $deviceLines = @(& $adb devices 2>$null)
-                $device = if ($LASTEXITCODE -eq 0) { Get-AndroidDevice $deviceLines $selectedDevice }
-                if ($device) {
-                    if (!$selectedDevice) { $selectedDevice = $device }
-                    Report-State 'Android' 'authorized device connected'
-                    $lines = @(& $adb -s $device reverse --list 2>$null)
-                    if ($LASTEXITCODE -eq 0) {
-                        $initialPlan = @(Get-ReversePlan $lines $ports)
-                        # Re-establish only missing forwards, never launch an application.
-                        foreach ($item in $initialPlan) {
-                            if ($item.State -eq 'missing') {
-                                & $adb -s $device reverse --no-rebind "tcp:$($item.Port)" "tcp:$($item.Port)" 2>$null | Out-Null
-                            }
-                        }
-                        $lines = @(& $adb -s $device reverse --list 2>$null)
-                        if ($LASTEXITCODE -eq 0) {
-                            $plan = @(Get-ReversePlan $lines $ports)
-                            foreach ($item in $plan) { Report-State "ADB $($item.Port)" $item.State }
-                        } else { Report-State 'ADB forwards' 'unavailable' }
-                    } else { Report-State 'ADB forwards' 'unavailable' }
-                } else { Report-State 'Android' 'waiting for authorized selected device' }
-            } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
             # Native Compose commands run independently of app/SSH/ADB startup.
             try {
                 Update-ComposeSession $compose $processes $docker
@@ -536,15 +520,55 @@ function Invoke-LiveConnections([switch]$Once) {
             foreach ($port in $apiPorts) {
                 Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
             }
+            # Run Android maintenance last; failures must not delay this pass's
+            # independent Compose or owner health work.
+            if ($adb) {
+                try {
+                    $adbClock = [Diagnostics.Stopwatch]::StartNew()
+                    $adbBudget = 4000
+                    $inventory = Invoke-AndroidBridgeClient $adb @('devices') $adbClock $adbBudget
+                    $device = if ($inventory.Success) { Get-AndroidDevice $inventory.Lines $selectedDevice }
+                    if (!$inventory.Success) {
+                        Report-State 'Android' 'ADB inventory unavailable'
+                    } elseif (!$device) {
+                        Report-State 'Android' 'waiting for authorized selected device'
+                    } else {
+                        if (!$selectedDevice) { $selectedDevice = $device }
+                        Report-State 'Android' 'authorized device connected'
+                        $listArgs = @('-s', $device, 'reverse', '--list')
+                        $bindings = Invoke-AndroidBridgeClient $adb $listArgs $adbClock $adbBudget
+                        if ($bindings.Success) {
+                            $initialPlan = @(Get-ReversePlan $bindings.Lines $ports)
+                            $needsReadback = $false
+                            foreach ($item in $initialPlan) {
+                                if ($item.State -ne 'missing') { continue }
+                                $needsReadback = $true
+                                $socket = "tcp:$($item.Port)"
+                                $repair = Invoke-AndroidBridgeClient $adb @('-s', $device, 'reverse', '--no-rebind', $socket, $socket) $adbClock $adbBudget
+                                # Reconcile any uncertain result through the native inventory
+                                # before making another write; never retry it within this pass.
+                                if (!$repair.Success) { break }
+                            }
+                            if ($needsReadback) {
+                                $bindings = Invoke-AndroidBridgeClient $adb $listArgs $adbClock $adbBudget
+                            }
+                        }
+                        if ($bindings.Success) {
+                            foreach ($item in (Get-ReversePlan $bindings.Lines $ports)) {
+                                Report-State "ADB $($item.Port)" $item.State
+                            }
+                        } else { Report-State 'ADB forwards' 'unavailable' }
+                    }
+                } catch { Report-State 'Android' 'ADB maintenance unavailable; inspect the native client' }
+            } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
             if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
     } finally {
         # Dispose process handles; do not stop healthy native runtimes.
         if ($forward) { $forward.Process.Dispose() }
         if ($compose.Inventory -and !$compose.Inventory.Process.HasExited) { $compose.Inventory.Process.Kill($true) }
-        foreach ($job in @($compose.Inventory, $compose.Startup, $compose.Watch)) {
-            if ($job) { $job.Process.Dispose() }
-        }
+        if ($compose.Inventory) { $compose.Inventory.Process.Dispose() }
+        if ($compose.Watch) { $compose.Watch.Process.Dispose() }
     }
 }
 

@@ -73,11 +73,34 @@ func newOwnerPeers(identityOrigin, dshOrigin string, containerMode bool) (ownerP
 }
 
 // A status is returned without an error only after the complete response
-// representation establishes the selected owner's success or denial.
+// representation establishes the selected owner's success or denial within
+// the original observation lifetime. The caller's earlier deadline wins.
 // Unconfirmed responses are not evidence of a revoked credential or grant.
 func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, auth string, destination any, limit int64, contract ownerDocumentContract, operation ...string) (int, error) {
-	if client == nil || ctx.Err() != nil || contract < identitySessionDocument || contract > sandboxProviderDocument {
+	if client == nil || contract < identitySessionDocument || contract > sandboxProviderDocument {
 		return 0, errors.New("owner request unavailable")
+	}
+	// Client.Timeout normally ends at response-body consumption. Admit the
+	// same budget through strict decoding and classification instead. The
+	// native transport respects this earlier context deadline without
+	// renewing it on receipt of headers or EOF.
+	if client.Timeout > 0 {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, client.Timeout)
+		defer cancel()
+	}
+	current := func() error {
+		if err := ctx.Err(); err != nil {
+			return err
+		}
+		// A scheduled cancellation callback need not have run yet.
+		if deadline, ok := ctx.Deadline(); ok && !time.Now().Before(deadline) {
+			return context.DeadlineExceeded
+		}
+		return nil
+	}
+	if err := current(); err != nil {
+		return 0, err
 	}
 	request, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
 	if err != nil {
@@ -107,6 +130,9 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 		return 0, err
 	}
 	defer response.Body.Close()
+	if err := current(); err != nil {
+		return 0, err
+	}
 	if contract == identityGrantReadinessDocument && response.StatusCode != http.StatusUnauthorized {
 		return 0, errors.New("unexpected grant readiness result")
 	}
@@ -118,7 +144,7 @@ func requestOwnerDocument(ctx context.Context, client *http.Client, endpoint, au
 	if err != nil {
 		return 0, err
 	}
-	if err := ctx.Err(); err != nil {
+	if err := current(); err != nil {
 		return 0, err
 	}
 	return response.StatusCode, nil

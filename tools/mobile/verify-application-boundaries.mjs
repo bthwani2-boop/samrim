@@ -12,11 +12,11 @@ import { openRepositoryReader, readVerifiedFile, samePath } from "../security/ve
 
 const apps = ["customer", "merchant", "captain", "control-panel"];
 const services = ["identity", "dsh", "wlt"];
-const rendererPackages = ["design-system", "tamagui-config"];
+const rendererPackages = ["design-system", "expo-experience"];
 const sourceExtensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const appSourceRoots = new Set(["app", "src", "tests"]);
-const generated = new Set(["node_modules", ".git", ".expo", ".next", ".next-dev", ".nx", "dist", "coverage"]);
-const generatedDeclarations = new Set(apps.map(app => "apps/" + app + "/" + (app === "control-panel" ? "next-env.d.ts" : "expo-env.d.ts")));
+const generated = new Set(["node_modules", ".git", ".expo", ".nx", "dist", "coverage"]);
+const generatedDeclarations = new Set(apps.filter(app => app !== "control-panel").map(app => "apps/" + app + "/expo-env.d.ts"));
 const generic = new Set(["common", "shared", "misc", "legacy", "new", "v2", "features", "partners"]);
 const featureFile = /^[a-z][a-z0-9]*(?:-[a-z0-9]+)*(?:\.(?:native|web|ios|android|test|spec|d))*\.(?:[cm]?[jt]s|[jt]sx)$/;
 const serverTiers = new Set(["auth", "clients", "transport"]);
@@ -71,7 +71,12 @@ const globals = new Set(["global", "globalThis"]);
 const loaderHosts = new Set(["require", "module", "process"]);
 const processData = new Set(["argv", "env", "execPath"]);
 const metaData = new Set(["url", "dirname", "filename", "main"]);
-const fixtureGlobals = new Set(["document", "fetch", "location", "navigator", "window"]);
+// A fixture may replace a named browser property or mock a native callable,
+// but it must not transfer the global namespace to an authored lookalike.
+const fixtureBrowserProperties = new Set(["document", "fetch", "location", "navigator", "window"]);
+const fixtureCallableProperties = new Set([
+  "fetch", "setTimeout", "clearTimeout", "setInterval", "clearInterval", "setImmediate", "clearImmediate",
+]);
 const members = new Set(["MemberExpression", "OptionalMemberExpression"]);
 const calls = new Set(["CallExpression", "OptionalCallExpression"]);
 function memberName(node) {
@@ -123,19 +128,68 @@ function processDestructure(path) {
     p.type === "ObjectProperty" && processData.has(p.computed ? literal(p.key) : identifierName(p.key)));
 }
 
-// Existing native browser test fixtures may read, replace and restore specific
-// properties, never acquire or transfer an opaque global namespace.
+// Native test context is established by a direct node:test callback or by
+// a local helper whose every reference is a direct call with that context.
+// Exported fixture helpers use explicit native property operations instead
+// of receiving opaque global access through an external caller.
+function nativeTestImport(path, named) {
+  if (!path.isIdentifier()) return false;
+  const binding = path.scope.getBinding(path.node.name);
+  if (!binding?.constant || binding.path.parent?.source?.value !== "node:test") return false;
+  if (named === "namespace") return binding.path.isImportNamespaceSpecifier();
+  return binding.path.isImportDefaultSpecifier() ||
+    (binding.path.isImportSpecifier() && ["test", "it"].includes(identifierName(binding.path.node.imported)));
+}
+
+function nativeTestCallee(path, seen) {
+  if (nativeTestImport(path, "test")) return true;
+  if (!members.has(path.node.type) || memberName(path.node) !== "test") return false;
+  const receiver = path.get("object");
+  return nativeTestImport(receiver, "namespace") || nativeTestContext(receiver, seen);
+}
+
+function nativeTestContext(path, seen = new Set()) {
+  if (!path.isIdentifier()) return false;
+  const binding = path.scope.getBinding(path.node.name);
+  if (binding?.kind !== "param" || !binding.constant || seen.has(binding)) return false;
+  const fn = binding.path.getFunctionParent();
+  if (!fn || fn.node.params[0] !== binding.identifier) return false;
+  const next = new Set(seen).add(binding);
+  const parent = fn.parentPath;
+  if (parent?.isCallExpression() && parent.node.arguments.at(-1) === fn.node) {
+    return nativeTestCallee(parent.get("callee"), next);
+  }
+  if (!fn.isFunctionDeclaration() || !fn.node.id || parent?.isExportNamedDeclaration() ||
+      parent?.isExportDefaultDeclaration()) return false;
+  const helper = fn.scope.parent?.getBinding(fn.node.id.name);
+  return Boolean(helper?.constant && helper.referencePaths.length && helper.referencePaths.every(reference => {
+    const call = reference.parentPath;
+    return call.isCallExpression() && call.node.callee === reference.node &&
+      call.node.arguments.length > 0 && nativeTestContext(call.get("arguments")[0], next);
+  }));
+}
+
+// Only explicit native operations on the admitted property domain are
+// permitted. This is source admission, not a JavaScript execution sandbox.
 function fixtureGlobalUse(path) {
   const parent = path.parent;
-  if (!calls.has(parent.type) || parent.arguments[0] !== path.node || !fixtureGlobals.has(literal(parent.arguments[1]))) return false;
+  if (!calls.has(parent.type) || parent.arguments[0] !== path.node) return false;
+  const property = literal(parent.arguments[1]);
   const callee = path.parentPath.get("callee");
   if (!members.has(callee.node.type)) return false;
   const receiver = callee.get("object");
   const name = memberName(callee.node);
-  if (unbound(receiver, "Object")) return name === "defineProperty" || name === "getOwnPropertyDescriptor";
-  if (unbound(receiver, "Reflect")) return name === "deleteProperty";
-  return name === "method" && members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
-    receiver.get("object").isIdentifier() && !!receiver.get("object").scope.getBinding(receiver.node.object.name);
+  const count = parent.arguments.length;
+  if (unbound(receiver, "Object")) {
+    return fixtureBrowserProperties.has(property) &&
+      ((name === "defineProperty" && count === 3) || (name === "getOwnPropertyDescriptor" && count === 2));
+  }
+  if (unbound(receiver, "Reflect")) {
+    return fixtureBrowserProperties.has(property) && name === "deleteProperty" && count === 2;
+  }
+  return fixtureCallableProperties.has(property) && name === "method" && count >= 2 && count <= 4 &&
+    members.has(receiver.node.type) && memberName(receiver.node) === "mock" &&
+    nativeTestContext(receiver.get("object"));
 }
 
 export function moduleReferences(source, filename, testOnly = false) {
@@ -223,8 +277,9 @@ const inside = (base, target) => {
   const rel = relative(base, target);
   return rel !== ".." && !rel.startsWith(".." + (process.platform === "win32" ? "\\" : "/")) && !isAbsolute(rel);
 };
-const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/|@tamagui\/|tamagui(?:\/|$))/;
-const webRenderer = /^(?:antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+const nativeRenderer = /^(?:react-native(?:[/-]|$)|expo(?:[/-]|$)|@expo\/|@react-native\/)/;
+const retiredRenderer = /^(?:@tamagui\/|tamagui(?:\/|$)|antd(?:\/|$)|@ant-design\/|@rc-component\/|@next\/|next(?:\/|$))/;
+const webRenderer = /^(?:vite(?:\/|$)|@vitejs\/|react-router(?:\/|$))/;
 
 export function verifyApplicationBoundaries(checkout) {
   const root = resolve(checkout);
@@ -397,15 +452,16 @@ export function verifyApplicationBoundaries(checkout) {
         return;
       }
       if (owner.kind === "packages" && target.kind === "services") fail("shared source cannot consume a business owner");
-      if (name === "tamagui-config" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
+      if (name === "expo-experience" && (owner.kind !== "apps" || owner.name === "control-panel")) fail("private native renderer boundary");
       if (!testOnly && owner.path !== target.path) consumers.get(key)?.add(owner.path);
     }
+    if (retiredRenderer.test(specifier)) fail("retired renderer");
     const native = nativeRenderer.test(specifier);
     const web = webRenderer.test(specifier);
     const expo = owner.kind === "apps" && owner.name !== "control-panel";
     if ((expo && web) || (owner.kind === "apps" && !expo && native) ||
       (owner.kind === "services" && (native || web)) ||
-      (owner.kind === "packages" && ((native && owner.name !== "tamagui-config") || web))) fail("incompatible renderer");
+      (owner.kind === "packages" && ((native && owner.name !== "expo-experience") || web))) fail("incompatible renderer");
   }
   function scan(owner, folder) {
     if (!directory(folder)) return;

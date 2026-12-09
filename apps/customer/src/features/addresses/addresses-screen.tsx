@@ -1,5 +1,5 @@
-import { DshPublicError } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { randomUUID } from "expo-crypto";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -10,9 +10,9 @@ import type { PrivatePresentationScope } from "../access/private-presentation-sc
 import { usePrivatePresentation } from "../access/use-private-presentation";
 import { serviceCityLabel } from "../location/service-city-label";
 import ServiceCityScope from "../location/service-city-scope";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
+import { addressUnavailable, settledAddressRejection } from "./address-operations";
 import { createAddressRecovery } from "./address-recovery";
 import { readVerifiedAddress, readVerifiedAddresses, verifyAddressSession, writeVerifiedAddress } from "./address-transport";
 import { type AddressDraft, type AddressScreenMemory, type AddressScreenView, emptyAddressScreen, openAddressScreen, toAddressChange } from "./addresses-screen-controller";
@@ -22,9 +22,9 @@ const recoverAddress = createAddressRecovery(customerRecoveryStorage, {
     try {
       return { kind: "found", ...await readVerifiedAddress(signal, actor, id, familyId) };
     } catch (error) {
-      if (!(error instanceof DshPublicError) || error.status !== 404 || error.code !== "ADDRESS_NOT_FOUND") throw error;
-      if (error.settledExpiresAt === undefined) throw new DshPublicError(503, "OWNER_UNAVAILABLE");
-      return { kind: "missing", expiresAt: error.settledExpiresAt };
+      const refusal = settledAddressRejection(error, "read");
+      if (refusal?.error.code !== "ADDRESS_NOT_FOUND") throw addressUnavailable();
+      return { kind: "missing", expiresAt: refusal.expiresAt };
     }
   },
   write: writeVerifiedAddress,
@@ -89,8 +89,8 @@ function AddressesEntry({ routeId }: { routeId: string | undefined }) {
             onApply={city=>updateDraft(old=>old?{...old,cityId:city}:null)}/>
           {field("label","اسم العنوان",80)}{field("details","تفاصيل الوصول",300)}
           {field("latitude","خط العرض",24)}{field("longitude","خط الطول",24)}
-          {!recoveryBlocked?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map}} disabled={busy} style={button} onPress={()=>visit?.toggleMap()}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
-          {map&&!recoveryBlocked?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={JSON.stringify([draft.id,draft.latitude,draft.longitude])} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} onSelect={pin=>visit?.selectPin(pin)}/></View>:null}
+          {!recoveryBlocked?<Pressable testID="address-location-open" accessibilityRole="button" accessibilityState={{expanded:map!==null}} disabled={busy} style={button} onPress={()=>visit?.toggleMap()}><Text style={{color:theme.interactiveText}}>{map?"إغلاق محدد الموقع":Platform.OS==="web"?"تحديد الموقع الحالي":"اختيار الموقع على الخريطة"}</Text></Pressable>:null}
+          {map&&!recoveryBlocked?<View style={Platform.OS==="web"?undefined:{height:460}}><AddressEditor key={map.key} initialPin={parseDraftCoordinates(draft.latitude,draft.longitude)} visit={map}/></View>:null}
           <Pressable accessibilityRole="button" disabled={busy||recoveryBlocked||!toAddressChange(draft)} style={button} onPress={()=>void visit?.save()}>
             <Text style={{color:theme.interactiveText}}>{busy?"جارٍ التحقق…":pending?"إعادة نفس الحفظ":"حفظ لدى DSH"}</Text>
           </Pressable>

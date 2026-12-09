@@ -141,7 +141,7 @@ export function listGoFiles(directory) {
   });
 }
 
-function run(executable, args, cwd, env, timeout = 300000) {
+function run(executable, args, cwd, env, { timeout = 300000, inspect } = {}) {
   const command = /(?:^|[\\/])gofmt(?:\.exe)?$/i.test(executable) && args[0] === "-l"
     ? "-l (" + (args.length - 1) + " source files)"
     : args.join(" ");
@@ -149,11 +149,18 @@ function run(executable, args, cwd, env, timeout = 300000) {
   const result = spawnSync(executable, args, {
     cwd, env, encoding: "utf8", windowsHide: true, timeout, maxBuffer: 64 * 1024 * 1024,
   });
-  if (result.stdout) process.stdout.write(result.stdout);
+  const stdout = result.stdout ?? "";
+  if (!inspect || result.status !== 0 || result.error) process.stdout.write(stdout);
   if (result.stderr) process.stderr.write(result.stderr);
   if (result.error) throw result.error;
   if (result.status !== 0) throw new Error(executable + " exited " + result.status);
-  return result.stdout ?? "";
+  if (!inspect) return stdout;
+  try {
+    return inspect(stdout);
+  } catch (error) {
+    process.stdout.write(stdout);
+    throw error;
+  }
 }
 
 // Failed formatting and full vet do not suppress independent test execution.
@@ -279,8 +286,10 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env, expecte
   // Full go vet has its own phase; do not execute the default subset again.
   const args = ["test", "-json", "-vet=off", "-count=1"];
   const execute = extra => {
-    const output = run(executable, [...args, ...extra, "./..."], directory, env, 600000);
-    const outcome = admitNativeGoTests(output, expectedPackages);
+    const outcome = run(executable, [...args, ...extra, "./..."], directory, env, {
+      timeout: 600000,
+      inspect: output => admitNativeGoTests(output, expectedPackages),
+    });
     console.log("NATIVE_GO_TEST_EXECUTION_PASS tests=" + outcome.passed + " skipped=" + outcome.skipped);
     return outcome;
   };
@@ -295,7 +304,8 @@ function nativeOwnerTests(directory, mode, sonarReport, executable, env, expecte
     const profile = join(scratch, "coverage.out");
     const outcome = execute(["-coverprofile=" + profile]);
     // Native Go validates its own report; reject a valid but unmeasured profile.
-    admitNativeGoCoverage(run(executable, ["tool", "cover", "-func=" + profile], directory, env));
+    const percent = run(executable, ["tool", "cover", "-func=" + profile], directory, env, { inspect: admitNativeGoCoverage });
+    console.log("NATIVE_GO_COVERAGE_PASS percent=" + percent);
     return sonarReport ? { profile: readFileSync(profile), deferred: outcome.deferred } : undefined;
   } finally {
     rmSync(scratch, { recursive: true, force: true });
@@ -334,7 +344,7 @@ function checkOwner(root, name, mode, sonarReport, executable, formatter, env) {
   if (!files.length) throw new Error("No Go source files in " + name);
   return verifyOwnerPhases({
     format() {
-      const unformatted = run(formatter, ["-l", ...files], directory, env, 30000).trim();
+      const unformatted = run(formatter, ["-l", ...files], directory, env, { timeout: 30000 }).trim();
       if (unformatted) throw new Error("gofmt failed for " + name + ": " + unformatted);
     },
     dependencies() {
@@ -426,10 +436,10 @@ export function main(argv = process.argv.slice(2), root = resolve(fileURLToPath(
   requireModeEnvironment(mode);
   const expected = readFileSync(join(root, ".go-version"), "utf8").trim();
   const { executable, env } = prepareSourceGo(expected, root);
-  if (parseVersion(run(executable, ["version"], root, env, 20000)) !== expected) {
+  if (parseVersion(run(executable, ["version"], root, env, { timeout: 20000 })) !== expected) {
     throw new Error("Go toolchain changed");
   }
-  const goRoot = run(executable, ["env", "GOROOT"], root, env, 20000).trim();
+  const goRoot = run(executable, ["env", "GOROOT"], root, env, { timeout: 20000 }).trim();
   const formatter = join(goRoot, "bin", process.platform === "win32" ? "gofmt.exe" : "gofmt");
   const selected = moduleName ? [moduleName] : [...services];
   const coverage = join(root, "coverage");

@@ -18,7 +18,7 @@ export async function loadPolicyCities(caller?: AbortSignal): Promise<PolicyCity
   const deadline = createHttpDeadline(5000);
   const signal = AbortSignal.any([AbortSignal.timeout(5000), ...(caller ? [caller] : [])]);
   const cursors = new Set<string>();
-  let cities: string[] = [];
+  let cities: readonly string[] = [];
   let cursor: string | undefined;
   let revision: number | undefined;
   const current = () => !signal.aborted && deadline.remaining() > 0;

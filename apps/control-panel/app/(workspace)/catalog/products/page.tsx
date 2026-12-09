@@ -1,9 +1,6 @@
 import PublishedOffers from "../../../../src/features/catalog/published-offers";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 
-export const dynamic = "force-dynamic";
-
-export default function Page({ searchParams }: Readonly<{
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  return <PublishedOffers searchParams={searchParams} pathname="/catalog/products" />;
+export default function Page() {
+  return <PublishedOffers pathname="/catalog/products" searchParams={useRouteQuery()} />;
 }

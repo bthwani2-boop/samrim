@@ -1,12 +1,12 @@
-import { notFound, redirect } from "next/navigation";
+import { Navigate, useParams } from "react-router";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import { orderPreparationHref } from "../../../../src/features/operations/order-selection";
+import NotFound from "../../../not-found";
 
-export default async function Page({ params, searchParams }: Readonly<{
-  params: Promise<{ orderId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
-}>) {
-  const [{ orderId }, query] = await Promise.all([params, searchParams]);
+export default function Page() {
+  const { orderId = "" } = useParams<{ orderId: string }>();
+  const query = useRouteQuery();
   const href = orderPreparationHref(orderId, query);
-  if (href === null) notFound();
-  redirect(href);
+  if (href === null) return <NotFound />;
+  return <Navigate to={href} replace />;
 }

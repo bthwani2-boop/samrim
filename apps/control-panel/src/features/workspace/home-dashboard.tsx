@@ -1,7 +1,7 @@
 import type { IdentityOperatorPermission } from "@bthwani/identity";
-import { Alert, Card, Tag } from "antd";
-import Link from "next/link";
 import type { ReactNode } from "react";
+import { Link } from "react-router";
+import { OperatorAlert, OperatorCard, OperatorTag } from "../../components/operator-ui";
 import { visibleWorkspaceEntries } from "../navigation/workspace-registry";
 import { OperatorIcon, workspaceEntryIcons } from "../operator-shell/operator-icon";
 import styles from "./home-dashboard.module.css";
@@ -40,18 +40,18 @@ export default function HomeDashboard({ grants, originalOperator = false, market
         <span className={styles.date}><OperatorIcon name="clock" />{date}</span>
       </header>
 
-      {entries.length === 0 ? <Alert showIcon type="warning" title="لا توجد مساحات عمل مصرح بها حاليًا."
+      {entries.length === 0 ? <OperatorAlert type="warning" title="لا توجد مساحات عمل مصرح بها حاليًا."
         description="راجع مسؤول الصلاحيات إذا كنت تتوقع الوصول إلى مهام أخرى." /> : <>
         <section aria-labelledby="attention-title">
           <div className={styles.sectionHeading}>
             <h2 id="attention-title">الأعمال اليومية</h2>
-            <Tag>حسب صلاحياتك</Tag>
+            <OperatorTag>حسب صلاحياتك</OperatorTag>
           </div>
-          <Card size="small">
+          <OperatorCard size="small">
             <ul className={styles.jobs}>
               {orderedEntries.map(entry => (
                 <li key={entry.href}>
-                  <Link prefetch={false} href={entry.href} className={styles.job}>
+                  <Link to={entry.href} className={styles.job}>
                     <span className={styles.jobIcon}><OperatorIcon name={workspaceEntryIcons[entry.href] ?? "layers"} /></span>
                     <span className={styles.jobContent}>
                       <strong>{entry.label}</strong>
@@ -61,15 +61,15 @@ export default function HomeDashboard({ grants, originalOperator = false, market
                 </li>
               ))}
             </ul>
-          </Card>
+          </OperatorCard>
         </section>
         <div className={styles.overview}>
-          {marketOverview && <Card className={styles.market ?? ""} size="small">{marketOverview}</Card>}
-          <Card size="small" title="نطاق المعلومات">
-            <Alert showIcon type="info" title="المؤشرات التشغيلية الكاملة غير متاحة هنا"
+          {marketOverview && <OperatorCard className={styles.market ?? ""} size="small">{marketOverview}</OperatorCard>}
+          <OperatorCard size="small" title="نطاق المعلومات">
+            <OperatorAlert type="info" title="المؤشرات التشغيلية الكاملة غير متاحة هنا"
               description="لا تُعرض أعداد الطلبات أو الأرصدة أو الإيرادات دون قراءة مؤكدة من مصدرها." />
             <p className={styles.note}>يمكنك الانتقال إلى مساحات العمل لمراجعة المعلومات والإجراءات المتاحة لدورك.</p>
-          </Card>
+          </OperatorCard>
         </div>
       </>}
     </main>

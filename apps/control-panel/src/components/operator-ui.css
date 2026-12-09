@@ -1,0 +1,442 @@
+/* Semantic HTML/CSS foundation for Operator, projected from @bthwani/design-system/theme.css. */
+*, *::before, *::after {
+  box-sizing: border-box;
+}
+
+body {
+  margin: 0;
+  background: var(--surface-warm);
+  color: var(--color-primary);
+  font-family: system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+  line-height: 1.55;
+  -webkit-font-smoothing: antialiased;
+}
+
+a {
+  color: var(--interactive-text);
+  text-decoration: underline;
+  text-underline-offset: 0.15em;
+}
+
+a:hover {
+  color: var(--action-hover);
+}
+
+a:focus-visible,
+button:focus-visible,
+input:focus-visible,
+select:focus-visible,
+textarea:focus-visible,
+summary:focus-visible,
+[tabindex]:focus-visible {
+  outline: 2px solid var(--focus-ring);
+  outline-offset: 2px;
+}
+
+/* Stack and Row layout helpers */
+.op-stack {
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.op-stack--sm {
+  gap: 0.5rem;
+}
+
+.op-stack--lg {
+  gap: 1.25rem;
+}
+
+.op-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.5rem 0.75rem;
+}
+
+.op-row--between {
+  justify-content: space-between;
+}
+
+/* Card */
+.op-card {
+  background: var(--surface-base);
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  padding: 1rem 1.25rem;
+  color: var(--color-primary);
+}
+
+.op-card--sm {
+  padding: 0.75rem 1rem;
+}
+
+.op-card__header {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  margin-block-end: 0.75rem;
+  padding-block-end: 0.625rem;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.op-card__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+  color: var(--color-primary);
+}
+
+/* Buttons */
+.op-btn {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 0.4rem;
+  min-block-size: 2.5rem;
+  padding: 0.45rem 0.95rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-base);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.875rem;
+  font-weight: 600;
+  cursor: pointer;
+  text-decoration: none;
+  transition: background-color 120ms ease, border-color 120ms ease, color 120ms ease;
+}
+
+.op-btn:hover:not(:disabled) {
+  background: var(--surface-muted);
+}
+
+.op-btn--primary {
+  background: var(--action-bg);
+  border-color: var(--action-bg);
+  color: var(--color-on-action);
+}
+
+.op-btn--primary:hover:not(:disabled) {
+  background: var(--action-hover);
+  border-color: var(--action-hover);
+}
+
+.op-btn--primary:active:not(:disabled) {
+  background: var(--action-pressed);
+  border-color: var(--action-pressed);
+}
+
+.op-btn--danger {
+  border-color: var(--danger);
+  color: var(--danger-text);
+  background: var(--danger-soft);
+}
+
+.op-btn--danger.op-btn--primary {
+  background: var(--danger);
+  color: var(--color-inverse);
+}
+
+.op-btn--sm {
+  min-block-size: 2rem;
+  padding: 0.25rem 0.65rem;
+  font-size: 0.8125rem;
+}
+
+.op-btn--block {
+  inline-size: 100%;
+}
+
+.op-btn:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  border-color: var(--border-subtle);
+  cursor: not-allowed;
+  opacity: 0.7;
+}
+
+/* Form controls */
+.op-field {
+  display: flex;
+  flex-direction: column;
+  gap: 0.35rem;
+  margin-block-end: 0.75rem;
+}
+
+.op-field__label {
+  font-size: 0.875rem;
+  font-weight: 600;
+  color: var(--color-primary);
+}
+
+.op-input,
+.op-select,
+.op-textarea {
+  inline-size: 100%;
+  min-block-size: 2.5rem;
+  padding: 0.45rem 0.75rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-strong);
+  background: var(--surface-base);
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.9375rem;
+}
+
+.op-textarea {
+  min-block-size: 5rem;
+  resize: vertical;
+}
+
+.op-input:disabled,
+.op-select:disabled,
+.op-textarea:disabled {
+  background: var(--disabled-bg);
+  color: var(--disabled-text);
+  cursor: not-allowed;
+}
+
+.op-check {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.5rem;
+  min-block-size: 2rem;
+  font-size: 0.9375rem;
+  color: var(--color-primary);
+  cursor: pointer;
+}
+
+.op-check input {
+  inline-size: 1.125rem;
+  block-size: 1.125rem;
+  accent-color: var(--action-bg);
+}
+
+.op-radio-group {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.5rem 1rem;
+  border: 0;
+  margin: 0;
+  padding: 0;
+}
+
+/* Segmented appearance radio group */
+.op-segmented {
+  display: inline-flex;
+  flex-wrap: wrap;
+  gap: 0.25rem;
+  margin: 0;
+  padding: 0.25rem;
+  border-radius: 0.5rem;
+  background: var(--surface-muted);
+  border: 1px solid var(--border-subtle);
+}
+
+.op-segmented__item {
+  display: inline-flex;
+  align-items: center;
+  gap: 0.35rem;
+  min-block-size: 2rem;
+  padding: 0.25rem 0.7rem;
+  border: 0;
+  border-radius: 0.375rem;
+  background: transparent;
+  color: var(--color-secondary);
+  font: inherit;
+  font-size: 0.8125rem;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.op-segmented__item[data-checked="true"] {
+  background: var(--surface-base);
+  color: var(--interactive-text);
+  box-shadow: 0 1px 2px var(--border-subtle);
+}
+
+.op-segmented__item input {
+  accent-color: var(--action-bg);
+}
+
+/* Alerts */
+.op-alert {
+  padding: 0.75rem 1rem;
+  border-radius: 0.5rem;
+  border: 1px solid var(--border-subtle);
+  background: var(--info-soft);
+  color: var(--info-text);
+  font-size: 0.9375rem;
+}
+
+.op-alert--success {
+  background: var(--success-soft);
+  border-color: var(--success);
+  color: var(--success-text);
+}
+
+.op-alert--warning {
+  background: var(--warning-soft);
+  border-color: var(--warning);
+  color: var(--warning-text);
+}
+
+.op-alert--error {
+  background: var(--danger-soft);
+  border-color: var(--danger);
+  color: var(--danger-text);
+}
+
+.op-alert__title {
+  font-weight: 700;
+  margin: 0;
+}
+
+.op-alert__desc {
+  margin: 0.25rem 0 0;
+  font-size: 0.875rem;
+}
+
+/* Tags / Badges */
+.op-tag {
+  display: inline-flex;
+  align-items: center;
+  padding: 0.15rem 0.55rem;
+  border-radius: 999px;
+  font-size: 0.75rem;
+  font-weight: 600;
+  background: var(--surface-muted);
+  color: var(--color-secondary);
+  border: 1px solid var(--border-subtle);
+}
+
+.op-tag--success {
+  background: var(--success-soft);
+  color: var(--success-text);
+  border-color: var(--success);
+}
+
+.op-tag--warning {
+  background: var(--warning-soft);
+  color: var(--warning-text);
+  border-color: var(--warning);
+}
+
+.op-tag--error {
+  background: var(--danger-soft);
+  color: var(--danger-text);
+  border-color: var(--danger);
+}
+
+.op-tag--info {
+  background: var(--info-soft);
+  color: var(--info-text);
+  border-color: var(--info);
+}
+
+/* Semantic Tables with responsive horizontal scroll */
+.op-table-wrap {
+  inline-size: 100%;
+  overflow-x: auto;
+  border: 1px solid var(--border-subtle);
+  border-radius: 0.75rem;
+  background: var(--surface-base);
+}
+
+.op-table {
+  inline-size: 100%;
+  border-collapse: collapse;
+  text-align: start;
+  font-size: 0.875rem;
+}
+
+.op-table th,
+.op-table td {
+  padding: 0.65rem 0.85rem;
+  border-block-end: 1px solid var(--border-subtle);
+  vertical-align: middle;
+}
+
+.op-table th {
+  background: var(--surface-muted);
+  color: var(--color-secondary);
+  font-weight: 700;
+  white-space: nowrap;
+}
+
+.op-table tbody tr:last-child td {
+  border-block-end: 0;
+}
+
+.op-table tbody tr:hover {
+  background: var(--surface-warm);
+}
+
+/* Typography helpers */
+.op-text-secondary {
+  color: var(--color-secondary);
+  font-size: 0.875rem;
+}
+
+.op-text-danger {
+  color: var(--danger-text);
+}
+
+/* Native dialog (Drawer & Confirm modal) */
+.op-dialog {
+  padding: 0;
+  border: 1px solid var(--border-strong);
+  border-radius: 0.75rem;
+  background: var(--surface-base);
+  color: var(--color-primary);
+  max-inline-size: min(28rem, calc(100vw - 2rem));
+  inline-size: 100%;
+  box-shadow: var(--shadow-card);
+}
+
+.op-dialog::backdrop {
+  background: var(--overlay-scrim);
+}
+
+.op-dialog__body {
+  padding: 1.25rem;
+  display: flex;
+  flex-direction: column;
+  gap: 0.75rem;
+}
+
+.op-dialog--drawer {
+  margin: 0;
+  margin-inline-start: auto;
+  max-inline-size: min(19rem, 100vw);
+  block-size: 100dvh;
+  max-block-size: 100dvh;
+  border-radius: 0;
+  border-inline-end: 0;
+  border-block: 0;
+}
+
+.op-dialog__header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 0.5rem;
+  padding: 0.85rem 1rem;
+  border-block-end: 1px solid var(--border-subtle);
+}
+
+.op-dialog__title {
+  margin: 0;
+  font-size: 1rem;
+  font-weight: 700;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .op-btn {
+    transition: none;
+  }
+}

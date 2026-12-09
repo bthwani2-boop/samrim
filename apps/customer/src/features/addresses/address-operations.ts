@@ -1,4 +1,4 @@
-import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress } from "@bthwani/dsh";
+import { type CustomerAddressChange, DshPublicError, evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId, isPublicId, listCustomerAddresses, normalizeCustomerAddressChange, saveCustomerAddress, settleDshOwnerRefusal } from "@bthwani/dsh";
 import type { VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "../access/customer-native-session.ts";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session.ts";
@@ -20,13 +20,18 @@ const addressUnknown = () => new DshPublicError(503, "OPERATION_RESULT_UNKNOWN")
 // authorization status as evidence of Identity session loss.
 export type AddressOperation = "session" | "list" | "read" | "serviceability" | "save";
 
-export function definitiveAddressRejection(cause: unknown, kind: AddressOperation): cause is DshPublicError {
-  return cause instanceof DshPublicError && (
-    (cause.status === 400 && cause.code === "INVALID_REQUEST") ||
+export function settledAddressRejection(cause: unknown, kind: AddressOperation) {
+  if (!(cause instanceof DshPublicError) || cause.settledExpiresAt === undefined) return undefined;
+  // DSH owns the provenance and canonical status/code, not the public
+  // constructor or mutable status fields on an arbitrary Error.
+  const error = settleDshOwnerRefusal(cause, cause.settledExpiresAt);
+  if (!error || error.settledExpiresAt === undefined) return undefined;
+  const definitive = (error.status === 400 && error.code === "INVALID_REQUEST") ||
     (kind === "save"
-      ? (cause.status === 404 && cause.code === "CITY_UNAVAILABLE") ||
-        (cause.status === 409 && cause.code === "ADDRESS_VERSION_CONFLICT")
-      : kind === "read" && cause.status === 404 && cause.code === "ADDRESS_NOT_FOUND"));
+      ? (error.status === 404 && error.code === "CITY_UNAVAILABLE") ||
+        (error.status === 409 && error.code === "ADDRESS_VERSION_CONFLICT")
+      : kind === "read" && error.status === 404 && error.code === "ADDRESS_NOT_FOUND");
+  return definitive ? { error, expiresAt: error.settledExpiresAt } : undefined;
 }
 
 // Only an exact, currently authorized rejection can clear a dispatched write.
@@ -34,13 +39,22 @@ export async function runAddressOperation<T>(signal: AbortSignal, kind: AddressO
   operation: (lifetime: AbortSignal, dispatch: () => void, now: OwnerOperationClock, constrain: ConstrainExpiry) => Promise<T>): Promise<T> {
   signal.throwIfAborted();
   let dispatched = false;
-  return runCustomerOwnerOperation(signal, 15000, (lifetime, check, now, constrain) =>
-    operation(lifetime, () => { check(); dispatched = kind === "save"; }, now, constrain),
-  (cause, interrupted, expired) => {
-    if (dispatched && (interrupted || !definitiveAddressRejection(cause, kind))) throw addressUnknown();
+  let admittedRefusal: DshPublicError | undefined;
+  return runCustomerOwnerOperation(signal, 15000, async (lifetime, check, now, constrain) => {
+    try {
+      return await operation(lifetime, () => { check(); dispatched = kind === "save"; }, now, constrain);
+    } catch (cause) {
+      const refusal = settledAddressRejection(cause, kind);
+      if (!refusal) throw cause;
+      admittedRefusal = settleDshOwnerRefusal(refusal.error, constrain(refusal.expiresAt));
+      if (!admittedRefusal) throw addressUnavailable();
+      throw admittedRefusal;
+    }
+  }, (cause, interrupted, expired) => {
+    if (!interrupted && !expired && admittedRefusal && cause === admittedRefusal) throw admittedRefusal;
+    if (dispatched) throw addressUnknown();
     if (expired) throw addressDenied();
-    if (!interrupted && (definitiveAddressRejection(cause, kind) ||
-      (cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED"))) throw cause;
+    if (!interrupted && cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
     throw addressUnavailable();
   });
 }
@@ -74,7 +88,8 @@ export function createNativeAddressTransport(binding: NativeBinding) {
       if (!Number.isFinite(expiresAt) || expiresAt <= now()) throw addressDenied();
       constrain(expiresAt);
       if (result.kind === "settled-error") {
-        if (definitiveAddressRejection(result.error, kind)) throw new DshPublicError(result.error.status, result.error.code, expiresAt);
+        const refusal = settledAddressRejection(settleDshOwnerRefusal(result.error, expiresAt), kind);
+        if (refusal) throw refusal.error;
         throw addressUnavailable();
       }
       if (result.value.actorId !== before.session.actorId) throw addressUnavailable();

@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { useLocalSearchParams } from "expo-router";
 import { useMemo } from "react";
 import OrderScreen, { InvalidOrderDetail } from "../../src/features/orders/order-screen";

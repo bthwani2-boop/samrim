@@ -10,7 +10,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
-	"github.com/lib/pq"
 )
 
 // PostgresInterestRepository owns candidate contact data, not standing or Identity.
@@ -29,12 +28,17 @@ func (r *PostgresInterestRepository) Insert(ctx context.Context, in InterestSubm
 	if r == nil || r.db == nil {
 		return ErrOwnerUnavailable
 	}
-	_, err := r.db.ExecContext(ctx, `INSERT INTO `+pq.QuoteIdentifier(r.schema)+`.captain_interest
+	tx, err := ownerschema.BeginTransaction(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return ErrUnknownResult
+	}
+	defer tx.Rollback()
+	_, err = tx.ExecContext(ctx, `INSERT INTO captain_interest
     (name,phone,city,district,vehicle_type,plate_registered,phone_type,experienced,experience_details)
     VALUES($1,$2,$3,$4,$5,$6,$7,$8,$9)
     ON CONFLICT (phone) DO NOTHING`,
 		in.Name, in.Phone, in.City, in.District, in.VehicleType, in.PlateRegistered, in.PhoneType, in.Experienced, in.ExperienceDetails)
-	if err != nil {
+	if err != nil || tx.Commit() != nil {
 		return ErrUnknownResult
 	}
 	return nil
@@ -66,8 +70,13 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	if filter.Contacted != nil {
 		contacted = *filter.Contacted
 	}
-	rows, err := r.db.QueryContext(ctx, `SELECT id,name,phone,city,district,vehicle_type,plate_registered,phone_type,
-    experienced,experience_details,(contacted_at IS NOT NULL),created_at FROM `+pq.QuoteIdentifier(r.schema)+`.captain_interest
+	tx, err := ownerschema.BeginTransaction(ctx, r.db, r.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return InterestPage{}, ErrOwnerUnavailable
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT id,name,phone,city,district,vehicle_type,plate_registered,phone_type,
+    experienced,experience_details,(contacted_at IS NOT NULL),created_at FROM captain_interest
     WHERE ($1::pg_catalog.int8 OPERATOR(pg_catalog.=) 0 OR id OPERATOR(pg_catalog.<) $1)
       AND ($2::pg_catalog.text OPERATOR(pg_catalog.=) '' OR city OPERATOR(pg_catalog.=) $2)
       AND ($3::pg_catalog.text OPERATOR(pg_catalog.=) '' OR vehicle_type OPERATOR(pg_catalog.=) $3)
@@ -86,7 +95,7 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 		}
 		page.Items = append(page.Items, entry)
 	}
-	if rows.Err() != nil || rows.Close() != nil {
+	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
 		return InterestPage{}, ErrOwnerUnavailable
 	}
 	if len(page.Items) > filter.Limit {
@@ -95,11 +104,16 @@ func (r *PostgresInterestRepository) List(ctx context.Context, filter InterestFi
 	}
 	return page, nil
 }
-func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string) (Interest, error) {
-	if r == nil || r.db == nil || !jsonwire.ValidVersion(id) || !identityaccess.ValidActorID(actorID) {
+func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64, actorID string, confirm func(context.Context) error) (Interest, error) {
+	if r == nil || r.db == nil || !jsonwire.ValidVersion(id) || !identityaccess.ValidActorID(actorID) || confirm == nil {
 		return Interest{}, ErrInvalidChange
 	}
-	row, err := scanInterest(r.db.QueryRowContext(ctx, `UPDATE `+pq.QuoteIdentifier(r.schema)+`.captain_interest
+	tx, err := ownerschema.BeginTransaction(ctx, r.db, r.schema, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return Interest{}, ErrOwnerUnavailable
+	}
+	defer tx.Rollback()
+	row, err := scanInterest(tx.QueryRowContext(ctx, `UPDATE captain_interest
     SET contacted_at=COALESCE(contacted_at,pg_catalog.clock_timestamp()),
         contacted_by_actor=COALESCE(contacted_by_actor,$2)
     WHERE id OPERATOR(pg_catalog.=) $1 RETURNING id,name,phone,city,district,vehicle_type,plate_registered,phone_type,
@@ -109,6 +123,9 @@ func (r *PostgresInterestRepository) MarkContacted(ctx context.Context, id int64
 	}
 	if err != nil {
 		return Interest{}, ErrOwnerUnavailable
+	}
+	if err = commitAuthorized(ctx, tx, confirm); err != nil {
+		return Interest{}, err
 	}
 	return row, nil
 }

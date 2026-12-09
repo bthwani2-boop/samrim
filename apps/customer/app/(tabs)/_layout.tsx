@@ -1,5 +1,5 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { usePrimaryNavigation } from "@bthwani/expo-experience/navigation";
 import { Link, Tabs } from "expo-router";
 import type { ComponentProps } from "react";
 import { Text, View } from "react-native";

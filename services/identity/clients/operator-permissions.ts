@@ -24,7 +24,7 @@ export async function changeOriginalOperatorPermission(
 /** Identity checks the current original Operator before reading the requested actor. */
 export async function reviewOriginalOperatorPermissions(
   baseUrl: string, bearer: string, targetActorId: string, signal?: AbortSignal,
-): Promise<OperatorPermissionRevision[]> {
+): Promise<readonly OperatorPermissionRevision[]> {
   if (!isOperatorActorId(targetActorId)) throw new IdentityClientError(400, "INVALID_REQUEST");
   const operation = identityOperations.reviewOriginalOperatorPermissions;
   const body = await ownerRequest(baseUrl, operation.path.replace("{actorId}", targetActorId),

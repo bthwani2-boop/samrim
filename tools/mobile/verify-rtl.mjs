@@ -5,15 +5,15 @@ import { dirname, extname, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parse } from "@babel/parser";
 import babelTraverse from "@babel/traverse";
-import { parse as parseHtml } from "parse5";
 import { readVerifiedFile, samePath } from "../security/verify-secrets.mjs";
+import { assertExpoSpaDocument } from "./expo-spa-document.mjs";
 
 const traverse = babelTraverse.default;
 const checkoutRoot = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const apps = ["customer", "merchant", "captain"];
 const spaDocuments = apps.map(app => "apps/" + app + "/public/index.html");
 const retiredServerDocuments = new Set(apps.map(app => "apps/" + app + "/app/+html.tsx"));
-const retiredDocumentOwner = "packages/tamagui-config/src/web-document.tsx";
+const retiredDocumentOwner = "packages/expo-experience/src/web-document.tsx";
 const extensions = new Set([".js", ".jsx", ".mjs", ".cjs", ".ts", ".tsx", ".mts", ".cts"]);
 const generated = new Set(["node_modules", ".git", ".expo", ".next", ".nx"]);
 const mutationNames = new Set(["forceRTL", "allowRTL", "swapLeftAndRightInRTL"]);
@@ -294,29 +294,6 @@ export function sourceViolations(source, filename) {
   return [...new Set(issues)];
 }
 
-// This is source-only admission of the native SPA document, not a renderer.
-function spaDocumentViolations(source, file) {
-  const errors = [];
-  const document = parseHtml(source, { sourceCodeLocationInfo: true, onParseError: error => errors.push(error.code) });
-  const html = document.childNodes.find(node => node.tagName === "html");
-  const body = html?.childNodes.find(node => node.tagName === "body");
-  const head = html?.childNodes.find(node => node.tagName === "head");
-  const attr = (node, name) => node?.attrs?.find(item => item.name === name)?.value;
-  const root = body?.childNodes.filter(node => node.tagName === "div" && attr(node, "id") === "root");
-  if (errors.length || !html?.sourceCodeLocation?.startTag || !body?.sourceCodeLocation?.startTag ||
-      attr(html, "lang") !== "ar" || attr(html, "dir") !== "rtl" ||
-      attr(body, "lang") !== undefined || attr(body, "dir") !== undefined ||
-      attr(html, "style") !== undefined || attr(body, "style") !== undefined ||
-      root?.length !== 1 || root[0].childNodes.length !== 0) {
-    return [file + ": native SPA must provide one explicit Arabic RTL document and empty Expo root"];
-  }
-  if (file === "apps/customer/public/index.html") {
-    const robots = head?.childNodes.filter(node => node.tagName === "meta" && attr(node, "name")?.toLowerCase() === "robots") ?? [];
-    if (robots.length !== 1 || attr(robots[0], "content") !== "noindex, nofollow") return [file + ": unapproved Customer indexing"];
-  }
-  return [];
-}
-
 export function verifyRtl(checkout = checkoutRoot) {
   const root = resolve(checkout);
   const issues = [];
@@ -411,10 +388,13 @@ export function verifyRtl(checkout = checkoutRoot) {
     if (entry?.isFile()) {
       seenDocuments.add(document);
       filesChecked++;
-      read(spa, source => spaDocumentViolations(source, document));
+      read(spa, source => {
+        try { assertExpoSpaDocument(source, { name: document.split("/")[1], stage: "source" }); return []; }
+        catch (error) { return [document + ": " + error.message]; }
+      });
     } else if (entry) issues.push(document + ": expected native SPA document file");
   }
-  const manifest = join(root, "packages", "tamagui-config", "package.json");
+  const manifest = join(root, "packages", "expo-experience", "package.json");
   const manifestEntry = inspect(manifest);
   if (manifestEntry && !manifestEntry.isFile()) issues.push(name(manifest) + ": expected document owner manifest file");
   if (manifestEntry?.isFile()) read(manifest, source => {
@@ -423,7 +403,7 @@ export function verifyRtl(checkout = checkoutRoot) {
     } catch { /* invalid manifest */ }
     return [name(manifest) + ": retired Expo server document export must remain absent"];
   });
-  scanOwners("packages", "src", ["design-system", "tamagui-config"]);
+  scanOwners("packages", "src", ["design-system", "expo-experience"]);
   scanOwners("services", "clients");
   for (const doc of spaDocuments) if (!seenDocuments.has(doc)) issues.push(doc + ": canonical Arabic document missing or not admitted");
   return { filesChecked, issues: [...new Set(issues)] };

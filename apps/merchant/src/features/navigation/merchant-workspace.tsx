@@ -1,8 +1,8 @@
 import type { MerchantCatalogStatus, MerchantDSHStanding } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
-import { usePrimaryNavigation } from "@bthwani/tamagui-config/navigation";
-import { DeviceNotificationSettings } from "@bthwani/tamagui-config/notification-settings";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import AppearancePreferences from "@bthwani/expo-experience/appearance-preferences";
+import { usePrimaryNavigation } from "@bthwani/expo-experience/navigation";
+import { DeviceNotificationSettings } from "@bthwani/expo-experience/notification-settings";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";

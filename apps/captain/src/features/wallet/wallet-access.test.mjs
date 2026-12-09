@@ -4,10 +4,10 @@ import { createCaptainWalletAccess } from "./wallet-access.ts";
 
 const now = Date.parse("2026-12-03T00:00:00Z");
 const standing = { actorId: "captain-a", version: 3, status: "APPROVED" };
-const balance = (actorId = standing.actorId) => ({ actorId, currency: "YER", postedPersonalFundingYer: "9223372036854775808" });
+const balance = (actorId = standing.actorId) => ({ actorId, currency: "YER", postedPersonalFundingYer: "9223372036854775808", activeCodHoldYer: "300", debitedCodYer: "200", availableCodCoverYer: "9223372036854775308" });
 const history = (actorId = standing.actorId, items = [], nextCursor = null) =>
   ({ actorId, currency: "YER", items, hasMore: nextCursor !== null, nextCursor });
-const wallet = (value = balance(), page = history(value.actorId)) => ({ actorId: value.actorId, balance: value, history: page });
+const wallet = (value = balance(), page = history(value.actorId)) => ({ actorId: value.actorId, coverage: value, history: page });
 const settle = () => new Promise(resolve => setImmediate(resolve));
 
 function harness(t) {
@@ -17,7 +17,7 @@ function harness(t) {
   const owner = createCaptainWalletAccess(standing, (expected, signal) =>
     new Promise((resolve, reject) => requests.push({ expected, signal, resolve, reject })),
     (expected, cursor, signal) => new Promise((resolve, reject) => pages.push({ expected, cursor, signal, resolve, reject })));
-  const focus = owner.focus(false);
+  const focus = owner.focus(false, () => true);
   t.after(() => focus.dispose());
   return { owner, requests, focus, pages };
 }
@@ -31,8 +31,9 @@ test("wallet only displays exact verified funding during current foreground visi
   await settle();
   const verified = owner.getSnapshot();
   assert.equal(verified.kind, "ready");
-  assert.equal(verified.balance.postedPersonalFundingYer, "9223372036854775808");
-  assert.equal(Object.hasOwn(verified.balance, "availableYer"), false);
+  assert.equal(verified.coverage.postedPersonalFundingYer, "9223372036854775808");
+  assert.equal(verified.coverage.availableCodCoverYer, "9223372036854775308");
+  assert.equal(Object.hasOwn(verified.coverage, "availableYer"), false);
   focus.setActive(false);
   assert.equal(owner.getSnapshot().kind, "checking");
   owner.refresh(verified);
@@ -113,14 +114,15 @@ test("foreground revalidation preserves only the current unexpired balance and e
   const pending = owner.getSnapshot();
   assert.equal(pending.kind, "ready");
   assert.equal(pending.refreshing, true);
-  assert.equal(pending.balance, first.balance);
+  assert.equal(pending.coverage, first.coverage);
   assert.equal(pending.expiresAt, first.expiresAt);
   owner.refresh(pending);
   assert.equal(requests.length, 2);
-  requests[1].resolve({ value: wallet({ ...balance(), postedPersonalFundingYer: "29" }), expiresAt: now + 90_000 });
+  requests[1].resolve({ value: wallet({ ...balance(), postedPersonalFundingYer: "529", activeCodHoldYer: "300", debitedCodYer: "200", availableCodCoverYer: "29" }), expiresAt: now + 90_000 });
   await settle();
   assert.equal(owner.getSnapshot().refreshing, false);
-  assert.equal(owner.getSnapshot().balance.postedPersonalFundingYer, "29");
+  assert.equal(owner.getSnapshot().coverage.postedPersonalFundingYer, "529");
+  assert.equal(owner.getSnapshot().coverage.availableCodCoverYer, "29");
   t.mock.timers.tick(30_000);
   assert.equal(requests.length, 3);
   requests[2].reject(new Error("owner authorization unavailable"));
@@ -258,7 +260,7 @@ test("wallet presentation rejects a corrupt operation clock even with a supplied
       const requests = [];
       const owner = createCaptainWalletAccess(standing, (_expected, signal) =>
         new Promise(resolve => requests.push({ signal, resolve })), async () => assert.fail("unexpected page"), () => now);
-      const focus = owner.focus(true);
+      const focus = owner.focus(true, () => true);
       child.after(() => focus.dispose());
       assert.equal(requests.length, 1);
       mono = invalid;

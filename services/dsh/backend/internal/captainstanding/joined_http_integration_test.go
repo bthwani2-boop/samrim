@@ -10,14 +10,17 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/http/httptest"
 	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	_ "github.com/lib/pq"
@@ -246,6 +249,12 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		if resp.Header.Get("Cache-Control") != "no-store" {
 			t.Fatalf("%s missing no-store", path)
 		}
+		if expect == http.StatusNoContent {
+			if len(raw) != 0 {
+				t.Fatal("bodyless owner receipt contained a body")
+			}
+			return ownerReply{}
+		}
 		if expect >= 400 {
 			return ownerReply{}
 		}
@@ -392,6 +401,80 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		page.Items[0].ID != "captain-standing-2" || page.Items[0].Kind != "CAPTAIN_STANDING_APPROVED" || page.Items[0].Read {
 		t.Fatal("actual committed approval notification missing")
 	}
+
+	// Revoke an independent synthetic session exactly at the authority
+	// observation preceding or following the durable acknowledgement. The
+	// genuine Identity endpoint supplies the rejection and PostgreSQL
+	// supplies the independent readback. Existing sessions must survive.
+	if !t.Run("NotificationCommitAuthority", func(t *testing.T) {
+		owner, err := identityaccess.NewIdentitySessionHTTP(identityURL)
+		if err != nil {
+			t.Fatal(err)
+		}
+		inbox, err := notifications.NewRepository(db, dshSchema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		path := notifications.InboxPath + "/captain-standing-2/read"
+		var first sql.NullTime
+		for _, tc := range []struct {
+			name       string
+			at, status int
+			code       string
+			read       bool
+		}{
+			{"revoked-before-commit", 2, http.StatusUnauthorized, "UNAUTHORIZED", false},
+			{"revoked-after-commit", 3, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN", true},
+		} {
+			if !t.Run(tc.name, func(t *testing.T) {
+				token := createBearer(customer, "customer")
+				var logoutErr error
+				identity := &timedIdentityObservation{IdentitySessionHTTP: owner, at: tc.at, before: func(c context.Context) error {
+					req, e := http.NewRequestWithContext(c, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+					if e != nil {
+						return e
+					}
+					req.Header.Set("Authorization", "Bearer "+token)
+					res, e := httpClient.Do(req)
+					if e != nil {
+						return e
+					}
+					defer res.Body.Close()
+					if res.StatusCode != http.StatusNoContent {
+						return fmt.Errorf("logout status=%d", res.StatusCode)
+					}
+					return nil
+				}}
+				req := httptest.NewRequestWithContext(ctx, http.MethodPost, path, nil)
+				req.Header.Set("Authorization", "Bearer "+token)
+				w := httptest.NewRecorder()
+				notifications.NewHandler(identity, inbox).ServeHTTP(w, req)
+				logoutErr = identity.failure
+				var body map[string]string
+				if logoutErr != nil || identity.calls != tc.at || w.Code != tc.status ||
+					json.Unmarshal(w.Body.Bytes(), &body) != nil || len(body) != 1 || body["error"] != tc.code ||
+					w.Header().Get("Cache-Control") != "no-store" {
+					t.Errorf("ack status=%d calls=%d want=%d/%d logout=%v body=%s", w.Code, identity.calls, tc.status, tc.at, logoutErr, w.Body.String())
+				}
+				if err := db.QueryRowContext(ctx, "SELECT read_at FROM "+dshSchema+".actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", customer).Scan(&first); err != nil || first.Valid != tc.read {
+					t.Errorf("durable acknowledgement=%v want=%v err=%v", first.Valid, tc.read, err)
+				}
+			}) {
+				t.FailNow()
+			}
+		}
+		got := send("POST", ackPath, secondDeviceBearer, "", 200)
+		if got.ActorID != customer || !got.Read || got.ID != "captain-standing-2" {
+			t.Fatal("successor receipt not recovered")
+		}
+		var recovered sql.NullTime
+		if err := db.QueryRowContext(ctx, "SELECT read_at FROM "+dshSchema+".actor_notifications WHERE recipient_actor_id=$1 AND event_id='captain-standing-2'", customer).Scan(&recovered); err != nil || !recovered.Valid || !recovered.Time.Equal(first.Time) {
+			t.Fatalf("successor rewrote original acknowledgement: %v", err)
+		}
+		t.Log("NOTIFICATION_COMMIT_AUTHORITY_PASS precommit=0 postcommit=1 identity_logout=true exact_recovery=true")
+	}) {
+		t.FailNow()
+	}
 	for _, token := range []string{customerBearer, secondDeviceBearer} {
 		if ack := send("POST", ackPath, token, "", 200); ack.ActorID != customer || ack.ID != "captain-standing-2" || !ack.Read {
 			t.Fatal("same recipient acknowledgement did not recover confirmed result")
@@ -433,20 +516,42 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 		t.Fatal("Captain session did not recover the same recipient receipt")
 	}
 	send("POST", admit, customerBearer, "", 409)
-	refreshed := send("POST", resume, customerBearer, "", 200)
-	if len(refreshed.AccessToken) != 43 || refreshed.AccessToken == captain {
-		t.Fatal("Captain re-entry did not rotate credential")
+	// Re-entry is independent sign-in, not a refresh or role-wide revocation.
+	secondCaptain := send("POST", resume, customerBearer, "", 200).AccessToken
+	if len(secondCaptain) != 43 || secondCaptain == captain {
+		t.Fatal("Captain re-entry did not issue a distinct credential")
 	}
-	send("GET", identityURL+"/v1/sessions/current", captain, "", 401)
-	send("GET", inboxPath, captain, "", 401)
-	send("GET", dshURL+"/v1/captains/me/standing", refreshed.AccessToken, "", 200)
+	for _, token := range []string{captain, secondCaptain} {
+		if principal := send("GET", identityURL+"/v1/sessions/current", token, "", 200); principal.ActorID != customer || principal.Role != "captain" {
+			t.Fatal("independent Captain session has incorrect principal")
+		}
+		if standing := send("GET", dshURL+"/v1/captains/me/standing", token, "", 200); standing.ActorID != customer || standing.Version != 2 {
+			t.Fatal("independent Captain session lost approved standing")
+		}
+		if page := send("GET", inboxPath, token, "", 200); page.ActorID != customer || len(page.Items) != 1 ||
+			page.Items[0].ID != "captain-standing-2" || !page.Items[0].Read || page.UnreadCount != 0 {
+			t.Fatal("independent Captain session lost durable recipient receipt")
+		}
+	}
 
 	suspension := `{"status":"SUSPENDED","expectedVersion":2,"operationId":"cap-joined-suspend-01","reason":"synthetic suspension"}`
 	stopped := send("PATCH", operatorStanding, operatorBearer, suspension, 200)
 	if stopped.Status != "SUSPENDED" || stopped.Version != 3 {
 		t.Fatalf("DSH suspension failed: %+v", stopped)
 	}
-	send("GET", dshURL+"/v1/captains/me/standing", refreshed.AccessToken, "", 403)
+	// DSH suspension applies to both credentials, not to Identity's
+	// independent session lifecycle. Logout subsequently retires only one.
+	for _, token := range []string{captain, secondCaptain} {
+		send("GET", identityURL+"/v1/sessions/current", token, "", 200)
+		send("GET", dshURL+"/v1/captains/me/standing", token, "", 403)
+	}
+	send("DELETE", identityURL+"/v1/sessions/current", captain, "", 204)
+	send("GET", identityURL+"/v1/sessions/current", captain, "", 401)
+	send("GET", inboxPath, captain, "", 401)
+	send("DELETE", identityURL+"/v1/sessions/current", captain, "", 401)
+	send("GET", identityURL+"/v1/sessions/current", secondCaptain, "", 200)
+	send("GET", dshURL+"/v1/captains/me/standing", secondCaptain, "", 403)
+	send("GET", identityURL+"/v1/sessions/current", customerBearer, "", 200)
 	send("GET", eligibility, customerBearer, "", 403)
 	send("GET", application, customerBearer, "", 403)
 	send("POST", resume, customerBearer, "", 403)
@@ -506,9 +611,23 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+roles+" WHERE actor_id=$1 AND role='captain' AND status='ACTIVE'", customer).Scan(&roleCount); err != nil || roleCount != 1 {
 		t.Fatalf("Identity role count=%d err=%v", roleCount, err)
 	}
-	var sessionsCount int
-	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount); err != nil || sessionsCount != 2 {
-		t.Fatalf("durable Identity Captain credentials count=%d err=%v", sessionsCount, err)
+	var sessionsCount, captainRevoked int
+	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*),count(revoked_at) FROM "+sessions+" WHERE actor_id=$1 AND role='captain'", customer).Scan(&sessionsCount, &captainRevoked); err != nil || sessionsCount != 2 || captainRevoked != 1 {
+		t.Fatalf("durable Identity Captain credentials count=%d revoked=%d err=%v", sessionsCount, captainRevoked, err)
+	}
+	for _, entry := range []struct {
+		token   string
+		revoked bool
+	}{{captain, true}, {secondCaptain, false}} {
+		raw, decodeErr := base64.RawURLEncoding.DecodeString(entry.token)
+		if decodeErr != nil {
+			t.Fatal("issued credential encoding invalid")
+		}
+		digest := sha256.Sum256(raw)
+		var revoked bool
+		if err = independentIdentity.QueryRowContext(ctx, "SELECT revoked_at IS NOT NULL FROM "+sessions+" WHERE actor_id=$1 AND role='captain' AND token_digest=$2", customer, digest[:]).Scan(&revoked); err != nil || revoked != entry.revoked {
+			t.Fatal("durable retirement did not match the presented credential")
+		}
 	}
 	var revokedPermissions, revokedSessions int
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+permissions+" WHERE actor_id=$1 AND permission='operations' AND state='REVOKED'", operator).Scan(&revokedPermissions); err != nil || revokedPermissions != 1 {
@@ -517,5 +636,164 @@ func TestCaptainJoinedRealHTTPAndPostgres(t *testing.T) {
 	if err = independentIdentity.QueryRowContext(ctx, "SELECT count(*) FROM "+sessions+" WHERE actor_id=$1 AND role='operator' AND revoked_at IS NOT NULL", operator).Scan(&revokedSessions); err != nil || revokedSessions != 1 {
 		t.Fatal("revoked Operator session not durable")
 	}
+
+	t.Run("CaptainMutationCommitAuthority", func(t *testing.T) {
+		// Add independent actors only in this disposable fixture. Revocation
+		// uses Identity's real logout endpoint at a precise observation.
+		const applicant = "captain-commit-authority-s02"
+		const reviewer = "operator-commit-authority-s02"
+		for _, v := range []struct{ actor, role string }{{applicant, "customer"}, {reviewer, "operator"}} {
+			if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+actors+" (id,status,verified_at) VALUES($1,'ACTIVE',clock_timestamp()-interval '1 hour')", v.actor); e != nil {
+				t.Fatal(e)
+			}
+			if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+roles+" (actor_id,role,status) VALUES($1,$2,'ACTIVE')", v.actor, v.role); e != nil {
+				t.Fatal(e)
+			}
+		}
+		if _, e := identityDB.ExecContext(ctx, "INSERT INTO "+permissions+" (actor_id,role,permission,state) VALUES($1,'operator','operations','ACTIVE')", reviewer); e != nil {
+			t.Fatal(e)
+		}
+		owner, e := identityaccess.NewIdentitySessionHTTP(identityURL)
+		if e != nil {
+			t.Fatal(e)
+		}
+		standing, e := NewPostgresRepository(db, dshSchema)
+		if e != nil {
+			t.Fatal(e)
+		}
+		interest, e := NewPostgresInterestRepository(db, dshSchema)
+		if e != nil {
+			t.Fatal(e)
+		}
+		standingHandler := func(i identityaccess.Sessions) http.Handler { return NewHTTPHandler(NewService(i, standing)) }
+		interestHandler := func(i identityaccess.Sessions) http.Handler {
+			return NewInterestHTTPHandler(NewInterestService(i, interest))
+		}
+		observe := func(actor, role, method, path, body string, at int, mount func(identityaccess.Sessions) http.Handler) {
+			t.Helper()
+			token := createBearer(actor, role)
+			fault := &timedIdentityObservation{IdentitySessionHTTP: owner, at: at, before: func(c context.Context) error {
+				req, e := http.NewRequestWithContext(c, http.MethodDelete, identityURL+"/v1/sessions/current", nil)
+				if e != nil {
+					return e
+				}
+				req.Header.Set("Authorization", "Bearer "+token)
+				res, e := httpClient.Do(req)
+				if e != nil {
+					return e
+				}
+				defer res.Body.Close()
+				if res.StatusCode != 204 {
+					return fmt.Errorf("logout status=%d", res.StatusCode)
+				}
+				return nil
+			}}
+			req := httptest.NewRequestWithContext(ctx, method, path, strings.NewReader(body))
+			req.Header.Set("Authorization", "Bearer "+token)
+			if body != "" {
+				req.Header.Set("Content-Type", "application/json")
+			}
+			w := httptest.NewRecorder()
+			mount(fault).ServeHTTP(w, req)
+			want, code := 401, "UNAUTHORIZED"
+			if at == 3 {
+				want, code = 503, "OPERATION_RESULT_UNKNOWN"
+			}
+			var payload map[string]string
+			if fault.failure != nil || fault.calls != at || w.Code != want || json.Unmarshal(w.Body.Bytes(), &payload) != nil || len(payload) != 1 || payload["error"] != code || w.Header().Get("Cache-Control") != "no-store" {
+				t.Fatalf("authority observation %s/%d: status=%d calls=%d logout=%v", path, at, w.Code, fault.calls, fault.failure)
+			}
+		}
+		observe(applicant, "customer", http.MethodPost, CaptainApplicationPath, "", 2, standingHandler)
+		var count int
+		if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+".captain_standing WHERE actor_id=$1", applicant).Scan(&count); e != nil || count != 0 {
+			t.Fatalf("denied application effects=%d err=%v", count, e)
+		}
+		observe(applicant, "customer", http.MethodPost, CaptainApplicationPath, "", 3, standingHandler)
+		got := send("GET", dshURL+CaptainApplicationPath, createBearer(applicant, "customer"), "", 200)
+		if got.ActorID != applicant || got.Status != "PENDING" || got.Version != 1 {
+			t.Fatal("application recovery mismatch")
+		}
+		path := OperatorCaptainsPath + "/" + applicant + "/standing"
+		decision := `{"status":"APPROVED","expectedVersion":1,"operationId":"captain-commit-authority-01","reason":"synthetic current authority"}`
+		observe(reviewer, "operator", http.MethodPatch, path, decision, 2, standingHandler)
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit", "actor_notifications"} {
+			key := "actor_id"
+			if table == "actor_notifications" {
+				key = "recipient_actor_id"
+			}
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+"."+table+" WHERE "+key+"=$1", applicant).Scan(&count); e != nil || count != 0 {
+				t.Fatalf("denied decision effects %s=%d err=%v", table, count, e)
+			}
+		}
+		var current Standing
+		if e := independent.QueryRowContext(ctx, "SELECT actor_id,status,version FROM "+dshSchema+".captain_standing WHERE actor_id=$1", applicant).Scan(&current.ActorID, &current.Status, &current.Version); e != nil || current.Status != Pending || current.Version != 1 {
+			t.Fatalf("denied decision readback: %+v %v", current, e)
+		}
+		observe(reviewer, "operator", http.MethodPatch, path, decision, 3, standingHandler)
+		got = send("PATCH", dshURL+path, createBearer(reviewer, "operator"), decision, 200)
+		if got.ActorID != applicant || got.Status != "APPROVED" || got.Version != 2 {
+			t.Fatal("decision recovery mismatch")
+		}
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit", "actor_notifications"} {
+			key := "actor_id"
+			if table == "actor_notifications" {
+				key = "recipient_actor_id"
+			}
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+dshSchema+"."+table+" WHERE "+key+"=$1", applicant).Scan(&count); e != nil || count != 1 {
+				t.Fatalf("recovered decision effects %s=%d err=%v", table, count, e)
+			}
+		}
+		if e := NewInterestService(nil, interest).Submit(ctx, InterestSubmission{Name: "Synthetic authority candidate", Phone: "770000098", City: "Sanaa", District: "Synthetic district", VehicleType: "NONE", PhoneType: "SMART"}); e != nil {
+			t.Fatal(e)
+		}
+		var id int64
+		var before, after, recovered sql.NullTime
+		query := "SELECT id,contacted_at FROM " + dshSchema + ".captain_interest WHERE phone='770000098'"
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &before); e != nil || before.Valid {
+			t.Fatalf("contact fixture: %v", e)
+		}
+		contactPath := OperatorCaptainInterestPath + "/" + strconv.FormatInt(id, 10) + "/contact"
+		observe(reviewer, "operator", http.MethodPatch, contactPath, `{"contacted":true}`, 2, interestHandler)
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &before); e != nil || before.Valid {
+			t.Fatalf("denied contact committed: %v", e)
+		}
+		observe(reviewer, "operator", http.MethodPatch, contactPath, `{"contacted":true}`, 3, interestHandler)
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &after); e != nil || !after.Valid {
+			t.Fatalf("missing committed contact: %v", e)
+		}
+		req := httptest.NewRequestWithContext(ctx, http.MethodPatch, contactPath, strings.NewReader(`{"contacted":true}`))
+		req.Header.Set("Authorization", "Bearer "+createBearer(reviewer, "operator"))
+		req.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		interestHandler(owner).ServeHTTP(w, req)
+		if w.Code != 200 {
+			t.Fatalf("contact recovery status=%d", w.Code)
+		}
+		if e := independent.QueryRowContext(ctx, query).Scan(&id, &recovered); e != nil || !recovered.Valid || !recovered.Time.Equal(after.Time) {
+			t.Fatalf("contact receipt changed: %v", e)
+		}
+		t.Log("CAPTAIN_MUTATION_AUTHORITY_PASS real_identity_logout=true precommit_effects=0 postcommit_recovery=3 exact_audit=true")
+	})
 	t.Logf("PASS real Identity HTTP + real DSH HTTP + PostgreSQL owner readback: Captain actor=%s, current DSH standing=%s version=%d, audit=%d, Identity role=%d sessions=%d; synthetic only", customer, finalStatus, finalVersion, auditCount, roleCount, sessionsCount)
+}
+
+// Interpose only the timing of a real Identity observation; no synthetic
+// authorization decision, stored event or acknowledgement is fabricated.
+type timedIdentityObservation struct {
+	*identityaccess.IdentitySessionHTTP
+	at, calls int
+	before    func(context.Context) error
+	failure   error
+}
+
+func (i *timedIdentityObservation) ResolveCurrentSession(ctx context.Context, token string) (identityaccess.VerifiedActor, error) {
+	i.calls++
+	if i.calls == i.at {
+		i.failure = i.before(ctx)
+		if i.failure != nil {
+			return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+		}
+	}
+	return i.IdentitySessionHTTP.ResolveCurrentSession(ctx, token)
 }

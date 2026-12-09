@@ -66,8 +66,10 @@ stage_workspace() {
     discovery)
       paths=(bin/dsh bin/dsh-discovery.test bin/dsh-ownerbootstrap.test bin/dsh-customercart.test
         bin/dsh-employees.test bin/dsh-employee-mount.test
+        bin/dsh-dispatch.test bin/dsh-fulfillment.test bin/dsh-storecaptain.test
         services/dsh/database/schema services/dsh/database/access
         services/dsh/backend/internal/discovery services/dsh/backend/internal/ownerbootstrap services/dsh/backend/internal/employees
+        services/dsh/backend/internal/dispatch services/dsh/backend/internal/fulfillment services/dsh/backend/internal/storecaptain
         services/dsh/backend/cmd/dsh)
       ;;
     orderability)
@@ -570,7 +572,8 @@ SQL
   for relation in captain_financial_relationship_events funding_intents wallet_funding_journal wallet_funding_entries wallet_funding_balances captain_personal_funding_balances customer_wallet_balances \
     customer_funding_history captain_funding_history store_commercial_agreement_proposals store_commercial_agreement_decisions \
     commercial_agreement_review_states latest_commercial_agreement_reviews \
-    order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback; do
+    order_payment_allocations order_payment_releases customer_wallet_availability customer_order_payment_readback \
+    captain_cod_holds captain_cod_releases captain_cod_collections captain_cod_coverage captain_cod_hold_readback; do
     if ! grep -Fq -- "\"relation\": \"$relation\"" "$destination"; then
       echo "WLT snapshot missing required relation: $relation" >&2
       return 1
@@ -693,21 +696,33 @@ verify_wlt_restoration() {
     wlt_expect bthwani_wlt_owner "$db" provider-journal '3:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.wallet_funding_entries WHERE funding_id='sandbox-cash-in-accepted-01';"
-    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'wallet-two:48' \
+    wlt_expect bthwani_wlt_owner "$db" captain-personal-funding 'captain-cod-active:1000,wallet-two:48' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
-    wlt_expect bthwani_wlt_owner "$db" captain-journal '9:0' \
+    wlt_expect bthwani_wlt_owner "$db" captain-journal '11:0' \
       "SELECT count(*) || ':' || sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END)
        FROM wlt.wallet_funding_entries WHERE beneficiary_role='captain';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-isolation '0' \
-      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%';"
+      "SELECT count(*) FROM wlt.customer_funding_history WHERE funding_id LIKE '%captain-personal-%' OR funding_id='cod-fund-0001';"
     wlt_expect bthwani_wlt_runtime "$db" captain-history-read '4:48' \
       "SELECT count(*) || ':' || sum(CASE WHEN reverses_funding_id IS NULL THEN amount_yer ELSE -amount_yer END)
        FROM wlt.captain_funding_history WHERE actor_id='wallet-two';"
     wlt_expect bthwani_wlt_runtime "$db" customer-history-excluded-from-captain '0' \
-      "SELECT count(*) FROM wlt.captain_funding_history WHERE funding_id NOT LIKE '%captain-personal-%' AND funding_id<>'sandbox-cash-in-captain-accepted-01';"
+      "SELECT count(*) FROM wlt.captain_funding_history WHERE funding_id NOT LIKE '%captain-personal-%' AND funding_id NOT IN ('sandbox-cash-in-captain-accepted-01','cod-fund-0001');"
     wlt_expect_denied bthwani_wlt_runtime "$db" captain-history-write 'DELETE FROM wlt.captain_funding_history;'
-    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'wallet-two:48' \
+    wlt_expect bthwani_wlt_runtime "$db" captain-personal-funding-read 'captain-cod-active:1000,wallet-two:48' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.captain_personal_funding_balances;"
+    wlt_expect bthwani_wlt_runtime "$db" captain-cod-coverage-read 'captain-cod-active:1000:0:600:400,wallet-two:48:0:0:48' \
+      "SELECT string_agg(actor_id || ':' || posted_personal_funding_yer || ':' || active_cod_hold_yer || ':' || debited_cod_yer || ':' || available_cod_cover_yer, ',' ORDER BY actor_id)
+       FROM wlt.captain_cod_coverage;"
+    wlt_expect bthwani_wlt_runtime "$db" captain-cod-runtime-scope t \
+      "SELECT has_table_privilege('wlt.captain_cod_coverage','SELECT')
+       AND has_table_privilege('wlt.captain_cod_hold_readback','SELECT')
+       AND NOT has_any_column_privilege('wlt.captain_cod_holds','SELECT,INSERT,UPDATE')
+       AND NOT has_any_column_privilege('wlt.captain_cod_releases','SELECT,INSERT,UPDATE')
+       AND NOT has_any_column_privilege('wlt.captain_cod_collections','SELECT,INSERT,UPDATE')
+       AND NOT has_function_privilege('wlt.reserve_captain_cod_coverage(text,text,text,text,bigint,bigint)','EXECUTE')
+       AND NOT has_function_privilege('wlt.release_captain_cod_hold(text,text,text,text)','EXECUTE')
+       AND NOT has_function_privilege('wlt.debit_captain_cod_collection(text,text,text)','EXECUTE');"
     wlt_expect bthwani_wlt_owner "$db" captain-relationship-history '8:END_FINANCE:3' \
       "SELECT count(*) || ':' || (SELECT action FROM wlt.captain_financial_relationship_events WHERE actor_id='wallet-two' ORDER BY revision DESC LIMIT 1) || ':' ||
        (SELECT relationship_revision FROM wlt.funding_intents WHERE provider_reference='cash-in-captain-accepted-01')
@@ -816,6 +831,9 @@ compile_owner_test dsh ./internal/stores dsh-stores.test
 compile_owner_test dsh ./internal/policies dsh-policies.test
 compile_owner_test dsh ./internal/catalog dsh-catalog.test
 compile_owner_test dsh ./internal/captainstanding dsh-captainstanding.test
+compile_owner_test dsh ./internal/dispatch dsh-dispatch.test
+compile_owner_test dsh ./internal/fulfillment dsh-fulfillment.test
+compile_owner_test dsh ./internal/storecaptain dsh-storecaptain.test
 compile_owner_test dsh ./internal/customercart dsh-customercart.test
 compile_owner_test dsh ./internal/employees dsh-employees.test
 compile_owner_test dsh ./cmd/dsh dsh-employee-mount.test -cover
@@ -823,7 +841,7 @@ compile_owner_test wlt ./cmd/wlt wlt-wallet.test
 (cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
 (cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
 [[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
+for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-dispatch.test dsh-fulfillment.test dsh-storecaptain.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
   [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
 done
 
@@ -894,6 +912,28 @@ run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
+# These DSH owner-backed tests call BootstrapFresh and admit only the isolated
+# regression owner/database pair, so run them in this disposable owner stage.
+run_test "$current" /agent02/services/dsh/backend/internal/dispatch \
+  /agent02/bin/dsh-dispatch.test '^TestCaptainDispatchRealPostgres$' 'TestCaptainDispatchRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
+  /agent02/bin/dsh-fulfillment.test '^TestFulfillmentCustodyAndCompletionRealPostgres$' 'TestFulfillmentCustodyAndCompletionRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
+  /agent02/bin/dsh-employee-mount.test '^TestFulfillmentRoutesJoinedPostgresHTTP$' 'TestFulfillmentRoutesJoinedPostgresHTTP' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
+run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
+  /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
+  -e BTHWANI_ISOLATED_TEST_MODE=true \
+  -e BTHWANI_STORECAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
+  -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 finish_stage
 
 start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwani_dsh_orderability_test orderability
@@ -918,7 +958,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/policies \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/catalog \
   /agent02/bin/dsh-catalog.test \
-  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback' \
+  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestMerchantCatalogRenameSerializesWithImportCreate)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestMerchantCatalogRenameSerializesWithImportCreate' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \

@@ -1,5 +1,5 @@
 import { getPublicOffer, getPublicStore, listPublicOffers, normalizePublicSearch, type PublicOffer, type PublicStoreDetail as StoreReceipt } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link, useLocalSearchParams } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";
@@ -21,7 +21,7 @@ type Props = Readonly<{ storeID: string; fullPage?: boolean }>;
 type RouteScope = Readonly<{
   id: string;
   fullPage: boolean;
-  browse: ReturnType<typeof readStoreBrowseScope>;
+  browse: ReturnType<typeof readStoreBrowseScope>["scope"];
   linkedOffer: string | undefined;
 }>;
 
@@ -50,7 +50,7 @@ function StoreDetailFrame({ id, fullPage, browse, linkedOffer, children, footer 
 
 export default function PublicStoreDetail({ storeID: id, fullPage = false }: Props) {
   const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[] }>();
-  const browse = readStoreBrowseScope(params, "");
+  const { scope: browse } = readStoreBrowseScope(params, "");
   const linkedOffer = readLinkedOffer(params.offer);
   const { theme } = useMobileAppearance();
   // A rejected route has no owner-read lifetime and cannot be repaired by retrying it.

@@ -4,10 +4,12 @@ import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
 import { createServer } from "node:http";
-import { createRequire } from "node:module";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
-import { assertIsolatedSsrEnvironment, assertNoSsrEnvironmentFiles, attr, child, elements, htmlElement, isExecutableScriptEntry, isolatedSsrEnvironment, javascriptMimes, mimeEssence, parseDocument, requestSsr, scriptKind } from "../dev/ssr-document.mjs";
+import { javascriptMimes } from "../dev/web-document.mjs";
+import { mimeEssence, requestWebHttp } from "../dev/web-http.mjs";
+import { assertIsolatedWebEnvironment, assertNoWebEnvironmentFiles, isolatedWebEnvironment } from "../dev/web-smoke-environment.mjs";
+import { assertExpoSpaDocument, documentAssets, expoCliRequire } from "./expo-spa-document.mjs";
 
 const root = path.resolve(import.meta.dirname, "../..");
 const timeout = 15000;
@@ -34,116 +36,12 @@ const hosts = [
   },
 ];
 
-function sameOriginUrl(reference, base, origin, label) {
-  const url = new URL(reference, base);
-  assert.equal(url.origin, origin, label + ": external origin");
-  assert.ok(!url.username && !url.password, label + ": credentials in URL");
-  return url;
-}
-
-function assetReference(element) {
-  if (htmlElement(element, "script")) {
-    const src = attr(element, "src");
-    if (src === undefined) return null;
-    const kind = scriptKind(element);
-    assert.ok(kind, "Nonexecutable script has an external src: " + src);
-    // Generated Expo documents do not use obsolete event-bound script execution.
-    assert.ok(attr(element, "for") === undefined && attr(element, "event") === undefined,
-      "Legacy event-bound script is not an Expo entry: " + src);
-    return { ref: src, type: "script", entry: isExecutableScriptEntry(element) };
-  }
-  if (!htmlElement(element, "link")) return null;
-  const rel = new Set((attr(element, "rel") ?? "").toLowerCase().split(/\s+/));
-  const as = attr(element, "as")?.toLowerCase();
-  if (rel.has("modulepreload") || (rel.has("preload") && as === "script"))
-    return { ref: attr(element, "href"), type: "script", entry: false };
-  if (rel.has("stylesheet") || (rel.has("preload") && as === "style"))
-    return { ref: attr(element, "href"), type: "style", entry: false };
-  return null;
-}
-
-export function documentAssets(html, origin, route = "/") {
-  const documentUrl = sameOriginUrl(route, origin, origin, route);
-  const assets = new Map();
-  let hasExecutableEntry = false;
-  for (const element of elements(parseDocument(html))) {
-    // Expo's export does not use a base override. Refuse altered URL resolution
-    // instead of pretending a root-relative fetch proves what the browser sees.
-    if (htmlElement(element, "base") && attr(element, "href") !== undefined) {
-      assert.equal(sameOriginUrl(attr(element, "href"), documentUrl, origin, "Document base").href,
-        documentUrl.href, "Unexpected document base override");
-    }
-    const reference = assetReference(element);
-    if (!reference) continue;
-    const { ref, type, entry } = reference;
-    assert.ok(ref?.trim(), "Missing executable asset URL");
-    const url = sameOriginUrl(ref, documentUrl, origin, "Asset " + ref);
-    assert.equal(url.href, origin + url.pathname, "Unexpected asset query or fragment: " + ref);
-    const pathname = decodeURIComponent(url.pathname);
-    assert.match(pathname, /^\/_expo\/static\/[a-zA-Z0-9_./@()[\]-]+$/, "Unexpected executable asset path: " + ref);
-    assert.ok(pathname.split("/").every(part => part !== "." && part !== ".."), "Invalid asset path");
-    assert.ok(pathname.endsWith(type === "script" ? ".js" : ".css"), "Asset type/path mismatch: " + ref);
-    assert.ok(!assets.has(url.pathname) || assets.get(url.pathname).type === type, "Conflicting asset types: " + ref);
-    assets.set(url.pathname, { url: url.pathname, file: pathname.slice(1), type });
-    hasExecutableEntry ||= entry;
-  }
-  assert.ok(hasExecutableEntry, "No executable JavaScript entry referenced by the Expo document");
-  return [...assets.values()];
-}
-
 export async function assertAssetResponse(response, expected, asset) {
   assert.equal(response.status, 200, asset.url + ": asset HTTP status");
   const mime = mimeEssence(response);
   assert.ok(asset.type === "script" ? javascriptMimes.includes(mime) : mime === "text/css", asset.url + ": asset MIME type");
   assert.ok(expected.length > 0, asset.url + ": empty exported asset");
   assert.ok(Buffer.from(await response.arrayBuffer()).equals(expected), asset.url + ": served bytes differ from export");
-}
-
-function expoCliRequire(app) {
-  const appRequire = createRequire(path.join(app, "package.json"));
-  const expoRequire = createRequire(appRequire.resolve("expo/package.json"));
-  return createRequire(expoRequire.resolve("@expo/cli/package.json"));
-}
-
-// The native single-page template contains one empty mount, an optional
-// fixed no-JavaScript message, and Expo's external deferred entry scripts.
-// Text visibility is not an empty-shell contract: hidden controls and inert
-// markup can still serialize data into the public document.
-export function assertSpaDocument(html, name) {
-  const doc = parseDocument(html);
-  const root = child(doc, "html");
-  const body = root && child(root, "body");
-  assert.ok(root?.sourceCodeLocation?.startTag && body?.sourceCodeLocation?.startTag &&
-    attr(root, "lang") === "ar" && attr(root, "dir") === "rtl", "SPA Arabic RTL document required");
-  assert.equal(body.attrs.length, 0, "SPA body must be the unadorned native shell");
-  if (name === "customer") {
-    const robots = [...elements(child(root, "head"))].filter(node => htmlElement(node, "meta") && attr(node, "name")?.toLowerCase() === "robots");
-    assert.ok(robots.length === 1 && attr(robots[0], "content") === "noindex, nofollow", "Customer SPA must preserve pre-release indexing refusal");
-  }
-
-  const roots = [...elements(root)].filter(node => attr(node, "id") === "root");
-  const mount = roots[0];
-  assert.ok(roots.length === 1 && htmlElement(mount, "div") && mount.parentNode === body &&
-    mount.attrs.length === 1 && mount.childNodes.length === 0, "SPA must contain one empty native mount");
-
-  let fallbacks = 0;
-  let entries = 0;
-  for (const node of body.childNodes) {
-    if (node === mount || node.nodeName === "#comment" ||
-      (node.nodeName === "#text" && /^[\t\n\f\r ]*$/.test(node.value))) continue;
-    if (htmlElement(node, "noscript")) {
-      assert.ok(++fallbacks === 1 && node.attrs.length === 0 &&
-        node.childNodes.length === 1 && node.childNodes[0].nodeName === "#text" &&
-        node.childNodes[0].value.trim() === "يجب تفعيل JavaScript لتشغيل التطبيق.",
-      "SPA must admit only the native no-JavaScript message");
-      continue;
-    }
-    assert.ok(htmlElement(node, "script") && node.attrs.length === 2 &&
-      attr(node, "defer") === "" && attr(node, "src") && isExecutableScriptEntry(node) &&
-      node.childNodes.length === 0, "SPA body contains non-native or populated markup");
-    entries++;
-  }
-  assert.ok(entries > 0, "SPA must contain an external native entry script");
 }
 
 // Isolated presentation fixture for the emitted static bundle, not a deployed
@@ -158,7 +56,7 @@ export function spaApplication(client, name) {
     .map(name => name.replaceAll("\\", "/")).filter(name => /\.html$/i.test(name));
   assert.ok(htmlDocuments.length === 1 && htmlDocuments[0] === "index.html", "SPA must emit exactly one HTML document");
   const index = readFileSync(path.join(client, "index.html"), "utf8");
-  assertSpaDocument(index, name);
+  assertExpoSpaDocument(index, { name, stage: "export" });
   const send = expoCliRequire(path.join(root, "apps", name))("send");
   const middleware = (req, res) => {
     let pathname, decoded;
@@ -222,7 +120,7 @@ export async function verifySpaExport(name, directory) {
   const methods = ["POST", "PUT", "PATCH", "DELETE"];
   return withLoopback(spaApplication(directory, name), async (origin, client) => {
     const request = (route, method = "GET") =>
-      requestSsr(origin + route, { method, signal: AbortSignal.timeout(timeout) });
+      requestWebHttp(origin + route, { method, signal: AbortSignal.timeout(timeout) });
     const index = readFileSync(path.join(client, "index.html"));
     const assets = documentAssets(index.toString("utf8"), origin);
     let routes = 0;
@@ -267,7 +165,7 @@ export async function verifySpaExport(name, directory) {
 
 async function verifySpaHost(host) {
   const app = path.join(root, "apps", host.name);
-  assertNoSsrEnvironmentFiles(app);
+  assertNoWebEnvironmentFiles(app);
   const receipt = await verifySpaExport(host.name, path.join(app, "dist"));
   console.log("EXPO_WEB_PRODUCTION_SPA_HTTP_PASS app=" + host.name + " requests=" + receipt.routes +
     " exactClientAssets=" + receipt.assets + " server=absent rtl=true loopback=true browser_navigation=NOT_RUN" +
@@ -278,7 +176,7 @@ async function main(args) {
   const host = hosts.find(item => item.name === args[1]);
   if (args[0] === "--host") {
     assert.ok(args.length === 2 && host, "Unknown isolated Expo host");
-    assertIsolatedSsrEnvironment(process.env);
+    assertIsolatedWebEnvironment(process.env);
     await verifySpaHost(host);
     return;
   }
@@ -289,7 +187,7 @@ async function main(args) {
   const failed = [];
   for (const app of selected) {
     const result = spawnSync(process.execPath, [process.argv[1], "--host", app.name], {
-      cwd: root, env: isolatedSsrEnvironment(), stdio: "inherit", windowsHide: true, timeout: 120000,
+      cwd: root, env: isolatedWebEnvironment(), stdio: "inherit", windowsHide: true, timeout: 120000,
     });
     if (result.error || result.status !== 0) {
       failed.push(app.name);

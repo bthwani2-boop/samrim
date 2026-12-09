@@ -32,6 +32,9 @@ type employeeAccess struct {
 }
 
 func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.VerifiedActor) error {
+	if ctx.Err() != nil {
+		return identityaccess.ErrIdentityUnavailable
+	}
 	if !identityaccess.ValidActorID(current.Subject) || current.Subject != a.actor {
 		return identityaccess.ErrUnauthorized
 	}
@@ -49,20 +52,34 @@ func (a employeeAccess) verifyActor(ctx context.Context, current identityaccess.
 	if a.operation != "" {
 		return nil
 	}
-	return a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
+	err := a.identity.RequireOperatorPermission(ctx, a.token, a.actor, "hr")
+	if ctx.Err() != nil {
+		return identityaccess.ErrIdentityUnavailable
+	}
+	return err
 }
 
 func (a employeeAccess) resolve(ctx context.Context) (identityaccess.VerifiedActor, error) {
-	if a.operation == "" {
-		return a.identity.ResolveCurrentSession(ctx, a.token)
-	}
-	verifier, ok := a.identity.(interface {
-		ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
-	})
-	if !ok {
+	if ctx.Err() != nil {
 		return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
 	}
-	return verifier.ResolveBrowserOwnerGrant(ctx, a.token, a.operation)
+	var current identityaccess.VerifiedActor
+	var err error
+	if a.operation == "" {
+		current, err = a.identity.ResolveCurrentSession(ctx, a.token)
+	} else {
+		verifier, ok := a.identity.(interface {
+			ResolveBrowserOwnerGrant(context.Context, string, string) (identityaccess.VerifiedActor, error)
+		})
+		if !ok {
+			return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+		}
+		current, err = verifier.ResolveBrowserOwnerGrant(ctx, a.token, a.operation)
+	}
+	if ctx.Err() != nil {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrIdentityUnavailable
+	}
+	return current, err
 }
 
 // Recheck the same actor and current grant before disclosure or transaction
@@ -81,6 +98,34 @@ func (a employeeAccess) confirm(ctx context.Context) error {
 func (a employeeAccess) confirmHTTP(w http.ResponseWriter, r *http.Request) bool {
 	if err := a.confirm(r.Context()); err != nil {
 		identityFailure(w, err)
+		return false
+	}
+	return true
+}
+
+// A private result (including absence or conflict) is not public until the
+// initiating Identity authority and the current employer scope both survive
+// a fresh observation. After commit a refusal must conceal the result without
+// claiming rollback. Keep both observations in this single publication path.
+func (a employeeAccess) publication(ctx context.Context) (identityErr, scopeErr error) {
+	if err := a.confirm(ctx); err != nil {
+		return err, nil
+	}
+	err := a.owner.verifyScope(ctx)
+	if ctx.Err() != nil {
+		return identityaccess.ErrIdentityUnavailable, nil
+	}
+	return nil, err
+}
+
+func (a employeeAccess) admitKnownResult(w http.ResponseWriter, ctx context.Context) bool {
+	identityErr, scopeErr := a.publication(ctx)
+	if identityErr != nil {
+		identityFailure(w, identityErr)
+		return false
+	}
+	if scopeErr != nil {
+		directoryFailure(w, scopeErr)
 		return false
 	}
 	return true
@@ -259,11 +304,7 @@ func (a employeeAccess) completeRead(w http.ResponseWriter, r *http.Request, res
 		directoryFailure(w, err)
 		return
 	}
-	if !a.confirmHTTP(w, r) {
-		return
-	}
-	if scopeErr := a.owner.verifyScope(r.Context()); scopeErr != nil {
-		directoryFailure(w, scopeErr)
+	if !a.admitKnownResult(w, r.Context()) {
 		return
 	}
 	if errors.Is(err, sql.ErrNoRows) {
@@ -300,11 +341,13 @@ func (a employeeAccess) register(w http.ResponseWriter, r *http.Request) {
 	case errors.Is(err, errScope):
 		failure(w, scopeForbidden)
 	case errors.Is(err, errConflict):
-		failure(w, operationReused)
+		if a.admitKnownResult(w, r.Context()) {
+			failure(w, operationReused)
+		}
 	case err != nil:
 		failure(w, registrationUnconfirmed)
 	default:
-		if a.confirm(r.Context()) != nil || a.owner.verifyScope(r.Context()) != nil {
+		if identityErr, scopeErr := a.publication(r.Context()); identityErr != nil || scopeErr != nil {
 			failure(w, registrationUnconfirmed)
 			return
 		}

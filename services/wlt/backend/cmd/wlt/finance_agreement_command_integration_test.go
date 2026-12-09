@@ -9,11 +9,108 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"slices"
+	"sync/atomic"
 	"testing"
 	"time"
 
 	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/wallet"
+	"github.com/lib/pq"
 )
+
+// Each agreement write must admit the actual runtime connection before its
+// first serialization SQL. The old statement below is a disposable native
+// counterexample; no shadow function is admitted to any product command.
+func verifyAgreementCatalogResolution(t *testing.T, ctx context.Context, owner, dsh *sql.DB, runtimeDSN, identityOrigin, dshOrigin, merchant, proposer, finance string) {
+	t.Helper()
+	const store = "catalog-lock"
+	const shadowPath = "fixture_agreement_shadow,pg_catalog"
+	executeFixture(t, ctx, dsh, "INSERT INTO dsh_test_wlt_agreement.stores(id,owner_actor_id,city_id,vertical_id,relation,name,published) VALUES($1,'wallet-one','command-city','grocery','DIRECT','Synthetic',false)", store)
+	executeFixture(t, ctx, owner, "CREATE SCHEMA fixture_agreement_shadow")
+	defer executeFixture(t, ctx, owner, "DROP SCHEMA fixture_agreement_shadow CASCADE")
+	executeFixture(t, ctx, owner, `CREATE FUNCTION fixture_agreement_shadow.hashtextextended(input text, seed bigint) RETURNS bigint LANGUAGE plpgsql AS $body$
+BEGIN RAISE NOTICE 'WLT_FIXTURE_LOCK_SHADOW_EXECUTED'; RETURN pg_catalog.hashtextextended(input,seed); END $body$;`)
+	executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION fixture_agreement_shadow.hashtextextended(text,bigint) FROM PUBLIC")
+	connector, err := pq.NewConnector(runtimeDSN + "&search_path=fixture_agreement_shadow%2Cpg_catalog")
+	if err != nil {
+		t.Fatal(err)
+	}
+	var notices atomic.Int32
+	db := sql.OpenDB(pq.ConnectorWithNoticeHandler(connector, func(n *pq.Error) {
+		if n.Message == "WLT_FIXTURE_LOCK_SHADOW_EXECUTED" {
+			notices.Add(1)
+		}
+	}))
+	defer db.Close()
+	db.SetMaxOpenConns(1)
+	handler, err := wallet.NewHandler(db, identityOrigin, dshOrigin, false, "", "")
+	if err != nil {
+		t.Fatal(err)
+	}
+	server := httptest.NewServer(handler)
+	defer server.Close()
+	assertPath := func(t *testing.T) {
+		t.Helper()
+		var got string
+		if err := db.QueryRowContext(ctx, "SELECT pg_catalog.current_setting('search_path')").Scan(&got); err != nil || got != shadowPath {
+			t.Fatal("agreement connection path changed", got, err)
+		}
+	}
+	assertRows := func(t *testing.T, wantProposals, wantDecisions int) {
+		t.Helper()
+		var proposals, decisions int
+		if err := owner.QueryRowContext(ctx, `SELECT
+			(SELECT count(*) FROM wlt.store_commercial_agreement_proposals WHERE store_id=$1),
+			(SELECT count(*) FROM wlt.store_commercial_agreement_decisions WHERE store_id=$1)`, store).Scan(&proposals, &decisions); err != nil || proposals != wantProposals || decisions != wantDecisions {
+			t.Fatal("agreement durable effect mismatch", proposals, decisions, wantProposals, wantDecisions, err)
+		}
+	}
+	points := int32(375)
+	proposal := wallet.AgreementProposal{StoreID: store, OperationID: "catalog-lock-proposal", FeeModel: "COMMISSION", Collector: "PLATFORM_MANAGED", CommissionBasisPoints: &points, FulfillmentModes: []string{"CUSTOMER_PICKUP"}, ProposedEffectiveAt: time.Date(2027, 1, 1, 0, 0, 0, 123000, time.UTC), Reason: "synthetic catalog lock proof"}
+	consent := wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: proposal.OperationID, OperationID: "catalog-lock-consent", Decision: "ACCEPTED", Reason: "synthetic consent"}
+	review := wallet.AgreementDecision{StoreID: store, Version: 1, ProposalOperationID: proposal.OperationID, OperationID: "catalog-lock-review", Decision: "FINANCE_APPROVED", Reason: "synthetic review"}
+	for _, c := range []struct {
+		name                                                 string
+		proposals, decisions, afterProposals, afterDecisions int
+		call                                                 func() (string, error)
+	}{
+		{"proposal", 0, 0, 1, 0, func() (string, error) { return proposalHTTP(ctx, server.URL, proposer, proposal) }},
+		{"merchant consent", 1, 0, 1, 1, func() (string, error) { return decisionHTTP(ctx, server.URL, "merchants", merchant, consent) }},
+		{"finance decision", 1, 1, 1, 2, func() (string, error) { return decisionHTTP(ctx, server.URL, "operators", finance, review) }},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			assertRows(t, c.proposals, c.decisions)
+			t.Run("untrusted catalog rejected before lock", func(t *testing.T) {
+				executeFixture(t, ctx, owner, "GRANT USAGE ON SCHEMA fixture_agreement_shadow TO bthwani_wlt_runtime")
+				defer executeFixture(t, ctx, owner, "REVOKE USAGE ON SCHEMA fixture_agreement_shadow FROM bthwani_wlt_runtime")
+				executeFixture(t, ctx, owner, "GRANT EXECUTE ON FUNCTION fixture_agreement_shadow.hashtextextended(text,bigint) TO bthwani_wlt_runtime")
+				defer executeFixture(t, ctx, owner, "REVOKE EXECUTE ON FUNCTION fixture_agreement_shadow.hashtextextended(text,bigint) FROM bthwani_wlt_runtime")
+				assertPath(t)
+				// This exact prior dispatch resolved the untrusted hash before
+				// checking the connection. The native transaction ends here.
+				if _, err := db.ExecContext(ctx, "SELECT pg_advisory_xact_lock(hashtextextended('wlt:commercial-proposal:'||$1,0))", store); err != nil || notices.Swap(0) == 0 {
+					t.Fatal("prior lock name resolution not reproduced", err)
+				}
+				state, err := c.call()
+				if state != "" || !errors.Is(err, wallet.ErrAgreementUnconfirmed) || notices.Load() != 0 {
+					t.Fatal("agreement dispatched before admission", state, err, notices.Load())
+				}
+				assertRows(t, c.proposals, c.decisions)
+				assertPath(t)
+			})
+			state, err := c.call()
+			if err != nil || state != "RECORDED" || notices.Load() != 0 {
+				t.Fatal("restored agreement refused", state, err)
+			}
+			assertRows(t, c.afterProposals, c.afterDecisions)
+			state, err = c.call()
+			if err != nil || state != "REPLAYED" || notices.Load() != 0 {
+				t.Fatal("exact agreement replay refused", state, err)
+			}
+			assertRows(t, c.afterProposals, c.afterDecisions)
+			assertPath(t)
+		})
+	}
+}
 
 // Finance may decide only exact consented terms, never activate an agreement.
 // Use the real Identity and the isolated durable WLT owner transaction.

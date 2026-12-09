@@ -235,50 +235,116 @@ test("private owner rejection metadata cannot assert a forged conflict code", as
     { status: 502, code: "OPERATION_RESULT_UNKNOWN" });
 });
 
-test("direct status-only owner rejections discard the unread body without waiting", async t => {
-  const calls = await ownerCalls();
-  for (const [name, call] of calls.filter(([name]) => ["cart", "captain standing", "guest interest", "merchant standing"].includes(name))) {
+test("only actionable rejection documents may acquire an owner response body", async t => {
+  for (const [name, call] of await ownerCalls()) {
+    const write = ["private write", "registration write", "guest interest"].includes(name);
+    const cases = name === "discovery"
+      ? [[404, 404, "NOT_FOUND"], [418, 418, "OWNER_READ_FAILED"]]
+      : name === "guest interest"
+        ? [[403, 403, "OPERATION_RESULT_UNKNOWN"], [500, 500, "OPERATION_RESULT_UNKNOWN"]]
+        : write
+          ? [[418, 502, "OPERATION_RESULT_UNKNOWN"], ...[500, 503, 504].map(status => [status, status, "OPERATION_RESULT_UNKNOWN"])]
+          : [[418, name === "registration read" ? 418 : 502,
+            name === "registration read" ? "OWNER_UNAVAILABLE" : "OWNER_RESPONSE_INVALID"]];
     await t.test(name, async child => {
-      let cancelled = 0;
-      const body = new ReadableStream({ cancel() { cancelled++; return new Promise(() => {}); } });
-      child.mock.method(globalThis, "fetch", async () => new Response(body, {
-        status: 403, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
-      }));
-      await assert.rejects(call(new AbortController().signal));
-      assert.equal(cancelled, 1);
-      assert.equal(body.locked, false);
+      for (const [status, expectedStatus, code] of cases) {
+        let reads = 0, cancelled = 0, dispatched = 0;
+        const body = new ReadableStream({
+          pull(controller) { reads++; controller.close(); },
+          cancel() { cancelled++; return new Promise(() => {}); },
+        }, { highWaterMark: 0 });
+        child.mock.method(globalThis, "fetch", async () => {
+          dispatched++;
+          return new Response(body, { status, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" } });
+        });
+        await assert.rejects(call(new AbortController().signal), { status: expectedStatus, code });
+        assert.equal(dispatched, 1);
+        assert.equal(reads, 0, "an unactionable error receipt must never be read");
+        assert.equal(cancelled, 1);
+        assert.equal(body.locked, false);
+        child.mock.restoreAll();
+      }
     });
   }
 });
 
-test("real loopback HTTP rejection closes the abandoned owner stream and permits a fresh request", { timeout: 5000 }, async () => {
+test("actionable private rejection receipts retain bounded reading, exact refusal and cancellation", async t => {
+  const expected = {
+    cart: ["error", "UNAUTHORIZED_OR_OWNER_UNAVAILABLE", "UNAUTHORIZED"],
+    "captain standing": ["error", "FORBIDDEN", "FORBIDDEN"],
+    "merchant standing": ["code", "STORE_OPERATION_FORBIDDEN", "STORE_ACCESS_DENIED"],
+  };
+  for (const [name, call] of (await ownerCalls()).filter(([name]) => Object.hasOwn(expected, name))) {
+    await t.test(name, async child => {
+      const [field, wireCode, presentedCode] = expected[name];
+      child.mock.method(globalThis, "fetch", async () => Response.json({ [field]: wireCode }, {
+        status: 403, headers: { "Cache-Control": "no-store" },
+      }));
+      await assert.rejects(call(new AbortController().signal), { status: 403, code: presentedCode });
+      child.mock.restoreAll();
+      const caller = new AbortController();
+      let reads = 0, cancelled = 0;
+      const body = new ReadableStream({
+        pull() { reads++; caller.abort(); },
+        cancel() { cancelled++; return new Promise(() => {}); },
+      }, { highWaterMark: 0 });
+      child.mock.method(globalThis, "fetch", async () => new Response(body, {
+        status: 403, headers: { "Content-Type": "application/json", "Cache-Control": "no-store" },
+      }));
+      await assert.rejects(call(caller.signal), { status: 0, code: "OWNER_RESPONSE_STALE" });
+      assert.equal(reads, 1);
+      assert.equal(cancelled, 1);
+      assert.equal(body.locked, false);
+      child.mock.restoreAll();
+      child.mock.method(globalThis, "fetch", async () => Response.json({ [field]: "FORGED_REFUSAL" }, {
+        status: 403, headers: { "Cache-Control": "no-store" },
+      }));
+      await assert.rejects(call(new AbortController().signal), { status: 502, code: "OWNER_RESPONSE_INVALID" });
+    });
+  }
+});
+
+test("real loopback HTTP releases irrelevant or inadmissible bodies and retains actionable rejection evidence", { timeout: 5000 }, async () => {
   const { createServer } = await import("node:http");
   const { once } = await import("node:events");
   const { privateOwnerRequest } = await import("./private-owner-request.ts");
-  let closed;
-  const disconnected = new Promise(resolve => { closed = resolve; });
-  let requests = 0;
-  const server = createServer((_request, response) => {
-    requests++;
-    if (requests === 1) {
-      response.on("close", closed);
-      response.writeHead(200, { "Content-Type": "text/plain", "Cache-Control": "no-store" });
-      response.write("rejected media, intentionally unfinished");
+  const abandoned = [
+    { method: "GET", status: 200, media: "text/plain", expectedStatus: 502, code: "OWNER_RESPONSE_INVALID" },
+    { method: "GET", status: 418, media: "application/json", expectedStatus: 502, code: "OWNER_RESPONSE_INVALID" },
+    { method: "PATCH", status: 503, media: "application/json", expectedStatus: 503, code: "OPERATION_RESULT_UNKNOWN" },
+  ].map(entry => ({ ...entry, disconnected: Promise.withResolvers() }));
+  const requests = [];
+  const server = createServer((request, response) => {
+    const position = requests.length;
+    requests.push(request.method);
+    const entry = abandoned[position];
+    request.resume();
+    if (entry) {
+      response.once("close", entry.disconnected.resolve);
+      response.writeHead(entry.status, { "Content-Type": entry.media, "Cache-Control": "no-store" });
+      response.write("intentionally unfinished owner body");
       return;
     }
-    response.writeHead(200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
-    response.end('{"recovered":true}');
+    const conflict = position === abandoned.length;
+    response.writeHead(conflict ? 409 : 200, { "Content-Type": "application/json", "Cache-Control": "no-store" });
+    response.end(conflict ? '{"code":"STORE_AVAILABILITY_VERSION_CONFLICT"}' : '{"recovered":true}');
   });
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   let watchdog;
   try {
     const base = "http://127.0.0.1:" + server.address().port;
-    await assert.rejects(privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { code: "OWNER_RESPONSE_INVALID" });
-    const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
-    assert.notEqual(await Promise.race([disconnected, timeout]), false, "socket remained open after rejected body");
-    assert.deepEqual(await privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, "GET"), { recovered: true });
-    assert.equal(requests, 2);
+    const invoke = method => privateOwnerRequest(base, "/v1/stores/store-a/availability", bearer, method,
+      method === "PATCH" ? {} : undefined);
+    for (const entry of abandoned) {
+      await assert.rejects(invoke(entry.method), { status: entry.expectedStatus, code: entry.code });
+      const timeout = new Promise(resolve => { watchdog = setTimeout(() => resolve(false), 1500); });
+      assert.notEqual(await Promise.race([entry.disconnected.promise, timeout]), false, "socket remained open after rejected body");
+      clearTimeout(watchdog);
+    }
+    await assert.rejects(invoke("PATCH"), { status: 409, code: "STORE_AVAILABILITY_VERSION_CONFLICT" });
+    assert.deepEqual(await invoke("GET"), { recovered: true });
+    assert.deepEqual(requests, ["GET", "GET", "PATCH", "PATCH", "GET"]);
   } finally {
     clearTimeout(watchdog);
     server.closeAllConnections();
@@ -785,7 +851,7 @@ test("UTF-8 wire bounds equal native byte length across Unicode encoding boundar
 
 test("Captain actor representations match the DSH owner without TextEncoder", async t => {
   const { isIdentityActorId } = await import("@bthwani/identity");
-  const { isCaptainStandingActorId } = await import("./operator-captains.ts");
+  const { isCaptainStandingActorId } = await import("./wire-values.ts");
   const rejected = ["a ", " a", "a\u0001b", "\u0085a", "\u0639".repeat(65), "\u{1f600}".repeat(33), "\ud800"];
   const admitted = ["actor-a", "\uFEFFa", "\u0639".repeat(64), "\u{1f600}".repeat(32), "\uFFFD"];
   let dispatched = 0;
@@ -1061,4 +1127,36 @@ test("DSH header receipt retires the native exchange on a backwards clock", asyn
   assert.equal(ownerSignal.aborted, true);
   assert.equal(caller.signal.aborted, false);
   assert.equal(cancelled, 1);
+});
+
+test("DSH header handoff rejects lifetime invalidation during cleanup", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    await t.test(invalidation, async t => {
+      let now = 100;
+      let cancelled = 0;
+      let reads = 0;
+      let transport;
+      const caller = new AbortController();
+      t.mock.method(performance, "now", () => now);
+      const remove = caller.signal.removeEventListener.bind(caller.signal);
+      t.mock.method(caller.signal, "removeEventListener", (...args) => {
+        remove(...args);
+        if (invalidation === "cancelled") caller.abort();
+        else now = invalidation === "elapsed" ? 10_100 : invalidation === "rollback" ? 99 : NaN;
+      });
+      t.mock.method(globalThis, "fetch", async (_input, init) => {
+        transport = init.signal;
+        return new Response(new ReadableStream({
+          pull(c) { reads++; c.enqueue(new TextEncoder().encode("{}")); c.close(); },
+          cancel() { cancelled++; },
+        }, { highWaterMark: 0 }));
+      });
+      await assert.rejects(fetchOwnerHeaders("http://127.0.0.1:3212", { signal: caller.signal }),
+        invalidation === "cancelled" ? { code: "OWNER_RESPONSE_STALE" } : /deadline/i);
+      assert.equal(transport.aborted, true);
+      assert.equal(caller.signal.aborted, invalidation === "cancelled");
+      assert.equal(reads, 0);
+      assert.equal(cancelled, 1);
+    });
+  }
 });

@@ -1,16 +1,16 @@
 import { type MerchantCatalogImportOutcome, type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as merchantCommandStorage } from "@bthwani/expo-experience/recovery-storage";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
-import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-command-recovery";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-transport";
 
 type Rows=ReturnType<typeof previewCatalogCsv>;
-const reasons:Record<MerchantCatalogImportOutcome["reason"],string>={UPDATED:"تم التعديل",UNSELECTED:"لم يُعتمد للتعديل",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة ملتبسة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
+const reasons:Record<MerchantCatalogImportOutcome["reason"],string>={UPDATED:"تم تعديل المسودة",CREATED:"أُنشئت مسودة غير منشورة",UNSELECTED:"لم يُعتمد أي إجراء",DUPLICATE:"مكرر",INVALID_VALUES:"قيم غير صالحة",AMBIGUOUS_OR_CHANGED:"مطابقة موجودة أو متغيرة",INELIGIBLE:"غير مؤهل",STALE_VERSION_OR_NAME:"تغيرت المسودة",OPERATION_CONFLICT:"تعارض العملية"};
 export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha256,onChanged,blocked,running,beginRun}:Readonly<{
   visit:MerchantStoreViewLifetime;actorId:string;storeId:string;rows:Rows;sourceSha256:string;onChanged?:(()=>void)|undefined;blocked:boolean;running:boolean;beginRun:()=> (()=>void)|null;
 }>){
@@ -44,7 +44,9 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
     }
     selectionSource.current={sourceSha256,rows,selected};
   },[sourceSha256,rows,selected]);
-  const eligible=rows.filter(r=>r.editableDraft);
+  const existingDrafts=rows.filter(r=>r.editableDraft);
+  const newDraftCandidates=rows.filter(r=>r.reason==="owner-review"&&!r.editableDraft&&!r.match);
+  const eligible=[...existingDrafts,...newDraftCandidates].sort((a,b)=>a.row-b.row);
   const selectedCount=eligible.filter(r=>selected.has(r.row)).length;
   const manifest=buildImportManifest(rows,sourceSha256,selected);
   const manifestAdmitted=rows.length>0&&validMerchantCatalogImportChange(manifest);
@@ -141,23 +143,24 @@ export default function CatalogImportRun({visit,actorId,storeId,rows,sourceSha25
   }
   const button={minHeight:44,borderWidth:1,borderColor:theme.borderColor,borderRadius:10,padding:10};
   return <View testID="merchant-catalog-import-run" style={{gap:8}}>
-    <Text style={{color:theme.color,fontWeight:"700"}}>دفعة تعديل المسودات الحالية</Text>
+    <Text style={{color:theme.color,fontWeight:"700"}}>دفعة تعديل أو إنشاء مسودات الكتالوج</Text>
     {rows.length>0&&!result?<View style={{gap:6}}>
-      <Text style={{color:theme.colorSecondary}}>اعتماد {selectedCount} من {eligible.length} مسودة مطابقة. لا ينشئ هذا المسار منتجات جديدة، ولا ينشر العروض.</Text>
-      <Pressable accessibilityRole="button" disabled={disabled||eligible.length===0} style={button} onPress={()=>{if(!disabled&&!active.current)setSelected(new Set(eligible.map(r=>r.row)));}}><Text style={{color:theme.interactiveText}}>تحديد جميع المسودات المطابقة</Text></Pressable>
+      <Text style={{color:theme.colorSecondary}}>اختر تعديل مسودة مطابقة أو إنشاء مسودة متجر غير منشورة من صف جديد. المحدد الآن {selectedCount} من {eligible.length}. تبقى المسودات الجديدة غير منشورة وغير متاحة للطلب.</Text>
+      <Pressable accessibilityRole="button" disabled={disabled||existingDrafts.length===0} style={button} onPress={()=>{if(!disabled&&!active.current)setSelected(new Set(existingDrafts.map(r=>r.row)));}}><Text style={{color:theme.interactiveText}}>تحديد جميع تعديلات المسودات المطابقة</Text></Pressable>
       <Pressable accessibilityRole="button" disabled={disabled} style={button} onPress={()=>{if(!disabled&&!active.current)setSelected(new Set());}}><Text style={{color:theme.interactiveText}}>إلغاء تحديد الكل</Text></Pressable>
       {eligible.slice(selectionPage*25,(selectionPage+1)*25).map(row=>
-        <Pressable key={row.row} accessibilityRole="checkbox" accessibilityLabel={`اعتماد السجل ${row.row}`}
+        <Pressable key={row.row} accessibilityRole="checkbox" accessibilityLabel={row.editableDraft?`تعديل المسودة من السجل ${row.row}`:`إنشاء مسودة غير منشورة من السجل ${row.row}`}
           accessibilityState={{checked:selected.has(row.row),disabled:disabled}} disabled={disabled} style={button}
           onPress={()=>{if(!disabled&&!active.current)setSelected(previous=>{const next=new Set(previous);if(next.has(row.row))next.delete(row.row);else next.add(row.row);return next;});}}>
-          <Text style={{color:theme.color}}>{selected.has(row.row)?"محدد":"غير محدد"} · {row.row} · {row.name}</Text>
-          <Text style={{color:theme.colorSecondary}}>السعر: {row.editableDraft?.priceYer} ← {row.priceYer} · المخزون: {row.editableDraft?.stockUnits} ← {row.stockUnits}</Text>
+          <Text style={{color:theme.color}}>{selected.has(row.row)?(row.editableDraft?"محدد للتعديل":"محدد للإنشاء"):(row.editableDraft?"غير محدد للتعديل":"غير محدد للإنشاء")} · {row.row} · {row.name}</Text>
+          {row.editableDraft ? <Text style={{color:theme.colorSecondary}}>السعر: {row.editableDraft.priceYer} ← {row.priceYer} · المخزون: {row.editableDraft.stockUnits} ← {row.stockUnits}</Text> :
+            <Text style={{color:theme.colorSecondary}}>السعر: {row.priceYer} ريال يمني · المخزون: {row.stockUnits} · ينشئ DSH مسودة خاصة بهذا المتجر غير منشورة بعد إعادة فحص الاسم في المتجر والكتالوج المشترك.</Text>}
         </Pressable>)}
       {eligible.length>25?<View style={{flexDirection:"row",gap:8,flexWrap:"wrap"}}>
         <Pressable accessibilityRole="button" disabled={disabled||selectionPage===0} onPress={()=>setSelectionPage(p=>Math.max(0,p-1))} style={button}><Text style={{color:theme.interactiveText}}>المسودات السابقة</Text></Pressable>
         <Pressable accessibilityRole="button" disabled={disabled||(selectionPage+1)*25>=eligible.length} onPress={()=>setSelectionPage(p=>p+1)} style={button}><Text style={{color:theme.interactiveText}}>المسودات التالية</Text></Pressable>
       </View>:null}
-      {!manifestAdmitted?<Text accessibilityRole="alert" style={{color:theme.warningText}}>بيان هذه الدفعة يتجاوز حدود DSH أو لا يطابق عقد الاستيراد. قلّل الاختيارات أو قسّم ملف CSV إلى دفعات أصغر. يمكنك تعديل المسودات فرديًا من المعاينة.</Text>:null}
+      {!manifestAdmitted?<Text accessibilityRole="alert" style={{color:theme.warningText}}>بيان هذه الدفعة يتجاوز حدود DSH أو لا يطابق عقد الاستيراد. قلّل الاختيارات أو قسّم ملف CSV أو XLSX إلى دفعات أصغر. يمكنك تعديل المسودات فرديًا من المعاينة.</Text>:null}
       <Pressable accessibilityRole="button" disabled={disabled||!recovery||!canStart} style={button} onPress={()=>void execute("start")}><Text style={{color:theme.interactiveText}}>اعتماد وتسجيل الدفعة المحددة</Text></Pressable>
     </View>:null}
     {recovery?.attempt?<View style={{gap:6}}>

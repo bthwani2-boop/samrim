@@ -9,7 +9,7 @@ const receipt = (body, status) => new Response(JSON.stringify(body), {
 });
 function filled(base = origin) {
   const owner = createCaptainInterestForm(base);
-  const visit = owner.focus(true);
+  const visit = owner.focus(true, () => true);
   const form = { ...owner, owner, visit,
     setField: (key, value) => owner.setField(owner.getSnapshot().interaction, key, value),
     submit: () => owner.submit(owner.getSnapshot()),
@@ -143,7 +143,7 @@ test("cancel invalidates a late receipt and permits only a new visit", async t =
   assert.equal(network.mock.callCount(), 1);
   assert.equal(filled().getSnapshot().canSubmit, true);
   const idle = createCaptainInterestForm(origin);
-  idle.focus(true).dispose();
+  idle.focus(true, () => true).dispose();
   await idle.submit(idle.getSnapshot());
   assert.equal(idle.getSnapshot().kind, "editing");
   assert.equal(network.mock.callCount(), 1);
@@ -364,5 +364,36 @@ test("vehicle transitions derive plate visibility and submission from the DSH ru
     assert.equal(network.mock.callCount(), 1);
     network.mock.restore();
     form.visit.dispose();
+  }
+});
+
+test("browser form refuses command before the visibility event arrives", async t => {
+  const win = new EventTarget(), doc = new EventTarget();
+  doc.visibilityState = "visible";
+  doc.hasFocus = () => true;
+  globalThis.window = win;
+  globalThis.document = doc;
+  const form = createCaptainInterestForm(origin);
+  const network = t.mock.method(globalThis, "fetch", async () => receipt({ received: true }, 202));
+  const stop = bindRouteFocus("web", { currentState: null, addEventListener() { assert.fail(); } }, form);
+  try {
+    for (const [key, value] of Object.entries({ name: "Synthetic", phone: "+967771234567", city: "Sanaa", district: "Synthetic", plate: false })) {
+      form.setField(form.getSnapshot().interaction, key, value);
+    }
+    const before = form.getSnapshot();
+    assert.equal(before.canSubmit, true);
+    doc.visibilityState = "hidden";
+    await form.submit(before);
+    assert.equal(network.mock.callCount(), 0);
+    assert.equal(form.getSnapshot().canSubmit, false);
+    doc.dispatchEvent(new Event("visibilitychange"));
+    doc.visibilityState = "visible";
+    doc.dispatchEvent(new Event("visibilitychange"));
+    assert.equal(form.getSnapshot().canSubmit, true);
+    assert.notEqual(form.getSnapshot().interaction, before.interaction);
+  } finally {
+    stop();
+    delete globalThis.window;
+    delete globalThis.document;
   }
 });

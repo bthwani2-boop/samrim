@@ -251,7 +251,8 @@ func (r *PostgresReader) issueBrowserSessionTx(ctx context.Context, tx *sql.Tx, 
 	if err := tx.Commit(); err != nil {
 		return PersistentRotation{}, err
 	}
-	return PersistentRotation{access, expires, grant.RefreshToken, grant.RefreshExpiresAt}, nil
+	return PersistentRotation{FamilyID: grant.FamilyID, AccessToken: access, SessionExpiresAt: expires,
+		RefreshToken: grant.RefreshToken, RefreshExpiresAt: grant.RefreshExpiresAt}, nil
 }
 
 // The DSH standing contract verifies a current Customer credential. Retire

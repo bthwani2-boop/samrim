@@ -196,3 +196,30 @@ test("browser notification SDK binds both operations to the originating role and
     mock.mock.restore();
   }
 });
+
+test("every admitted notification projection retains its detached facts and immutable membership", async t => {
+  const entries = Array.from({ length: 20 }, (_, i) => item(29 - i));
+  const source = { actorId: actor, items: entries, unreadCount: 22, nextCursor: entries.at(-1).id };
+  const result = parseNotificationPage(source, actor);
+  const empty = parseNotificationPage({ actorId: actor, items: [], unreadCount: 0 }, actor);
+  const read = parseNotificationReadReceipt(receipt, actor, last.id);
+  assert.equal(Reflect.set(result, "actorId", "recipient-b"), false);
+  assert.equal(Reflect.set(result, "unreadCount", 0), false);
+  assert.equal(Reflect.deleteProperty(result, "nextCursor"), false);
+  assert.equal(Reflect.set(result.items, "0", last), false);
+  assert.equal(Reflect.set(result.items[0], "read", true), false);
+  assert.equal(Reflect.set(empty.items, "0", last), false);
+  assert.equal(Reflect.set(read, "read", false), false);
+  assert.equal(Reflect.set(read, "id", first.id), false);
+  entries[0].read = true;
+  assert.equal(result.items[0].read, false);
+  assert.equal(result.unreadCount, 22);
+  const replies = [reply(page), reply(receipt)];
+  t.mock.method(globalThis, "fetch", async () => replies.shift());
+  const livePage = await listActorNotifications(origin, bearer, actor);
+  const liveReceipt = await markActorNotificationRead(origin, bearer, actor, last.id);
+  assert.ok(Object.isFrozen(livePage));
+  assert.ok(Object.isFrozen(livePage.items));
+  assert.ok(livePage.items.every(Object.isFrozen));
+  assert.ok(Object.isFrozen(liveReceipt));
+});

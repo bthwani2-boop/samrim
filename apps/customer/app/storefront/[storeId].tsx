@@ -1,5 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { type Href, Redirect, useLocalSearchParams } from "expo-router";
 import { Platform } from "react-native";
 import { readStoreBrowseScope } from "../../src/features/stores/store-browse";
@@ -13,7 +13,7 @@ export default function FullStorefrontRoute() {
   const { storeId: value, ...params } = useLocalSearchParams<{
     storeId?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; offer?: string | string[];
   }>();
-  const browse = readStoreBrowseScope(params, "");
+  const { scope: browse } = readStoreBrowseScope(params, "");
   if (!isPublicId(value)) {
     return <Redirect href={browse.city ? { pathname: "/stores", params: browse } : "/stores"} />;
   }

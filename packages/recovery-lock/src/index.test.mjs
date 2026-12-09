@@ -3,22 +3,77 @@ import { createHash } from "node:crypto";
 import { test } from "node:test";
 import { browserRecoveryStorage, withBrowserRecoveryLock, withLockedRecoveryGeneration, withNativeRecoveryLock } from "./index.ts";
 
-test("one native namespace queues cancelled work without releasing an active durable effect", async () => {
+test("a cancelled native waiter withdraws immediately without releasing the held writer or changing FIFO", async () => {
+  for (const platform of ["android", "ios"]) {
+    const key = "shared:" + platform;
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    const aborted = new AbortController(), order = [];
+    const first = withNativeRecoveryLock(platform, key, undefined, async () => {
+      order.push("first");
+      entered.resolve();
+      await release.promise;
+      order.push("settled");
+    });
+    await entered.promise;
+    const reason = Error("retired caller");
+    const second = withNativeRecoveryLock(platform, key, aborted.signal, async () => assert.fail("cancelled work ran"));
+    const rejection = second.then(() => "accepted", error => error);
+    const third = withNativeRecoveryLock(platform, key, undefined, async () => { order.push("third"); });
+    const fourth = withNativeRecoveryLock(platform, key, undefined, async () => { order.push("fourth"); });
+    aborted.abort(reason);
+    try {
+      const observed = await Promise.race([rejection, new Promise(resolve => setImmediate(() => resolve("pending")))]);
+      assert.equal(observed, reason);
+      await withNativeRecoveryLock(platform, key + ":other", undefined, async () => { order.push("other"); });
+      assert.deepEqual(order, ["first", "other"]);
+    } finally {
+      release.resolve();
+      await Promise.all([first, rejection, third, fourth]);
+    }
+    assert.deepEqual(order, ["first", "other", "settled", "third", "fourth"]);
+  }
+});
+
+test("native cancellation cannot withdraw a granted durable writer before it settles", async () => {
+  const key = "active-cancellation";
+  const controller = new AbortController();
   const entered = Promise.withResolvers(), release = Promise.withResolvers();
-  const aborted = new AbortController(), order = [];
-  const first = withNativeRecoveryLock("android", "shared", undefined, async () => {
-    order.push("first"); entered.resolve(); await release.promise; order.push("settled");
+  let successorRan = false;
+  const first = withNativeRecoveryLock("android", key, controller.signal, async () => {
+    entered.resolve();
+    await release.promise;
+    return "persisted";
   });
   await entered.promise;
-  const second = withNativeRecoveryLock("android", "shared", aborted.signal, async () => assert.fail("cancelled work ran"));
-  const rejection = assert.rejects(second, { name: "AbortError" });
-  aborted.abort();
-  const third = withNativeRecoveryLock("android", "shared", undefined, async () => { order.push("third"); });
-  await withNativeRecoveryLock("android", "other", undefined, async () => { order.push("other"); });
-  assert.deepEqual(order, ["first", "other"]);
-  release.resolve();
-  await Promise.all([first, rejection, third]);
-  assert.deepEqual(order, ["first", "other", "settled", "third"]);
+  const successor = withNativeRecoveryLock("android", key, undefined, async () => { successorRan = true; });
+  controller.abort();
+  try {
+    assert.equal(await Promise.race([first, new Promise(resolve => setImmediate(() => resolve("held")))]), "held");
+    assert.equal(successorRan, false);
+  } finally {
+    release.resolve();
+    await successor;
+  }
+  assert.equal(await first, "persisted");
+  assert.equal(successorRan, true);
+});
+
+test("native lock retires cancelled requests before dispatch and recovers after writer rejection", async () => {
+  const key = "native-refusal";
+  const reason = Error("cancel before acquisition");
+  const preaborted = AbortSignal.abort(reason);
+  await assert.rejects(withNativeRecoveryLock("android", key, preaborted, async () => assert.fail("preaborted request ran")),
+    error => error === reason);
+  const first = new AbortController();
+  const cancelled = withNativeRecoveryLock("android", key, first.signal, async () => assert.fail("cancelled before dispatch ran"));
+  first.abort(reason);
+  await assert.rejects(cancelled, error => error === reason);
+  const failure = Error("durable write rejected");
+  const refused = withNativeRecoveryLock("android", key, undefined, async () => { throw failure; });
+  const successor = withNativeRecoveryLock("android", key, undefined, async () => "recovered");
+  await assert.rejects(refused, error => error === failure);
+  assert.equal(await successor, "recovered");
+  assert.equal(await withNativeRecoveryLock("android", key, undefined, async () => "reused"), "reused");
 });
 
 test("browser exclusion rejects missing native Web Locks and never dispatches", async t => {
@@ -199,4 +254,82 @@ test("final readback rejects lifetime retirement and invalid storage without reo
     await assert.rejects(nested, /CHANGED/);
     assert.deepEqual(f.writes, []);
   }
+});
+
+test("any caught admission refusal permanently fails the generation before a later successful check", async () => {
+  for (const operation of ["attempt", "confirm", "replace"]) {
+    const f = generationFixture("original");
+    const failure = Error("admission refused");
+    let refuse = false;
+    f.port.check = () => { if (refuse) { refuse = false; throw failure; } };
+    await assert.rejects(f.run(async generation => {
+      refuse = true;
+      if (operation === "attempt") assert.throws(() => generation.attempt, error => error === failure);
+      else if (operation === "confirm") await assert.rejects(generation.confirm(), error => error === failure);
+      else await assert.rejects(generation.replace("next"), error => error === failure);
+      // The next check would succeed. Neither a caught denial nor a later
+      // successful readback can restore the refused visit.
+      return "not admissible";
+    }), error => error === failure);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("synchronous generation observations and asynchronous transitions share one exclusive admission", async () => {
+  for (const nested of ["attempt", "confirm", "replace"]) {
+    const f = generationFixture("original");
+    let journal, entered = false, inner;
+    f.port.check = () => {
+      if (!journal || entered) return;
+      entered = true;
+      if (nested === "attempt") {
+        assert.throws(() => journal.attempt, /CHANGED/);
+      } else {
+        inner = nested === "confirm" ? journal.confirm() : journal.replace("competing");
+        void inner.catch(() => undefined);
+      }
+    };
+    await assert.rejects(f.run(async generation => {
+      journal = generation;
+      assert.throws(() => journal.attempt, /CHANGED/);
+      return "not admissible";
+    }), /CHANGED/);
+    if (inner) await assert.rejects(inner, /CHANGED/);
+    assert.deepEqual(f.writes, []);
+  }
+});
+
+test("an observation cannot enter a pending storage transition even when the caller catches the refusal", async () => {
+  const f = generationFixture("original");
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  let reads = 0;
+  f.port.read = async () => {
+    if (++reads === 2) { entered.resolve(); await release.promise; }
+    return "original";
+  };
+  await assert.rejects(f.run(async journal => {
+    const pending = journal.replace("next");
+    await entered.promise;
+    try { assert.throws(() => journal.attempt, /CHANGED/); }
+    finally { release.resolve(); }
+    await assert.rejects(pending, /CHANGED/);
+    return "not admissible";
+  }), /CHANGED/);
+  assert.deepEqual(f.writes, []);
+});
+
+test("sequential observations and confirmed durable transitions retain their original result contract", async () => {
+  const f = generationFixture("original");
+  const result = await f.run(async journal => {
+    assert.equal(journal.attempt, "original");
+    await journal.confirm();
+    await journal.replace("next");
+    assert.equal(journal.attempt, "next");
+    await journal.replace(null);
+    assert.equal(journal.attempt, null);
+    await journal.confirm();
+    return "settled";
+  });
+  assert.equal(result, "settled");
+  assert.deepEqual(f.writes, ["next", null]);
 });

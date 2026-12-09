@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 )
 
 type allocationReader func(context.Context, string, string) (allocationReadback, error)
@@ -28,7 +29,7 @@ type paymentAllocation struct {
 // Check the complete owner projection against the verified request and exact
 // bigint domain before returning it to any consumer, including absence.
 func (r allocationReadback) validFor(actor, checkout string) bool {
-	if !validActorID(actor) || !financialIDPattern.MatchString(checkout) ||
+	if !validActorID(actor) || !financialdomain.ValidID(checkout) ||
 		r.ActorID != actor || r.CheckoutID != checkout {
 		return false
 	}
@@ -36,13 +37,13 @@ func (r allocationReadback) validFor(actor, checkout string) bool {
 	if a == nil {
 		return true
 	}
-	if !storeIDRule.MatchString(a.StoreID) || a.Currency != "YER" ||
+	if !financialdomain.ValidStoreID(a.StoreID) || a.Currency != "YER" ||
 		(a.State != "ALLOCATED" && a.State != "RELEASED") {
 		return false
 	}
-	total, totalOK := parseInt64YER(a.TotalYER)
-	wallet, walletOK := parseInt64YER(a.WalletYER)
-	cash, cashOK := parseInt64YER(a.CashYER)
+	total, totalOK := financialdomain.ParseInt64YER(a.TotalYER)
+	wallet, walletOK := financialdomain.ParseInt64YER(a.WalletYER)
+	cash, cashOK := financialdomain.ParseInt64YER(a.CashYER)
 	// Subtraction after range admission avoids overflowing wallet + cash.
 	if !totalOK || !walletOK || !cashOK || total == 0 ||
 		wallet > total || cash != total-wallet {

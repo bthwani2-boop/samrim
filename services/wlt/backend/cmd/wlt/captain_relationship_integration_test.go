@@ -49,17 +49,80 @@ func verifyCaptainFinancialRelationship(t *testing.T, ctx context.Context, owner
 	cash(captain, "cash-in-captain-accepted-01", "19", "POSTED")
 	cash(captain, "cash-in-captain-accepted-01", "19", "REPLAYED")
 	cash(captain, "cash-in-captain-accepted-01", "20", "")
+
+	// Late external success is evidence, not renewed financial authority.
+	// Bind both pending references to the original activation before changing
+	// standing or ending the relationship. Use the existing native provider
+	// fixture to derive two independently controlled, initially pending facts.
+	const standingRef = "cash-in-captain-standing-retired"
+	const endedRef = "cash-in-captain-relationship-ended"
+	confirmStanding := configureProviderTransition(t, ctx, "cash-in-captain-accepted-01", standingRef, "SUCCEEDED")
+	confirmEnded := configureProviderTransition(t, ctx, "cash-in-captain-accepted-01", endedRef, "SUCCEEDED")
+	pendingSnapshot := func(ref string) string {
+		t.Helper()
+		var snapshot string
+		err := owner.QueryRowContext(ctx, `SELECT to_jsonb(i)::text
+			FROM wlt.funding_intents i
+			WHERE i.intent_id='sandbox-'||$1 AND i.provider_reference=$1
+			AND i.actor_id='wallet-two' AND i.purpose='CAPTAIN_BALANCE_FUNDING'
+			AND i.evidence_kind='PROVIDER' AND i.provider_id='sandbox'
+			AND i.amount_yer=19 AND i.currency='YER' AND i.relationship_revision=3
+			AND NOT EXISTS (SELECT 1 FROM wlt.wallet_funding_journal j
+				WHERE j.funding_id=i.intent_id OR (j.provider_id=i.provider_id AND j.provider_reference=i.provider_reference))`, ref).Scan(&snapshot)
+		if err != nil || snapshot == "" {
+			t.Fatalf("original unposted Captain intent %s unavailable: %v", ref, err)
+		}
+		return snapshot
+	}
+	pending := make(map[string]string, 2)
+	for _, ref := range []string{standingRef, endedRef} {
+		state, err := run(captain, "verify-sandbox-captain-provider-funding", ref, "19")
+		if err == nil || !strings.Contains(err.Error(), "sandbox provider funding not confirmed") || state != "" {
+			t.Fatalf("pending Captain funding %s: receipt=%q err=%v", ref, state, err)
+		}
+		pending[ref] = pendingSnapshot(ref)
+	}
+	assertRetained := func() {
+		t.Helper()
+		for _, ref := range []string{standingRef, endedRef} {
+			state, err := run(captain, "read-sandbox-captain-funding-status", ref, "19", "PROVIDER")
+			if err != nil || state != "UNCONFIRMED" || pendingSnapshot(ref) != pending[ref] {
+				t.Fatalf("late evidence changed original intent %s: receipt=%q err=%v", ref, state, err)
+			}
+		}
+	}
+	denyLateEvidence := func(ref, wantError string) {
+		t.Helper()
+		state, err := run(captain, "verify-sandbox-captain-provider-funding", ref, "19")
+		if err == nil || state != "" || !strings.Contains(err.Error(), wantError) {
+			t.Fatalf("late Captain evidence %s not rejected at required authority boundary: receipt=%q err=%v", ref, state, err)
+		}
+		assertRetained()
+	}
+
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.captain_standing SET status='SUSPENDED',version=version+1 WHERE actor_id='wallet-two'")
 	cash(captain, "cash-in-captain-accepted-01", "19", "")
+	confirmStanding()
+	denyLateEvidence(standingRef, "current session for the requested wallet role")
 	decision(captain, "END_CAPTAIN", "3", "relationship-end", digest, "RECORDED")
+	confirmEnded()
+	denyLateEvidence(endedRef, "current session for the requested wallet role")
 	executeFixture(t, ctx, dsh, "UPDATE dsh_test_wlt_agreement.captain_standing SET status='APPROVED',version=version+1 WHERE actor_id='wallet-two'")
 	cash(captain, "cash-in-captain-accepted-01", "19", "")
+	for _, ref := range []string{standingRef, endedRef} {
+		denyLateEvidence(ref, "conflicts with an existing funding intent or posting")
+	}
 	// No retroactive rebind after ending, even when the operator proposes again.
 	decision(proposer, "PROPOSE", "4", "relationship-repropose", digest, "RECORDED")
 	decision(captain, "ACCEPT", "5", "relationship-reaccept", digest, "RECORDED")
 	decision(finance, "ACTIVATE", "6", "relationship-reactivate", digest, "RECORDED")
 	cash(captain, "cash-in-captain-accepted-01", "19", "")
+	for _, ref := range []string{standingRef, endedRef} {
+		denyLateEvidence(ref, "conflicts with an existing funding intent or posting")
+	}
 	decision(finance, "END_FINANCE", "7", "relationship-close", digest, "RECORDED")
+	assertRetained()
+	t.Log("WLT_CAPTAIN_LATE_PROVIDER_EVIDENCE_PASS confirmed_after_suspension=true confirmed_after_termination=true replacement_denied=true original_intents_unchanged=true zero_postings=true")
 	// Ending authority to post does not erase the historical funding fact.
 	for _, tc := range []struct{ token, command, ref, amount, want string }{
 		{captain, "read-sandbox-captain-funding-status", "cash-in-captain-accepted-01", "19", "POSTED"},

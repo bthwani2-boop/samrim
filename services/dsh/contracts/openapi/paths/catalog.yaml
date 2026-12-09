@@ -365,7 +365,7 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
     put:
       operationId: startMerchantCatalogImport
-      summary: Record the confirmed immutable draft-edit manifest
+      summary: Record the confirmed immutable draft-edit and draft-create manifest
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -401,7 +401,7 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
     patch:
       operationId: advanceMerchantCatalogImport
-      summary: Process the next bounded group with the existing draft writer
+      summary: Process the next bounded group with canonical DSH draft writers
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []

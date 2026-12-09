@@ -1,5 +1,5 @@
 import { isPublicId } from "@bthwani/dsh";
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { Redirect, useLocalSearchParams } from "expo-router";
 import { readStoreBrowseScope } from "../../src/features/stores/store-browse";
 import PublicStoreDetail from "../../src/features/stores/store-detail-screen";
@@ -11,7 +11,7 @@ export default function StoreRoute() {
     id?: string | string[]; city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[];
   }>();
   if (!isPublicId(value)) {
-    const browse = readStoreBrowseScope(params, "");
+    const { scope: browse } = readStoreBrowseScope(params, "");
     return <Redirect href={browse.city ? { pathname: "/stores", params: browse } : "/stores"} />;
   }
   return <><WebDocumentTitle title={pageTitle} /><PublicStoreDetail storeID={value} /></>;

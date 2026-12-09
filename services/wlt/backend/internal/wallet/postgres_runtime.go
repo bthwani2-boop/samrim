@@ -68,19 +68,16 @@ func commitFinancialTransaction(ctx context.Context, actor principal, verify fun
 // independently by the existing HTTP authority boundary.
 func readAdmittedRuntime[T any](ctx context.Context, db *sql.DB, read func(*sql.Tx) (T, error)) (T, error) {
 	var empty T
-	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: true})
+	tx, err := beginAdmittedDatabaseTransaction(ctx, db, true, RuntimeAdmissionSQL)
 	if err != nil {
 		return empty, err
 	}
 	defer tx.Rollback()
-	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
-		return empty, err
-	}
 	result, err := read(tx)
 	if err != nil {
 		return empty, err
 	}
-	if err := VerifyRuntimeAdmission(ctx, tx); err != nil {
+	if err := verifyDatabaseAdmission(ctx, tx, RuntimeAdmissionSQL); err != nil {
 		return empty, err
 	}
 	if err := tx.Commit(); err != nil {

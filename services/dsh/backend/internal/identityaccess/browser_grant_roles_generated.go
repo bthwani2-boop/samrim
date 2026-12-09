@@ -5,8 +5,14 @@ package identityaccess
 
 func browserGrantRoles(operation string) (customer, captain, merchant, operator bool) {
 	switch operation {
+	case "acceptCurrentCaptainDispatchOffer":
+		return false, true, false, false
+	case "acceptCurrentCaptainStoreInvitation":
+		return false, true, false, false
 	case "advanceMerchantCatalogImport":
 		return false, false, true, false
+	case "approveOrderStageTarget":
+		return false, false, false, true
 	case "attachCurrentMerchantSharedVariant":
 		return false, false, true, false
 	case "changeCaptainStandingByAuthorizedOperator":
@@ -14,6 +20,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 	case "changeCompanyEmployeeProfile":
 		return false, false, false, true
 	case "changeMerchantEmployeeProfile":
+		return false, false, true, false
+	case "changeMerchantStoreCaptainMembership":
 		return false, false, true, false
 	case "changeMerchantStoreProfile":
 		return false, false, true, false
@@ -23,10 +31,20 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "changeOperatorStoreRegistrationPolicy":
 		return false, false, false, true
+	case "completeCurrentCaptainOrderPickup":
+		return false, true, false, false
+	case "completeMerchantStoreCustomerPickup":
+		return false, false, true, false
+	case "confirmMerchantStoreOrderHandoff":
+		return false, false, true, false
 	case "createCurrentMerchantCatalogDraft":
 		return false, false, true, false
 	case "createOperatorSharedCatalogDraft":
 		return false, false, false, true
+	case "declineCurrentCaptainDispatchOffer":
+		return false, true, false, false
+	case "declineCurrentCaptainStoreInvitation":
+		return false, true, false, false
 	case "estimateCurrentCustomerCartMerchandise":
 		return true, false, false, false
 	case "evaluateCurrentCustomerDeliveryAddress":
@@ -41,6 +59,8 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "getCompanyEmployeeRegistrationAudit":
 		return false, false, false, true
+	case "getCurrentCaptainActiveAssignment":
+		return false, true, false, false
 	case "getCurrentCaptainStanding":
 		return false, true, false, false
 	case "getCurrentCustomerAddress":
@@ -67,6 +87,10 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "getStoreOperationalAvailability":
 		return false, false, true, true
+	case "inviteMerchantStoreCaptain":
+		return false, false, true, false
+	case "leaveCurrentCaptainStoreMembership":
+		return false, true, false, false
 	case "listCityStoreOperationalPolicyHistory":
 		return false, false, false, true
 	case "listCompanyEmployeeProfileChanges":
@@ -75,6 +99,12 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, false, true
 	case "listCurrentActorNotifications":
 		return true, true, false, false
+	case "listCurrentCaptainDispatchOffers":
+		return false, true, false, false
+	case "listCurrentCaptainStoreInvitations":
+		return false, true, false, false
+	case "listCurrentCaptainStoreMemberships":
+		return false, true, false, false
 	case "listCurrentCustomerAddresses":
 		return true, false, false, false
 	case "listCurrentCustomerCarts":
@@ -127,6 +157,10 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, true, false
 	case "readOrderPreparation":
 		return true, false, false, true
+	case "readOrderStageTarget":
+		return false, false, false, true
+	case "recordCurrentCaptainDeliveryOutcome":
+		return false, true, false, false
 	case "recordCurrentCustomerCheckoutComposition":
 		return true, false, false, false
 	case "recordCurrentCustomerCheckoutIntent":
@@ -159,5 +193,83 @@ func browserGrantRoles(operation string) (customer, captain, merchant, operator 
 		return false, false, true, true
 	default:
 		return false, false, false, false
+	}
+}
+
+// OperatorPermissionsForOperation projects Identity's exact required scopes for native admission.
+func OperatorPermissionsForOperation(operation string) []string {
+	switch operation {
+	case "approveOrderStageTarget":
+		return []string{"platform_policies", "operations"}
+	case "changeCaptainStandingByAuthorizedOperator":
+		return []string{"operations"}
+	case "changeCompanyEmployeeProfile":
+		return []string{"hr"}
+	case "changeOperatorCatalogCategory":
+		return []string{"catalog"}
+	case "changeOperatorCatalogVertical":
+		return []string{"catalog"}
+	case "changeOperatorStoreRegistrationPolicy":
+		return []string{"platform_policies", "merchant"}
+	case "createOperatorSharedCatalogDraft":
+		return []string{"catalog"}
+	case "getCityDeliveryPolicy":
+		return []string{"platform_policies"}
+	case "getCityFulfillmentPolicy":
+		return []string{"platform_policies"}
+	case "getCityStoreOperationalPolicy":
+		return []string{"platform_policies"}
+	case "getCompanyEmployee":
+		return []string{"hr"}
+	case "getCompanyEmployeeRegistrationAudit":
+		return []string{"hr"}
+	case "getOperatorCaptainStanding":
+		return []string{"operations"}
+	case "getOperatorStoreFinancialStanding":
+		return []string{"finance"}
+	case "getOperatorStoreRegistrationPolicy":
+		return []string{"platform_policies"}
+	case "getStoreOperationalAvailability":
+		return []string{"operations"}
+	case "listCityStoreOperationalPolicyHistory":
+		return []string{"platform_policies"}
+	case "listCompanyEmployeeProfileChanges":
+		return []string{"hr"}
+	case "listCompanyEmployees":
+		return []string{"hr"}
+	case "listOperatorCaptainInterest":
+		return []string{"operations"}
+	case "listOperatorCaptainStandings":
+		return []string{"operations"}
+	case "listOperatorCatalogCategories":
+		return []string{"catalog"}
+	case "listOperatorCatalogVerticals":
+		return []string{"catalog"}
+	case "listOperatorSharedCatalogProducts":
+		return []string{"catalog"}
+	case "listOperatorStorePublicationReview":
+		return []string{"merchant"}
+	case "listOperatorStoreRegistrationPolicyHistory":
+		return []string{"platform_policies"}
+	case "markOperatorCaptainInterestContacted":
+		return []string{"operations"}
+	case "previewCityDeliveryPolicy":
+		return []string{"platform_policies"}
+	case "readOrderPreparation":
+		return []string{"operations"}
+	case "readOrderStageTarget":
+		return []string{"platform_policies", "operations"}
+	case "registerCompanyEmployee":
+		return []string{"hr"}
+	case "replaceCityDeliveryPolicy":
+		return []string{"platform_policies", "operations"}
+	case "replaceCityFulfillmentPolicy":
+		return []string{"platform_policies", "operations"}
+	case "replaceCityStoreOperationalPolicy":
+		return []string{"platform_policies", "operations"}
+	case "updateStoreOperationalAvailability":
+		return []string{"operations"}
+	default:
+		return nil
 	}
 }

@@ -1,18 +1,15 @@
-"use client";
-
-
 import { captainStandingStatuses, createBrowserCaptainReview, dshDevelopmentBrowserOrigin, type OperatorCaptainStandingPage as Page, type OperatorCaptainStanding as Standing, type CaptainStandingStatus as Status } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import { Alert, Button, Card, Flex, Input, Radio, Space, Table, Tag, Typography } from "antd";
-import { useRouter } from "next/navigation";
 import { useCallback, useEffect, useRef, useState } from "react";
+import { Link, useNavigate } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorCard, OperatorTag } from "../../components/operator-ui";
 import { captainProfilePath, captainStatusLabels as labels } from "./captain-standing-browser";
 
 const statuses = captainStandingStatuses.map(value => ({ value, label: labels[value] }));
 
 export default function CaptainsWorkspace({ session, title = "الكباتن" }: Readonly<{ session: BrowserIdentitySession; title?: string }>) {
-  const router = useRouter();
+  const routeNavigate = useNavigate();
   const [lookup, setLookup] = useState("");
   const [lookupError, setLookupError] = useState(false);
   const [status, setStatus] = useState<Status>("PENDING");
@@ -105,7 +102,7 @@ export default function CaptainsWorkspace({ session, title = "الكباتن" }:
       return;
     }
     // Use the existing authorized detail route, never a client-side roster search.
-    router.push(path);
+    void routeNavigate(path);
   };
   const navigate = (next: string[]) => {
     if (!page || activePage.current !== page || next.at(-1) === cursor) return;
@@ -115,80 +112,105 @@ export default function CaptainsWorkspace({ session, title = "الكباتن" }:
 
   return (
     <main style={{ width: "100%", minWidth: 0, paddingBlock: 16 }} aria-labelledby="captains-heading">
-      <Flex justify="space-between" align="start" wrap="wrap" gap={12}>
+      <div className="op-row op-row--between" style={{ alignItems: "flex-start", marginBottom: 12 }}>
         <div>
-          <Typography.Title level={1} id="captains-heading" style={{ marginBlockEnd: 8 }}>{title}</Typography.Title>
-          <Typography.Paragraph type="secondary">مراجعة أهلية الكباتن والانتقال إلى ملفاتهم.</Typography.Paragraph>
+          <h1 id="captains-heading" style={{ marginBlockEnd: 8 }}>{title}</h1>
+          <p className="op-text-secondary">مراجعة أهلية الكباتن والانتقال إلى ملفاتهم.</p>
         </div>
-        <Button href="/captains/registrations">تسجيلات الراغبين بالانضمام</Button>
-      </Flex>
-      <Card size="small">
-        <Flex vertical gap={16}>
-          <Flex align="end" wrap="wrap" gap={16}>
-            <Flex vertical gap={6} style={{ flex: "2 1 340px", minWidth: 0 }}>
+        <Link className="op-btn" to="/captains/registrations">تسجيلات الراغبين بالانضمام</Link>
+      </div>
+      <OperatorCard size="small">
+        <div className="op-stack op-stack--lg">
+          <div className="op-row" style={{ alignItems: "flex-end", gap: 16 }}>
+            <div className="op-stack op-stack--sm" style={{ flex: "2 1 340px", minWidth: 0 }}>
               <span id="captains-status-label">حالة الكابتن</span>
-              <Radio.Group aria-labelledby="captains-status-label" value={status}
-                options={[...statuses]} onChange={event => {
-                  const value = event.target.value;
-                  if (captainStandingStatuses.includes(value)) { setStatus(value); refresh(); }
-                }} style={{ display: "flex", flexWrap: "wrap", gap: 8 }} />
-            </Flex>
+              <fieldset className="op-radio-group" aria-labelledby="captains-status-label">
+                {statuses.map(item => (
+                  <label key={item.value} className="op-check">
+                    <input type="radio" name="captain-status" value={item.value} checked={status === item.value}
+                      onChange={() => {
+                        if (captainStandingStatuses.includes(item.value)) { setStatus(item.value); refresh(); }
+                      }} />
+                    <span>{item.label}</span>
+                  </label>
+                ))}
+              </fieldset>
+            </div>
             <form onSubmit={event => { event.preventDefault(); openProfile(lookup); }}
               style={{ flex: "2 1 320px", minWidth: 0 }}>
-              <Flex vertical gap={6}>
-                <label htmlFor="captain-lookup">معرّف الكابتن للبحث المباشر</label>
-                <Flex wrap="wrap" gap={8}>
-                  <Input id="captain-lookup" dir="ltr" aria-label="معرّف الكابتن للبحث المباشر" value={lookup}
-                    maxLength={128} status={lookupError ? "error" : ""} aria-invalid={lookupError}
+              <div className="op-stack op-stack--sm">
+                <label className="op-field__label" htmlFor="captain-lookup">معرّف الكابتن للبحث المباشر</label>
+                <div className="op-row">
+                  <input id="captain-lookup" className="op-input" dir="ltr" aria-label="معرّف الكابتن للبحث المباشر" value={lookup}
+                    maxLength={128} aria-invalid={lookupError}
                     aria-describedby={lookupError ? "captain-lookup-error" : undefined}
-                    placeholder="معرّف الكابتن الكامل" style={{ flex: "2 1 340px", minWidth: 0 }}
+                    placeholder="معرّف الكابتن الكامل" style={{ flex: "2 1 240px", minWidth: 0, width: "auto" }}
                     onChange={event => { setLookup(event.target.value); setLookupError(false); }} />
-                  <Button htmlType="submit" disabled={!lookup}>فتح ملف الكابتن</Button>
-                </Flex>
-                {lookupError && <Typography.Text id="captain-lookup-error" role="alert" type="danger">أدخل معرّف كابتن صالحًا وكاملًا.</Typography.Text>}
-              </Flex>
+                  <OperatorButton type="submit" disabled={!lookup}>فتح ملف الكابتن</OperatorButton>
+                </div>
+                {lookupError && <span id="captain-lookup-error" role="alert" className="op-text-danger">أدخل معرّف كابتن صالحًا وكاملًا.</span>}
+              </div>
             </form>
-          </Flex>
-          {error && <Alert type="error" showIcon title={error}
-            action={<Button onClick={refresh} disabled={loading}>إعادة المحاولة</Button>} />}
+          </div>
+          {error && (
+            <div className="op-stack">
+              <OperatorAlert type="error" title={error} />
+              <div><OperatorButton onClick={refresh} disabled={loading}>إعادة المحاولة</OperatorButton></div>
+            </div>
+          )}
           {(loading || (page !== null && !error)) && (
             <section aria-labelledby="captain-registry-title" aria-busy={loading}>
-              <Flex align="center" justify="space-between" wrap="wrap" gap={8}>
-                <Typography.Title level={2} id="captain-registry-title" style={{ margin: 0, fontSize: 18 }}>سجل أهلية الكباتن</Typography.Title>
-                <Typography.Text type="secondary" role="status">{loading ? "جارٍ تحميل السجل…" : `${page?.items.length ?? 0} في هذه الصفحة`}</Typography.Text>
-              </Flex>
-              <Table<Standing> rowKey="actorId" size="middle" loading={loading} dataSource={page?.items ?? []}
-                style={{ marginBlockStart: 12 }} scroll={{ x: 680 }}
-                pagination={false} locale={{ emptyText: "لا توجد سجلات في هذه الحالة." }}
-                columns={[
-                  { title: "معرّف الكابتن", dataIndex: "actorId", key: "actorId",
-                    render: (id: string) => <bdi dir="ltr" style={{ overflowWrap: "anywhere" }}>{id}</bdi> },
-                  { title: "الحالة", dataIndex: "status", key: "status", width: 150,
-                    render: (value: Status) => <Tag>{labels[value]}</Tag> },
-                  { title: "الإصدار", dataIndex: "version", key: "version", width: 90 },
-                  { title: "التفاصيل", key: "action", width: 220, render: (_, record) => {
-                    const profile = captainProfilePath(record.actorId);
-                    return <Space wrap>
-                      <Button onClick={() => { void showDetail(record.actorId); }}>عرض سريع</Button>
-                      {profile && <Button type="link" href={profile}>فتح الملف</Button>}
-                    </Space>;
-                  } },
-                ]} />
-              {(cursor || page?.nextCursor) && <Space wrap style={{ marginTop: 16 }}>
-                {cursor && <Button disabled={loading} onClick={() => navigate(cursors.slice(0, -1))}>الصفحة السابقة</Button>}
-                {cursors.length > 2 && <Button disabled={loading} onClick={() => navigate([""])}>الصفحة الأولى</Button>}
-                {page?.nextCursor && !cursors.includes(page.nextCursor) && <Button disabled={loading}
-                  onClick={() => { if (page.nextCursor) navigate([...cursors, page.nextCursor]); }}>الصفحة التالية</Button>}
-              </Space>}
+              <div className="op-row op-row--between" style={{ marginBottom: 12 }}>
+                <h2 id="captain-registry-title" style={{ margin: 0, fontSize: 18 }}>سجل أهلية الكباتن</h2>
+                <span className="op-text-secondary" role="status">{loading ? "جارٍ تحميل السجل…" : `${page?.items.length ?? 0} في هذه الصفحة`}</span>
+              </div>
+              {!loading && (page?.items.length ?? 0) === 0 ? <p>لا توجد سجلات في هذه الحالة.</p> : (
+                <div className="op-table-wrap">
+                  <table className="op-table">
+                    <thead>
+                      <tr>
+                        <th scope="col">معرّف الكابتن</th>
+                        <th scope="col">الحالة</th>
+                        <th scope="col">الإصدار</th>
+                        <th scope="col">التفاصيل</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {(page?.items ?? []).map(record => {
+                        const profile = captainProfilePath(record.actorId);
+                        return (
+                          <tr key={record.actorId}>
+                            <td><bdi dir="ltr" style={{ overflowWrap: "anywhere" }}>{record.actorId}</bdi></td>
+                            <td><OperatorTag>{labels[record.status]}</OperatorTag></td>
+                            <td>{record.version}</td>
+                            <td>
+                              <div className="op-row">
+                                <OperatorButton size="small" onClick={() => { void showDetail(record.actorId); }}>عرض سريع</OperatorButton>
+                                {profile && <Link to={profile}>فتح الملف</Link>}
+                              </div>
+                            </td>
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              )}
+              {(cursor || page?.nextCursor) && <div className="op-row" style={{ marginTop: 16 }}>
+                {cursor && <OperatorButton disabled={loading} onClick={() => navigate(cursors.slice(0, -1))}>الصفحة السابقة</OperatorButton>}
+                {cursors.length > 2 && <OperatorButton disabled={loading} onClick={() => navigate([""])}>الصفحة الأولى</OperatorButton>}
+                {page?.nextCursor && !cursors.includes(page.nextCursor) && <OperatorButton disabled={loading}
+                  onClick={() => { if (page.nextCursor) navigate([...cursors, page.nextCursor]); }}>الصفحة التالية</OperatorButton>}
+              </div>}
             </section>
           )}
-          {selected && <Card size="small" title="الحالة الحالية للكابتن" extra={<Button onClick={() => setSelected(null)}>إغلاق</Button>}>
-            <Typography.Paragraph>المعرّف: <Typography.Text copyable><bdi dir="ltr">{selected.actorId}</bdi></Typography.Text></Typography.Paragraph>
-            <Typography.Paragraph>الحالة: {labels[selected.status]}</Typography.Paragraph>
-            <Typography.Paragraph>الإصدار: {selected.version}</Typography.Paragraph>
-          </Card>}
-        </Flex>
-      </Card>
+          {selected && <OperatorCard size="small" title="الحالة الحالية للكابتن" extra={<OperatorButton size="small" onClick={() => setSelected(null)}>إغلاق</OperatorButton>}>
+            <p>المعرّف: <bdi dir="ltr">{selected.actorId}</bdi></p>
+            <p>الحالة: {labels[selected.status]}</p>
+            <p>الإصدار: {selected.version}</p>
+          </OperatorCard>}
+        </div>
+      </OperatorCard>
     </main>
   );
 }

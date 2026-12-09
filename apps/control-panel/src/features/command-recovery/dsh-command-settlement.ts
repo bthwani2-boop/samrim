@@ -2,7 +2,7 @@ import { DshPublicError } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, identitySessionClock, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionDenied } from "@bthwani/identity";
 
-export type DshCommandScope = "store-policy" | "catalog-category" | "catalog-vertical" | "captain-standing";
+export type DshCommandScope = "store-policy" | "catalog-category" | "catalog-vertical" | "captain-standing" | "stage-target";
 type Refusal =
   | { status: "denied"; httpStatus: 401 | 403 }
   | { status: "rejected" | "conflict" | "unknown" };
@@ -36,40 +36,68 @@ function classifyRefusal(scope: DshCommandScope, error: unknown): Refusal {
       if (status === 400 && code === "INVALID_REQUEST") return { status: "rejected" };
       if (status === 409 && code === "CAPTAIN_STANDING_VERSION_CONFLICT") return { status: "conflict" };
       break;
+    case "stage-target":
+      if (status === 400 && code === "INVALID_REQUEST") return { status: "rejected" };
+      if (status === 409 && code === "VERSION_CONFLICT") return { status: "conflict" };
+      break;
   }
   return { status: "unknown" };
 }
 
 /** One bounded client settlement, not an owner authorization engine.
- * Preserve the initiating session clock and every shorter owner receipt.
- * A fresh read cannot renew the evidence of an earlier command. */
+ * Every observation belongs to the initiating command. Bracket Identity
+ * evidence with the original monotonic budget and conservatively include
+ * the elapsed observation interval in the earliest absolute receipt bound.
+ * Cancellation, invalid time, reentry and elapsed evidence retire the visit
+ * irreversibly. Native timeout wakes stalled IO but never admits a result.
+ */
 export function dshCommandLifetime(scope: DshCommandScope, session: BrowserIdentitySession, parent?: AbortSignal) {
   const deadline = createHttpDeadline(10_000);
   const now = identitySessionClock(session);
   const signal = AbortSignal.any([AbortSignal.timeout(10_000), ...(parent ? [parent] : [])]);
   let bound = identitySessionExpiryMilliseconds(session.sessionExpiresAt) ?? 0;
+  let observing = false;
   let retired = false;
-  function current() {
-    if (retired || signal.aborted || deadline.remaining() <= 0 || !(now() < bound)) {
+
+  function current(): boolean {
+    if (retired || observing || signal.aborted) {
       retired = true;
       return false;
     }
-    return true;
+    observing = true;
+    let admitted = false;
+    try {
+      const before = deadline.remaining();
+      if (before <= 0 || retired || signal.aborted) return false;
+      const observed = now();
+      const remaining = deadline.remaining();
+      admitted = !retired && !signal.aborted && remaining > 0 &&
+        Number.isFinite(observed) && observed + (before - remaining) < bound;
+      return admitted;
+    } finally {
+      observing = false;
+      if (!admitted) retired = true;
+    }
   }
+
   function requireCurrent() {
     if (!current()) throw new Error("DSH_OPERATION_EXPIRED");
   }
+
   function admit(expiresAt: number) {
     if (!Number.isSafeInteger(expiresAt)) retired = true;
     else bound = Math.min(bound, expiresAt);
     requireCurrent();
   }
+
   function refusal(error: unknown): Refusal {
     if (error instanceof DshPublicError && error.settledExpiresAt !== undefined) {
       try { admit(error.settledExpiresAt); }
       catch { return { status: "unknown" }; }
+      return classifyRefusal(scope, error);
     }
     return current() ? classifyRefusal(scope, error) : { status: "unknown" };
   }
+
   return Object.freeze({ scope, session, signal, current, requireCurrent, admit, refusal });
 }

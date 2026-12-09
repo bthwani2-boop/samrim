@@ -9,7 +9,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storeaccess"
-	"github.com/lib/pq"
 )
 
 // History is the existing DSH immutable audit, including inactive cities;
@@ -31,8 +30,13 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 	if source == nil || source.db == nil {
 		return CityPolicyHistoryPage{}, storeaccess.ErrPolicyUnavailable
 	}
-	rows, err := source.db.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
- acting_actor_id,reason,changed_at FROM `+pq.QuoteIdentifier(source.schema)+`.store_operational_limits_audit
+	tx, err := source.beginPolicyTransaction(ctx, false)
+	if err != nil {
+		return CityPolicyHistoryPage{}, storeaccess.ErrPolicyUnavailable
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT city_id,version,max_pause_seconds,max_preparation_minutes,
+ acting_actor_id,reason,changed_at FROM store_operational_limits_audit
  WHERE city_id=$1 AND ($2::bigint=0 OR version<$2)
  ORDER BY version DESC LIMIT $3`, city, before, limit+1)
 	if err != nil {
@@ -53,7 +57,7 @@ func (source *PostgresPolicySource) ReadCityPolicyHistory(ctx context.Context, c
 		previous = entry.Version
 		page.Entries = append(page.Entries, entry)
 	}
-	if rows.Err() != nil || rows.Close() != nil {
+	if rows.Err() != nil || rows.Close() != nil || tx.Commit() != nil {
 		return CityPolicyHistoryPage{}, storeaccess.ErrPolicyUnavailable
 	}
 	return page, nil

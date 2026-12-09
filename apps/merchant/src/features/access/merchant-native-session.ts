@@ -1,4 +1,4 @@
-import { DshPublicError, isIsolatedDshOrigin } from "@bthwani/dsh";
+import { DshPublicError, isIsolatedDshOrigin, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { createNativeIdentitySession, IdentityClientError, isIdentityActorId, isolatedIdentityStorageOrigin, type NativeIdentityStore } from "@bthwani/identity";
 import { isolatedWltAddress } from "@bthwani/wlt";
 
@@ -23,7 +23,11 @@ export function createMerchantNativeSession(store: NativeIdentityStore, rawOrigi
     if (result.kind === "context-changed") throw new DshPublicError(403, "MERCHANT_CONTEXT_CHANGED");
     if (result.kind === "signed-out") throw new IdentityClientError(401, "UNAUTHORIZED");
     if (result.kind !== "settled" || signal.aborted) throw new DshPublicError(0, writing ? "OPERATION_RESULT_UNKNOWN" : "OWNER_RESPONSE_STALE");
-    if (!result.outcome.ok) throw result.outcome.error;
+    if (!result.outcome.ok) {
+      const error = result.outcome.error;
+      const refusal = owner === "dsh" ? settleDshOwnerRefusal(error, result.expiresAt) : undefined;
+      throw refusal ?? error;
+    }
     return Object.freeze({ value: result.outcome.value, expiresAt: result.expiresAt });
   }
   return { read: native.read, requestCode: native.requestCode, verify: native.verify, signOut: native.signOut, withSession };

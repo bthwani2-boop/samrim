@@ -11,7 +11,7 @@ and WLT owns financial authority. See the [owner guide](../README.md) and
 | Module | Responsibility |
 | --- | --- |
 | `phone-challenge.ts` | Canonical Yemeni mobile input and owner challenge/verification |
-| `sessions.ts` | Current verified session read and revocation |
+| `sessions.ts` | Current verified session read, revocation and shared native observation settlement |
 | `persistent-sessions.ts` | Family establishment, rotation, revocation and verified credential handoff |
 | `browser-sessions.ts` | Browser family observation, phone/passkey authentication, renewal, revocation, exact owner-operation grants and Operator access/permission commands |
 | `native-session.ts` | Native session lifecycle and verified account binding |
@@ -110,8 +110,12 @@ A denied access credential without that expectation cannot authorize renewal.
 The SDK verifies the unexpired receipt and principal before storage handoff and
 quarantines the previous refresh credential before dispatching rotation. An acknowledged
 rotation is reconciled even when the view disappears; it cannot publish
-into an abandoned view. The application owns serialized secure storage and
-account switching. A rejected handoff remains rejected, with bounded
+into an abandoned view. After acknowledgement, the same observation
+settlement verifies the received bearer at Identity and retains the earliest
+access deadline and original refresh lifetime. Failed final observation
+cannot compensate an acknowledged family. The storage owner confirms the
+exact installed snapshot before presentation. The application owns serialized
+secure storage and account switching. A rejected handoff remains rejected, with bounded
 best-effort family revocation. Never automatically replay an unknown refresh
 result. The owner HTTP budgets do not make a storage callback cancellable.
 

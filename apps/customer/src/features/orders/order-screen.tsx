@@ -1,6 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import type { OrderPreparation } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
@@ -15,6 +15,13 @@ const stages: Record<OrderPreparation["stage"], string> = {
   READY_FOR_DISPATCH: "جاهز للإرسال",
   READY_FOR_STORE_CAPTAIN: "جاهز لكابتن المتجر",
   READY_FOR_PICKUP: "جاهز للاستلام",
+};
+
+const orderStatus: Record<Exclude<OrderView["kind"], "ready" | "hidden">, string> = {
+  loading: "جارٍ التحقق من الطلبات…",
+  "session-required": "يلزم التحقق من الحساب قبل عرض الطلبات.",
+  denied: "لا تتوفر صلاحية عرض الطلبات لهذه الجلسة.",
+  unavailable: "تعذّر التحقق من الطلبات لدى الخدمة المختصة.",
 };
 
 /** Invalid selectors must not mount a private owner/session lifecycle. */
@@ -74,14 +81,17 @@ export default function OrderScreen({ target }: Readonly<{ target: OrderTarget }
         <Text style={{ color: theme.colorSecondary }}>مرحلة التجهيز المؤكدة</Text>
         <Text style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>{stages[content.preparation.stage]}</Text>
         <Text style={{ color: theme.colorSecondary }}>هذه القراءة لا تثبت تحصيل الدفع أو تسليم الطلب.</Text>
-      </View> : <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
-        {displayed.kind === "unavailable" ? "تعذّر التحقق من الطلبات لدى الخدمة المختصة." : "جارٍ التحقق من الطلبات…"}
-      </Text>}
-      <Pressable accessibilityRole="button" style={action} onPress={() => lifecycle.current?.refresh()}>
-        <Text style={{ color: theme.interactiveText }}>تحديث</Text>
-      </Pressable>
+      </View> : displayed.kind !== "ready" && displayed.kind !== "hidden" ?
+        <Text accessibilityLiveRegion="polite" style={{ color: theme.colorSecondary }}>
+          {orderStatus[displayed.kind]}
+        </Text> : null}
+      {displayed.kind !== "loading" && displayed.kind !== "hidden" ?
+        <Pressable accessibilityRole="button" style={action} onPress={() => lifecycle.current?.refresh()}>
+          <Text style={{ color: theme.interactiveText }}>تحديث</Text>
+        </Pressable> : null}
       {target.kind === "detail" ? <Link href="/orders" style={{ color: theme.interactiveText }}>العودة إلى طلباتي</Link> : null}
-      <Link href="/account" style={{ color: theme.interactiveText }}>التحقق من الحساب</Link>
+      {displayed.kind === "session-required" || displayed.kind === "denied" ?
+        <Link href="/account" style={{ color: theme.interactiveText }}>التحقق من الحساب</Link> : null}
     </ScrollView>
   </SafeAreaView>;
 }

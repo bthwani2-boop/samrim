@@ -1,8 +1,8 @@
-"use client";
-
 import { dshDevelopmentBrowserOrigin, listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import Link from "next/link";
+import { useMemo } from "react";
+import { Link } from "react-router";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -11,8 +11,8 @@ import { parsePublicationReviewScope, publicationReviewHref } from "../../../../
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
 
 
-async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  const input = await searchParams;
+async function load({ searchParams }: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const input = searchParams;
   const review = await readOperatorPublicationReview(input, browserAccess, signal);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
@@ -50,7 +50,7 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<st
     </p>
     {review.kind === "invalid" ? <p role="alert">
       {restartScope?.city ? <>رابط الصفحة غير صالح لهذه المدينة وطريقة العمل.{" "}
-        <Link prefetch={false} href={publicationReviewHref(restartScope)}>افتح الصفحة الأولى</Link></> : "نطاق المراجعة غير صالح."}
+        <Link to={publicationReviewHref(restartScope)}>افتح الصفحة الأولى</Link></> : "نطاق المراجعة غير صالح."}
     </p> : null}
     {review.kind === "unavailable" ? <p role="alert">تعذّرت قراءة المتاجر من DSH. حاول مجددًا.</p> : null}
     {review.kind === "ready" && <section aria-label="حقائق مراجعة المتاجر">
@@ -62,13 +62,13 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<st
             <span>المعرّف: <code dir="ltr">{store.id}</code></span>
             <span>النشاط: {store.verticalId}</span>
             <PublicationReviewFacts store={store} />
-            <Link prefetch={false} href={publicationReviewHref(review.scope, store.id)}>فتح ملف {store.name}</Link>
+            <Link to={publicationReviewHref(review.scope, store.id)}>فتح ملف {store.name}</Link>
           </li>
         ))}</ul>}
-      {review.scope.after && <Link prefetch={false} href={publicationReviewHref({ city: review.scope.city, relation: review.scope.relation })}>أول صفحة</Link>}
-      {review.page.nextCursor && <Link prefetch={false} href={publicationReviewHref({ ...review.scope, after: review.page.nextCursor })}>الصفحة التالية</Link>}
+      {review.scope.after && <Link to={publicationReviewHref({ city: review.scope.city, relation: review.scope.relation })}>أول صفحة</Link>}
+      {review.page.nextCursor && <Link to={publicationReviewHref({ ...review.scope, after: review.page.nextCursor })}>الصفحة التالية</Link>}
     </section>}
   </main>;
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

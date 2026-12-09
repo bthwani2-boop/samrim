@@ -483,3 +483,55 @@ test("favorites never start or renew a private entry when the Identity clock is 
   assert.equal(current.state().view, null);
   assert.equal(reads, 1);
 });
+
+test("retired read, verification and action failures cannot conceal a successor opened during foreground observation", async t => {
+  for (const kind of ["read", "verify", "action"]) {
+    const pending = deferred();
+    let h, reenter = false, reads = 0;
+    h = harness(t, "store-a", {
+      active: () => {
+        if (reenter) { reenter = false; h.owner.refresh(); }
+        return true;
+      },
+      readDetail: async () => ++reads === 1 && kind === "read" ? pending.promise : detail(),
+      verify: async () => kind === "verify" ? pending.promise : session(),
+      write: async () => pending.promise,
+    });
+    h.owner.sync();
+    await settle();
+    let action;
+    if (kind === "verify") { h.tick(15000); await settle(); }
+    if (kind === "action") action = h.owner.change(h.state().view, "store-a", false);
+    reenter = true;
+    pending.reject(new Error("retired failure"));
+    await action;
+    await settle();
+    assert.equal(reads, 2, kind);
+    assert.ok(h.state().view, kind);
+    assert.equal(h.owner.isCurrent(h.state().view), true, kind);
+    assert.equal(h.state().message, "", kind);
+    h.owner.stop();
+    t.mock.timers.reset();
+  }
+});
+
+test("withdrawal before abort cannot publish retired failure over a replacement read", async t => {
+  const first = deferred(), second = deferred();
+  let h, reads = 0;
+  h = harness(t, "store-a", {
+    readDetail: signal => {
+      if (++reads !== 1) return second.promise;
+      signal.addEventListener("abort", () => h.owner.refresh(), { once: true });
+      return first.promise;
+    },
+  });
+  h.visible(true);
+  first.reject(new Error("old owner unavailable"));
+  await settle();
+  assert.equal(reads, 2);
+  assert.deepEqual(h.state(), emptyFavoriteStoresView);
+  second.resolve(detail());
+  await settle();
+  assert.equal(h.state().view.favorite, true);
+  assert.equal(h.owner.isCurrent(h.state().view), true);
+});

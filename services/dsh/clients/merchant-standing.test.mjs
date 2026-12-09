@@ -189,3 +189,16 @@ test("browser Merchant directory binds its exact owner grant and refuses foreign
   await assert.rejects(read(),{code:"SESSION_CONTEXT_CHANGED"});
   assert.equal(requests.length,6);
 });
+
+test("admitted standing preserves immutable actor, Store membership and every row", () => {
+  const raw = structuredClone(standing);
+  const projection = standingFrom(raw);
+  assert.equal(Reflect.set(projection, "actorId", "another-merchant"), false);
+  assert.equal(Reflect.set(projection.stores, 0, { ...store, id: "foreign-store" }), false);
+  assert.equal(Reflect.set(projection.stores[0], "published", true), false);
+  assert.equal(Reflect.set(projection.stores[1], "relation", "MARKETPLACE"), false);
+  assert.equal(Reflect.set(standingFrom({ actorId, stores: [] }).stores, 0, store), false);
+  raw.stores[0].published = true;
+  raw.stores.push({ ...store, id: "other" });
+  assert.deepEqual(projection, standing);
+});

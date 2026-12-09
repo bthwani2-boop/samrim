@@ -1,5 +1,5 @@
 import { type MerchantSharedCatalogPage, type MerchantSharedCatalogVariant, type prepareMerchantSharedCatalogPage, validMerchantCatalogSearch } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useEffect, useState } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";

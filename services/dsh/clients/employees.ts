@@ -3,9 +3,8 @@ import { type BrowserIdentitySession, createIdentityExpiryClock, isIdentityActor
 import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
-import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
+import { isCompanyEmployeeId, isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
-const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
 const dateOnly = /^\d{4}-\d{2}-\d{2}$/;
 const utcTimestamp = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d{1,9})?Z$/;
 const pageSize = 30;
@@ -30,9 +29,6 @@ export interface CompanyEmployeeRegistrationAudit {
 
 type EmployeePage = { items: EmployeeRecord[]; nextCursor: string | null };
 
-export function isCompanyEmployeeId(value: unknown): value is string {
-  return typeof value === "string" && employeeId.test(value);
-}
 
 export function validEmployeeEndState(value: unknown): value is EmployeeEndState {
   return value === "NO_END_DATE" || value === "HAS_END_DATE";

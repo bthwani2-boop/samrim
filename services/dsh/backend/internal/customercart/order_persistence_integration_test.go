@@ -18,6 +18,7 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/orders"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/testfixture"
 	"github.com/lib/pq"
 )
 
@@ -316,9 +317,128 @@ func verifyOperationsPreparationHTTP(t *testing.T, db *sql.DB, schema, orderID s
 	}
 }
 
+func verifyOrderTransactionNamespace(t *testing.T, db *sql.DB, schema, orderID string, mode orders.FulfillmentMode, customer, merchant identityaccess.VerifiedActor) {
+	t.Helper()
+	ctx := t.Context()
+	conn, err := db.Conn(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer conn.Close()
+	var original string
+	if err = conn.QueryRowContext(ctx, "SHOW search_path").Scan(&original); err != nil {
+		t.Fatal(err)
+	}
+	for _, tc := range []struct {
+		name     string
+		readOnly bool
+		commit   bool
+		run      func(*testing.T, *sql.Tx)
+	}{
+		{"preparation-read", true, true, func(t *testing.T, tx *sql.Tx) {
+			got, err := orders.ReadProgress(ctx, tx, schema, orderID, "store-a", customer)
+			if err != nil || got != (orders.Progress{Mode: mode, Stage: orders.Created, Version: 1}) {
+				t.Fatalf("owner preparation read: %+v %v", got, err)
+			}
+		}},
+		{"preparation-write", false, false, func(t *testing.T, tx *sql.Tx) {
+			got, err := orders.RecordPreparation(ctx, tx, schema, orderID, "store-a", "namespace-proof-preparation", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
+			if err != nil || got != (orders.PreparationReceipt{Progress: orders.Progress{Mode: mode, Stage: orders.MerchantAccepted, Version: 2}}) {
+				t.Fatalf("owner preparation write: %+v %v", got, err)
+			}
+		}},
+		{"target-write", false, false, func(t *testing.T, tx *sql.Tx) {
+			operator := identityaccess.VerifiedActor{Subject: "order-proof-operator", Role: identityaccess.OperatorRole}
+			got, err := orders.RecordStageTarget(ctx, tx, schema, operator, orders.StageTargetChange{
+				Mode: mode, Stage: orders.Created, OperationID: "namespace-proof-stage-target",
+				TargetMinutes: 30, WarningMinutes: 10, Reason: "Synthetic transaction namespace proof",
+			})
+			if err != nil || got.Replay || got.Target.Version != 1 || got.Target.Mode != mode || got.Target.ApprovedBy != operator.Subject {
+				t.Fatalf("owner target write: %+v %v", got, err)
+			}
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			isolation := sql.LevelReadCommitted
+			if tc.readOnly {
+				isolation = sql.LevelRepeatableRead
+			}
+			tx, err := conn.BeginTx(ctx, &sql.TxOptions{Isolation: isolation, ReadOnly: tc.readOnly})
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer tx.Rollback()
+			// Starting with an unrelated transaction-local path must not affect
+			// owner selection. A successful owner operation must bind that path.
+			if _, err = tx.ExecContext(ctx, "SELECT pg_catalog.set_config('search_path','pg_catalog',true)"); err != nil {
+				t.Fatal(err)
+			}
+			tc.run(t, tx)
+			var path string
+			if err = tx.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != "pg_catalog,"+schema+",pg_temp" {
+				t.Fatalf("canonical owner transaction namespace: %q %v", path, err)
+			}
+			if tc.commit {
+				err = tx.Commit()
+			} else {
+				err = tx.Rollback()
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if err = conn.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != original {
+				t.Fatalf("owner namespace leaked to pooled session: %q want %q: %v", path, original, err)
+			}
+		})
+	}
+	var transitions, targets int
+	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(schema)+".order_transitions WHERE order_id=$1", orderID).Scan(&transitions); err != nil || transitions != 0 {
+		t.Fatalf("rolled-back preparation left %d transitions: %v", transitions, err)
+	}
+	if err = conn.QueryRowContext(ctx, "SELECT count(*) FROM "+pq.QuoteIdentifier(schema)+".order_stage_target_versions WHERE operation_id='namespace-proof-stage-target'").Scan(&targets); err != nil || targets != 0 {
+		t.Fatalf("rolled-back target left %d receipts: %v", targets, err)
+	}
+}
+
 // The disposable fixture supplies confirmation evidence only to exercise
 // persistence. This is not a checkout, quote, WLT or customer-order proof.
-func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, schema string) {
+// The real order projection supplies the unread event. A separate disposable
+// pooled connection with a temporary namespace must not read or acknowledge
+// even an existing owner relation. The healthy pool is the durable witness.
+func verifyNotificationNamespace(t *testing.T, ctx context.Context, db *sql.DB, dsn, schema string, actor identityaccess.VerifiedActor, event string) {
+	t.Helper()
+	probe, err := sql.Open("postgres", dsn)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer probe.Close()
+	probe.SetMaxOpenConns(1)
+	probe.SetMaxIdleConns(1)
+	testfixture.RequireRegressionPrincipal(t, ctx, probe)
+	if _, err = probe.ExecContext(ctx, "CREATE TEMP TABLE notification_namespace_probe(id integer)"); err != nil {
+		t.Fatal(err)
+	}
+	var temporary bool
+	if err = probe.QueryRowContext(ctx, "SELECT pg_catalog.pg_my_temp_schema()<>0").Scan(&temporary); err != nil || !temporary {
+		t.Fatalf("temporary namespace fixture: %v %v", temporary, err)
+	}
+	inbox, err := notifications.NewRepository(probe, schema)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if page, err := inbox.List(ctx, actor, "", true); !errors.Is(err, notifications.ErrUnavailable) || !reflect.DeepEqual(page, notifications.Page{}) {
+		t.Errorf("temporary namespace admitted notification read: %+v %v", page, err)
+	}
+	if receipt, err := inbox.MarkRead(ctx, actor, event, context.Context.Err); !errors.Is(err, notifications.ErrUnavailable) || receipt != (notifications.Receipt{}) {
+		t.Errorf("temporary namespace admitted notification acknowledgement: %+v %v", receipt, err)
+	}
+	var unread bool
+	if err = db.QueryRowContext(ctx, "SELECT read_at IS NULL FROM "+pq.QuoteIdentifier(schema)+".actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2", actor.Subject, event).Scan(&unread); err != nil || !unread {
+		t.Errorf("rejected acknowledgement changed owner evidence: unread=%v %v", unread, err)
+	}
+}
+
+func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sql.DB, dsn, schema string) {
 	prefix := pq.QuoteIdentifier(schema)
 	exec := func(t *testing.T, query string, args ...any) {
 		t.Helper()
@@ -404,6 +524,9 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				checkRead(actor, orders.Progress{Mode: tc.mode, Stage: orders.Created, Version: 1})
 			}
 			if i == 0 {
+				t.Run("CanonicalTransactionNamespace", func(t *testing.T) {
+					verifyOrderTransactionNamespace(t, db, schema, orderID, tc.mode, customer, merchant)
+				})
 				t.Run("writable snapshot denied for an Order read", func(t *testing.T) {
 					tx, err := db.BeginTx(t.Context(), &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
 					if err != nil {
@@ -514,8 +637,7 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				})
 				withTx(func(tx *sql.Tx) {
 					receipt, err := orders.RecordPreparation(ctx, tx, "dsh_test_absent_order_schema", orderID, "store-a", "absent-schema", merchant, 1, orders.Accept, orders.AdjustmentsResolved)
-					var rejection *pq.Error
-					if !errors.As(err, &rejection) || rejection.Code != "42P01" || receipt != (orders.PreparationReceipt{}) {
+					if !errors.Is(err, sql.ErrNoRows) || receipt != (orders.PreparationReceipt{}) {
 						t.Fatalf("missing owner schema: %+v %v", receipt, err)
 					}
 				})
@@ -600,16 +722,23 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				}
 				denySQL(t, "23514", transitionInsert, orderID, 4, "wrong-ready-mode", "MARK_READY", wrongStage)
 				checkRead(customer, orders.Progress{Mode: tc.mode, Stage: orders.Preparing, Version: 3})
-				if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+				if _, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 					t.Fatalf("wrong-mode readiness leaked into inbox: %v", err)
 				}
 			}
 			check(command(merchant, "store-a", "ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved, false, sql.LevelReadCommitted), 4, tc.ready, false)
-			if _, err := inbox.MarkRead(ctx, customer, event); !errors.Is(err, notifications.ErrNotFound) {
+			if _, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 				t.Fatalf("rolled back readiness leaked into inbox: %v", err)
 			}
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, false)
 			check(run("ready-proof", 3, orders.MarkReady, orders.AdjustmentsResolved), 4, tc.ready, true)
+			if i == 0 {
+				if !t.Run("NotificationNamespaceAdmission", func(t *testing.T) {
+					verifyNotificationNamespace(t, ctx, db, dsn, schema, customer, event)
+				}) {
+					t.FailNow()
+				}
+			}
 			legacy, err := inbox.List(ctx, customer, "", false)
 			if err != nil || legacy.UnreadCount != 0 || len(legacy.Items) != 0 {
 				t.Fatalf("legacy inbox returned readiness: %+v %v", legacy, err)
@@ -640,14 +769,44 @@ func verifyOrderPreparationPersistence(t *testing.T, ctx context.Context, db *sq
 				if _, err = inbox.List(ctx, denied, event, true); !errors.Is(err, notifications.ErrInvalid) {
 					t.Fatalf("foreign inbox admitted readiness cursor: %v", err)
 				}
-				if _, err = inbox.MarkRead(ctx, denied, event); !errors.Is(err, notifications.ErrNotFound) {
+				if _, err = inbox.MarkRead(ctx, denied, event, context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 					t.Fatalf("foreign inbox admitted readiness acknowledgement: %v", err)
 				}
 			}
+			// Two concurrent acknowledgements must converge to the same owner
+			// receipt. A later retry cannot advance its immutable first timestamp.
+			type acknowledgement struct {
+				receipt notifications.Receipt
+				err     error
+			}
+			acks := make(chan acknowledgement, 2)
+			start := make(chan struct{})
 			for range 2 {
-				if receipt, err := inbox.MarkRead(ctx, customer, event); err != nil || !receipt.Read || receipt.ID != event {
-					t.Fatalf("readiness acknowledgement: %+v %v", receipt, err)
+				go func() {
+					<-start
+					receipt, err := inbox.MarkRead(ctx, customer, event, context.Context.Err)
+					acks <- acknowledgement{receipt, err}
+				}()
+			}
+			close(start)
+			wantAck := notifications.Receipt{ActorID: customer.Subject, ID: event, Read: true}
+			for range 2 {
+				got := <-acks
+				if got.err != nil || got.receipt != wantAck {
+					t.Fatalf("readiness acknowledgement: %+v %v", got.receipt, got.err)
 				}
+			}
+			var first, repeated sql.NullTime
+			const readAt = "SELECT read_at FROM "
+			query := readAt + prefix + ".actor_notifications WHERE recipient_actor_id=$1 AND event_id=$2"
+			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&first); err != nil || !first.Valid {
+				t.Fatalf("missing durable acknowledgement: %v", err)
+			}
+			if got, err := inbox.MarkRead(ctx, customer, event, context.Context.Err); err != nil || got != wantAck {
+				t.Fatalf("readiness acknowledgement replay: %+v %v", got, err)
+			}
+			if err = db.QueryRowContext(ctx, query, customer.Subject, event).Scan(&repeated); err != nil || !repeated.Valid || !first.Time.Equal(repeated.Time) {
+				t.Fatalf("acknowledgement replay changed first timestamp: %v", err)
 			}
 			page, err = inbox.List(ctx, customer, "", true)
 			if err != nil || page.UnreadCount != 0 || len(page.Items) != i+1 || !page.Items[0].Read {

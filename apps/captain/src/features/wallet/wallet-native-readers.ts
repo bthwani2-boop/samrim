@@ -1,5 +1,5 @@
 import type { CaptainStanding } from "@bthwani/dsh";
-import { decodeFundingHistoryCursor, readCurrentCaptainPersonalFunding, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
+import { decodeFundingHistoryCursor, readCurrentCaptainCodCoverage, readCurrentCaptainPersonalFundingTransactions, WltReadError } from "@bthwani/wlt";
 import type { withVerifiedCaptainOwner } from "../access/admission-transport";
 import { type CaptainSessionView, captureCaptainSession } from "../access/captain-session.ts";
 
@@ -18,11 +18,11 @@ export function createNativeCaptainWalletReaders(session: CaptainSessionView, fa
   return {
     read(expected: CaptainStanding, signal: AbortSignal) {
       return execute(expected, signal, async (target, bearer, actor, lifetime) => {
-        const [balance, history] = await Promise.all([
-          readCurrentCaptainPersonalFunding(target, bearer, actor, lifetime),
+        const [coverage, history] = await Promise.all([
+          readCurrentCaptainCodCoverage(target, bearer, actor, lifetime),
           readCurrentCaptainPersonalFundingTransactions(target, bearer, actor, lifetime),
         ]);
-        return { actorId: actor, balance, history };
+        return { actorId: actor, coverage, history };
       });
     },
     async page(expected: CaptainStanding, cursor: string, signal: AbortSignal) {

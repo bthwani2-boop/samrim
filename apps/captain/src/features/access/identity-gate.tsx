@@ -1,5 +1,5 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { type Href, Link, Redirect, useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, TextInput, View } from "react-native";

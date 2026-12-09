@@ -1,8 +1,6 @@
-"use client";
-
 import { IdentityClientError, isIdentityCredential, isIdentitySessionDenied } from "@bthwani/identity";
-import { Alert, Button, Input } from "antd";
 import { useEffect, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton } from "../../components/operator-ui";
 import { visibleWorkspaceEntries } from "../navigation/workspace-registry";
 import styles from "../operator-shell/operator-shell.module.css";
 import { notifyOperatorSessionChanged, operatorIdentity, readOperatorBrowserAccess } from "../session/operator-browser-session";
@@ -124,12 +122,12 @@ export default function OperatorEntryClient({ signInOnThisAddress, bootstrap, re
       <h2 id={titleId}>{recoveryMode ? "استرداد مفتاح المرور" : "تسجيل مفتاح المشغل الأول - بيئة اختبار معزولة"}</h2>
       <p>{recoveryMode ? "استخدم تصريح الاسترداد المعتمد من Identity لاستبدال مفتاح المرور. لا يصدر هذا الإجراء جلسة دخول." : "استخدم إثبات التهيئة لمرة واحدة من Identity. لا يصدر التسجيل جلسة دخول."}</p>
       <label htmlFor={proofId}>{recoveryMode ? "رمز الاسترداد المعتمد" : "رمز التهيئة الأولي"}</label>
-      <Input.Password id={proofId} value={proofs[mode]} onChange={event => setProofs(current => ({ ...current, [mode]: event.target.value }))}
+      <input type="password" className="op-input" id={proofId} value={proofs[mode]} onChange={event => setProofs(current => ({ ...current, [mode]: event.target.value }))}
         autoComplete="off" maxLength={43} disabled={disabled} />
-      <Button type="primary" loading={busy === mode} disabled={disabled || !isIdentityCredential(proofs[mode])}
-        htmlType="button" onClick={() => void execute(mode)}>
+      <OperatorButton variant="primary" loading={busy === mode} disabled={disabled || !isIdentityCredential(proofs[mode])}
+        type="button" onClick={() => void execute(mode)}>
         {recoveryMode ? "استعادة مفتاح عبر Windows Hello" : "تسجيل مفتاح عبر Windows Hello"}
-      </Button>
+      </OperatorButton>
       {enrollment?.mode === mode ? <p role="status">{enrollment.status === "unconfirmed"
         ? "لم تتأكد نتيجة التسجيل. تحقق بتسجيل الدخول ولا تعاود التسجيل في هذه الصفحة."
         : "اكتملت مراسم تسجيل مفتاح المرور. تحقق من هويتك بتسجيل الدخول."}</p> : notice?.mode === mode && <p role="status">{notice.text}</p>}
@@ -144,19 +142,19 @@ export default function OperatorEntryClient({ signInOnThisAddress, bootstrap, re
         : !signInOnThisAddress ? <p>الدخول غير متاح على هذا العنوان. {alternateOrigin && <a href={alternateOrigin}>فتح عنوان المشغل المعتمد</a>}</p>
         : state.status === "unavailable" || state.status === "invalidated" ? <div role="alert">
           {operatorIdentityUnavailableMessage} <a href="/">إعادة التحقق</a>
-          {state.status === "unavailable" && <Button id="operator-session-restore" type="primary" htmlType="button" loading={busy === "restore"}
-            disabled={busy !== null} onClick={() => void execute("restore")}>التحقق من الجلسة لدى Identity</Button>}
+          {state.status === "unavailable" && <OperatorButton id="operator-session-restore" variant="primary" type="button" loading={busy === "restore"}
+            disabled={busy !== null} onClick={() => void execute("restore")}>التحقق من الجلسة لدى Identity</OperatorButton>}
           {notice?.mode === "restore" && <p role="status">{notice.text}</p>}
         </div>
         : <>
           <section aria-label="دخول المشغل" aria-busy={busy !== null}>
             <p>{signInUnknown ? "تحقق من حالة المصادقة قبل بدء مراسم جديدة." : "استخدم مفتاح المرور الآمن عبر WebAuthn لتسجيل الدخول."}</p>
-            {notice && (notice.mode === "signIn" || notice.mode === "restore") && <Alert showIcon type="error" title={notice.text} />}
-            <p><Button id="operator-passkey-sign-in" type="primary" htmlType="button" block size="large"
+            {notice && (notice.mode === "signIn" || notice.mode === "restore") && <OperatorAlert type="error" title={notice.text} />}
+            <p><OperatorButton id="operator-passkey-sign-in" variant="primary" type="button" block
               loading={busy === "signIn" || busy === "restore"} disabled={busy !== null}
               onClick={() => void execute(signInUnknown ? "restore" : "signIn")}>
               {signInUnknown ? "التحقق من الجلسة لدى Identity" : "تسجيل الدخول بمفتاح المرور"}
-            </Button></p>
+            </OperatorButton></p>
           </section>
           {bootstrap && enrollmentForm("initial")}
           {recovery && enrollmentForm("recovery")}

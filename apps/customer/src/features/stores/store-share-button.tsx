@@ -1,6 +1,6 @@
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
 import { getPublicOffer, getPublicStore, publicStorefrontOfferUrl, publicStorefrontUrl } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Share, Text, View } from "react-native";

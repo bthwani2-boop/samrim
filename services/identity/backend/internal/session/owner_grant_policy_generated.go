@@ -5,178 +5,216 @@ package session
 
 func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 	switch operation {
+	case "acceptCurrentCaptainDispatchOffer":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "acceptCurrentCaptainStoreInvitation":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "advanceMerchantCatalogImport":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "approveOrderStageTarget":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "attachCurrentMerchantSharedVariant":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeCaptainStandingByAuthorizedOperator":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "changeCompanyEmployeeProfile":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "changeMerchantEmployeeProfile":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "changeMerchantStoreCaptainMembership":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeMerchantStoreProfile":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "changeOperatorCatalogCategory":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "changeOperatorCatalogVertical":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "changeOperatorStoreRegistrationPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "merchant"}}, true
+	case "completeCurrentCaptainOrderPickup":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "completeMerchantStoreCustomerPickup":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "confirmMerchantStoreOrderHandoff":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "createCurrentMerchantCatalogDraft":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "createOperatorSharedCatalogDraft":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
+	case "declineCurrentCaptainDispatchOffer":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "declineCurrentCaptainStoreInvitation":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "estimateCurrentCustomerCartMerchandise":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "evaluateCurrentCustomerDeliveryAddress":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getCityDeliveryPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "getCityFulfillmentPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "getCityStoreOperationalPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "getCompanyEmployee":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "getCompanyEmployeeRegistrationAudit":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
+	case "getCurrentCaptainActiveAssignment":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "getCurrentCaptainCodCoverage":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "getCurrentCaptainCodHold":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainPersonalFundingBalance":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainStanding":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCustomerAddress":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getCurrentCustomerCart":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getCurrentCustomerFavoriteStore":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getCurrentCustomerOrderPaymentAllocation":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getCurrentCustomerWalletBalance":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "getMerchantEmployee":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getMerchantEmployeeRegistrationAudit":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getMerchantStoreProfile":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getMerchantStoreRegistrationOptions":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getMerchantStoreRegistrationReceipt":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getOperatorCaptainStanding":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "getOperatorCommercialAgreementReview":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permission: "finance"}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "getOperatorStoreFinancialStanding":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "finance"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "getOperatorStoreRegistrationPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "getOwnedMerchantCommercialAgreementReview":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getStoreOperationalAvailability":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permissions: []string{"operations"}}, true
+	case "inviteMerchantStoreCaptain":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "leaveCurrentCaptainStoreMembership":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCityStoreOperationalPolicyHistory":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "listCompanyEmployeeProfileChanges":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "listCompanyEmployees":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "listCurrentActorNotifications":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "captain"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainDispatchOffers":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCaptainPersonalFundingTransactions":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainStoreInvitations":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "listCurrentCaptainStoreMemberships":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "listCurrentCustomerAddresses":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerCarts":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerCheckoutIntents":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerFavoriteStores":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerOrders":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentCustomerWalletTransactions":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "listCurrentMerchantSharedVariants":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "listCurrentMerchantStoreCatalog":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "listCurrentMerchantStores":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "listMerchantEmployeeProfileChanges":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "listMerchantEmployees":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "listOperatorCaptainInterest":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "listOperatorCaptainStandings":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "listOperatorCatalogCategories":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "listOperatorCatalogVerticals":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "listOperatorSharedCatalogProducts":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "catalog"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"catalog"}}, true
 	case "listOperatorStorePublicationReview":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "merchant"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"merchant"}}, true
 	case "listOperatorStoreRegistrationPolicyHistory":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "markCurrentActorNotificationRead":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "captain"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "captain"}, permissions: []string{}}, true
 	case "markOperatorCaptainInterestContacted":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "previewCityDeliveryPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies"}}, true
 	case "readCurrentCustomerCheckoutComposition":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "readCurrentCustomerCheckoutIntent":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "readCurrentMerchantCatalogDraftHistory":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "readCurrentMerchantInventorySummary":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "readMerchantCatalogImport":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "readOrderPreparation":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer", "operator"}, permissions: []string{"operations"}}, true
+	case "readOrderStageTarget":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
+	case "recordCurrentCaptainDeliveryOutcome":
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutComposition":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutIntent":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "recordIsolatedFinanceAgreementDecision":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permission: "finance"}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "recordIsolatedFinanceAgreementProposal":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permission: "finance"}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "recordIsolatedMerchantAgreementDecision":
-		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "registerCompanyEmployee":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "hr"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "registerMerchantEmployee":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "registerMerchantStore":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "replaceCityDeliveryPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "replaceCityFulfillmentPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "replaceCityStoreOperationalPolicy":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permission: "platform_policies"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "replaceCurrentCustomerCart":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "reviewCurrentCustomerCheckout":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "saveCurrentCustomerAddress":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "setCurrentCustomerFavoriteStore":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "startMerchantCatalogImport":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "updateCurrentMerchantCatalogDraft":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permission: ""}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "updateStoreOperationalAvailability":
-		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permission: "operations"}, true
+		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant", "operator"}, permissions: []string{"operations"}}, true
 	default:
 		return ownerGrantOperation{}, false
 	}

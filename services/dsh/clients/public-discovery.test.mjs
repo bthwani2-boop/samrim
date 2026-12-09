@@ -1032,10 +1032,13 @@ test("first page and same-revision continuations preserve owner order without mu
   assert.deepEqual(current, first.items);
   assert.notEqual(current, first.items);
   assert.deepEqual(initial, []);
-  Object.freeze(current);
+  assert.ok(Object.isFrozen(current));
+  assert.equal(Reflect.set(current, "0", sequenceItem("foreign")), false);
   const second = sequencePage(["c", "d"], 3, "last");
   const merged = mergePublicPage(current, 3, "next", second, sequenceKey);
   assert.deepEqual(merged, [...first.items, ...second.items]);
+  assert.ok(Object.isFrozen(merged));
+  assert.equal(Reflect.deleteProperty(merged, "0"), false);
   assert.deepEqual(current, first.items);
   assert.deepEqual(mergePublicPage(merged, 3, "last", sequencePage([]), sequenceKey), merged);
 });
@@ -1069,4 +1072,48 @@ test("public continuation never admits a missing revision or a consumed cursor",
   assert.equal(mergePublicPage([],undefined,undefined,{items:["sanaa"],nextCursor:"a"},id=>id),null);
   assert.equal(mergePublicPage(["sanaa"],undefined,"a",{items:["aden"]},id=>id),null);
   assert.equal(mergePublicPage(["sanaa"],3,"a",{items:["aden"],revision:3,nextCursor:"previous"},id=>id,new Set(["previous"])),null);
+});
+
+test("admitted public projections cannot change price, scope, revision or membership", async t => {
+  const { listMarketplaceOffers } = await import("./index.ts");
+  const page = item => ({ items: [item], revision: 7, nextCursor: "opaque-next" });
+  const estimate = { storeId: store.id, offerId: offer.id, variantId: offer.variantId, quantity: 2, unitYer: "1200", subtotalYer: "2400" };
+  const cases = [
+    ["cities", page("sanaa"), () => listPublicCities(base, { limit: 1 })],
+    ["verticals", page({ id: "grocery", storeCount: 1 }), () => listPublicVerticals(base, "sanaa", { limit: 1 })],
+    ["stores", page(store), () => listPublicStores(base, "sanaa", { limit: 1 })],
+    ["offers", page(offer), () => listPublicOffers(base, store.id, { limit: 1 })],
+    ["marketplace", page({ offer, storeName: store.name, cityId: store.cityId, verticalId: store.verticalId }), () => listMarketplaceOffers(base, "sanaa", { limit: 1 })],
+    ["store", store, () => getPublicStore(base, store.id)],
+    ["profile", { ...store, description: "Public profile" }, () => getPublicStore(base, store.id, undefined, { includeProfile: true })],
+    ["offer", offer, () => getPublicOffer(base, store.id, offer.id)],
+    ["estimate", estimate, () => estimatePublicOffer(base, store.id, offer.id, 2)],
+    ["empty", { items: [], revision: 0 }, () => listPublicCities(base)],
+  ];
+  function inspect(node, path) {
+    if (node === null || typeof node !== "object") return;
+    assert.equal(Object.isFrozen(node), true, path);
+    for (const key of Object.keys(node)) {
+      assert.equal(Reflect.set(node, key, null), false, path + "." + key);
+      assert.equal(Reflect.deleteProperty(node, key), false, path + "." + key);
+      inspect(node[key], path + "." + key);
+    }
+    assert.equal(Reflect.set(node, "unexpected", true), false, path);
+  }
+  for (const [name, payload, request] of cases) await t.test(name, async () => {
+    await withFetch(async () => json(payload), async () => {
+      const value = await request();
+      assert.deepEqual(value, payload);
+      inspect(value, name);
+      assert.deepEqual(value, payload);
+    });
+  });
+  await t.test("revision cannot be rewritten to admit mixed owner snapshots", async () => {
+    const first = await withFetch(async () => json(page(store)), () => listPublicStores(base, "sanaa", { limit: 1 }));
+    const next = await withFetch(async () => json({ items: [{ ...store, id: "store-b" }], revision: 8 }),
+      () => listPublicStores(base, "sanaa", { limit: 1, cursor: first.nextCursor }));
+    assert.equal(mergePublicPage(first.items, first.revision, first.nextCursor, next, row => row.id), null);
+    assert.equal(Reflect.set(next, "revision", first.revision), false);
+    assert.equal(mergePublicPage(first.items, first.revision, first.nextCursor, next, row => row.id), null);
+  });
 });

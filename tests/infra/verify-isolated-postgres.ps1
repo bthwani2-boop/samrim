@@ -29,6 +29,10 @@ $binary = Join-Path ([IO.Path]::GetTempPath()) "bthwani-db-proof-$nonce"
 $cartBinary = "$binary-cart"
 $identityBinary = "$binary-identity"
 $dshServingBinary = "$binary-dsh-serving"
+$dispatchBinary = "$binary-dispatch"
+$fulfillmentBinary = "$binary-fulfillment"
+$storeCaptainBinary = "$binary-storecaptain"
+$fulfillmentHTTPBinary = "$binary-fulfillment-http"
 $wltBinary = "$binary-wlt"
 $nativePassed = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
 
@@ -99,6 +103,28 @@ function Add-NativePassEvidence([string]$Package,[string]$Test,[string]$Output) 
         }
     }
     if (!$rootPass) { throw "Missing native owner test: $Test" }
+}
+function Invoke-DshPostgresTest([string]$Binary,[string]$Package,[string]$DatabaseEnv,[string]$Test) {
+    if ($DatabaseEnv -cnotin @('BTHWANI_DISPATCH_TEST_DATABASE_URL','BTHWANI_FULFILLMENT_TEST_DATABASE_URL','BTHWANI_STORECAPTAIN_TEST_DATABASE_URL') -or
+        $Test -cnotmatch '^Test(CaptainDispatchRealPostgres|FulfillmentCustodyAndCompletionRealPostgres|StoreCaptainMembershipRealPostgres|FulfillmentRoutesJoinedPostgresHTTP)$') {
+        throw 'Unadmitted DSH PostgreSQL owner test'
+    }
+    if (!(Test-Path -LiteralPath $Binary -PathType Leaf)) { throw "Missing DSH test binary: $Test" }
+    $name = [IO.Path]::GetFileName($Binary)
+    $null = Invoke-Docker @('cp',$Binary,($container + ':/tmp/' + $name))
+    $null = Invoke-Docker @('exec',$container,'chmod','755',('/tmp/' + $name))
+    $listed = Invoke-Docker @('exec',$container,('/tmp/' + $name),'-test.list',('^' + $Test + '$'))
+    if ($listed -cne $Test) { throw "Native DSH test missing: $Test" }
+    $command = 'export BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema; export ' + $DatabaseEnv + '="host=127.0.0.1 dbname=' + $dshDb + ' user=bthwani_dsh_owner password=$PGPASSWORD sslmode=disable"; exec /tmp/' +
+        $name + ' -test.v -test.run "^' + $Test + '$" -test.count=1 -test.timeout=120s'
+    $arguments = @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',$container,'sh','-ec',$command)
+    $proofLines = & docker --context $DockerContext @arguments 2>&1
+    $proof = ($proofLines | ForEach-Object { $_.ToString() }) -join [Environment]::NewLine
+    if ($LASTEXITCODE -ne 0) {
+        throw "Native DSH PostgreSQL test failed: $Test`n$($proof -join [Environment]::NewLine)"
+    }
+    $proof | Write-Output
+    Add-NativePassEvidence $Package $Test $proof
 }
 function Assert-WltRuntimeAdmission([string]$Expected) {
     $proof = Invoke-Docker @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true',"-e","WLT_FRESH_RUNTIME_PROOF=$Expected",
@@ -266,8 +292,28 @@ SELECT jsonb_build_object(
 )::text;
 "@
     $catalog = Invoke-Pg $Database $admin $sql
-    $data = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--data-only','--format=plain','--restrict-key=bthwaniFreshProof',
-        "--schema=$dshSchema",'-U',$admin,'-d',$Database)
+    # Native data-only dumps can order cyclic foreign-key relations differently
+    # after a full restore. Compare the complete native SQL payload in stable
+    # archive-entry order, retaining table association, row order and all values.
+    $snapshotArchive = '/tmp/dsh-snapshot.dump'
+    $snapshotList = '/tmp/dsh-snapshot.list'
+    $null = Invoke-Docker @('exec',$container,'pg_dump','-h','127.0.0.1','--data-only','--format=custom',
+        "--schema=$dshSchema",'-U',$admin,'-d',$Database,'-f',$snapshotArchive)
+    $toc = Invoke-Docker @('exec',$container,'pg_restore','--list',$snapshotArchive)
+    $entries = [Collections.Generic.SortedDictionary[string,string]]::new([StringComparer]::Ordinal)
+    $ids = [Collections.Generic.HashSet[string]]::new([StringComparer]::Ordinal)
+    foreach ($line in ($toc -split '\r?\n')) {
+        if ($line -match '^\s*(?:;.*)?$') { continue }
+        if ($line -cnotmatch '^([0-9]+); [0-9]+ [0-9]+ (.+)$') { throw 'Unrecognized native archive entry' }
+        $id = $Matches[1]
+        $key = $Matches[2]
+        if (!$ids.Add($id) -or $entries.ContainsKey($key)) { throw 'Ambiguous native archive entry' }
+        $entries.Add($key,$line)
+    }
+    if (!$entries.Count) { throw 'Missing native data archive entries' }
+    ($entries.Values -join "`n") | & docker --context $DockerContext exec -i $container sh -ec 'cat > /tmp/dsh-snapshot.list'
+    if ($LASTEXITCODE -ne 0) { throw 'Native archive order unavailable' }
+    $data = Invoke-Docker @('exec',$container,'pg_restore',"--use-list=$snapshotList",'--file=-','--restrict-key=bthwaniFreshProof','--exit-on-error',$snapshotArchive)
     if (!$catalog -or !$data) { throw 'Incomplete DSH catalog or data proof' }
     return "$catalog$([Environment]::NewLine)$data"
 }
@@ -284,6 +330,7 @@ function Assert-DshReadback([string]$Database) {
     Assert-Pg $Database $admin "SELECT revision FROM $dshSchema.public_revision;" '7'
     Assert-DshCategoryHierarchy $Database $admin
     Assert-DshSharedCatalog $Database $admin
+    Assert-Pg $Database $admin "SELECT count(*) FROM $dshSchema.employees e JOIN $dshSchema.employee_registration_audit a ON (e.employer_kind,e.employer_id,e.id)=(a.employer_kind,a.employer_id,a.employee_id) WHERE e.id='00000000-0000-4000-8000-000000000001' AND e.display_name='Restore Employee' AND e.end_date IS NULL AND a.operation_id='00000000-0000-4000-8000-000000000002' AND a.request_hash=decode(repeat('ab',32),'hex');" '1'
 }
 function Assert-DshCategoryHierarchy([string]$Database,[string]$Role) {
     Assert-Pg $Database $Role @"
@@ -350,6 +397,21 @@ try {
             if ($DockerContext -eq 'bthwani-lenovo') {
                 & $goExecutable test -mod=readonly -c -o $cartBinary ./internal/customercart
                 if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $cartBinary -PathType Leaf)) { throw 'Customer Cart proof compilation failed' }
+                foreach ($entry in @(
+                    @{Package='./internal/dispatch'; PackageVariable='dispatchPackage'; Binary=$dispatchBinary},
+                    @{Package='./internal/fulfillment'; PackageVariable='fulfillmentPackage'; Binary=$fulfillmentBinary},
+                    @{Package='./internal/storecaptain'; PackageVariable='storeCaptainPackage'; Binary=$storeCaptainBinary}
+                )) {
+                    $packageName = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' $entry.Package
+                    if ($LASTEXITCODE -ne 0 -or @($packageName).Count -ne 1 -or !$packageName -or $packageName -match '\s') { throw "Missing DSH test package identity: $($entry.Package)" }
+                    Set-Variable -Name $entry.PackageVariable -Value $packageName
+                    & $goExecutable test -mod=readonly -c -o $entry.Binary $entry.Package
+                    if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $entry.Binary -PathType Leaf)) { throw "DSH PostgreSQL test compilation failed: $($entry.Package)" }
+                }
+                $httpPackage = & $goExecutable list -mod=readonly -f '{{.ImportPath}}' ./cmd/dsh
+                if ($LASTEXITCODE -ne 0 -or @($httpPackage).Count -ne 1 -or !$httpPackage -or $httpPackage -match '\s') { throw 'Missing DSH HTTP test package identity' }
+                & $goExecutable test -mod=readonly -c -o $fulfillmentHTTPBinary ./cmd/dsh
+                if ($LASTEXITCODE -ne 0 -or !(Test-Path -LiteralPath $fulfillmentHTTPBinary -PathType Leaf)) { throw 'DSH joined HTTP proof compilation failed' }
             }
         } finally { Pop-Location }
         Push-Location services/wlt/backend
@@ -456,6 +518,10 @@ INSERT INTO $dshSchema.offers(id,store_id,product_id,variant_id,product_scope,sh
     ('restore-offer-local','restore-store-a','restore-local','restore-local-variant','STORE_SCOPED',NULL,50,2),
     ('restore-offer-a','restore-store-a','restore-shared','restore-variant','SHARED','restore-vertical',275,9),
     ('restore-offer-b','restore-store-b','restore-shared','restore-variant','SHARED','restore-vertical',300,0);
+INSERT INTO $dshSchema.employees(id,employer_kind,employer_id,display_name,department,job_title,start_date)
+VALUES ('00000000-0000-4000-8000-000000000001','COMPANY','restore-employer','Restore Employee','Operations','Coordinator','2026-01-01');
+INSERT INTO $dshSchema.employee_registration_audit(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+VALUES ('COMPANY','restore-employer','00000000-0000-4000-8000-000000000001','restore-hr','00000000-0000-4000-8000-000000000002',decode(repeat('ab',32),'hex'));
 UPDATE $dshSchema.public_revision SET revision=7 WHERE singleton;
 GRANT USAGE ON SCHEMA $dshSchema TO bthwani_dsh_reader;
 -- Runtime access is installed from the owner ACL only in the restored dedicated database.
@@ -477,6 +543,13 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         Compare-Object ($original -split '\r?\n') ($restored -split '\r?\n') -CaseSensitive | Select-Object -First 30 | Format-Table -AutoSize | Out-Host
         throw 'Native DSH restore catalog/data mismatch'
     }
+    # Prove canonical ordering cannot hide a changed value in either cyclic
+    # relation: change one restored employee value and then restore it exactly.
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; UPDATE $dshSchema.employees SET end_date='2026-12-31' WHERE id='00000000-0000-4000-8000-000000000001';"
+    if ($original -ceq (Read-DshSnapshot $dshDb)) { throw 'Native DSH snapshot failed to detect modified employee data' }
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; UPDATE $dshSchema.employees SET end_date=NULL WHERE id='00000000-0000-4000-8000-000000000001';"
+    if ($original -cne (Read-DshSnapshot $dshDb)) { throw 'Native DSH snapshot did not recover exact employee data' }
+    Write-Output 'PG_DSH_EMPLOYEE_RESTORE_PASS atomic_pair=yes data_mutation_detected=yes'
     Assert-DshReadback $dshDb
     $acl = Read-Baseline 'dsh' 'access' $dshSchema
     Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
@@ -536,6 +609,16 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
     # In hosted CI the measured integration runner owns that same test;
     # the baseline, ACL, restore and connection matrix below are identical.
     if ($DockerContext -eq 'bthwani-lenovo') {
+        $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
+        $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
+        # The fresh DSH owner integration tests require the exact database
+        # owner as session_user. Enable that isolated owner login only inside
+        # this disposable cluster; serving roles remain separate and restricted.
+        $null = Invoke-Pg 'postgres' $admin "ALTER ROLE bthwani_dsh_owner LOGIN PASSWORD '$fixturePassword';"
+        Invoke-DshPostgresTest $dispatchBinary $dispatchPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestCaptainDispatchRealPostgres'
+        Invoke-DshPostgresTest $fulfillmentBinary $fulfillmentPackage 'BTHWANI_FULFILLMENT_TEST_DATABASE_URL' 'TestFulfillmentCustodyAndCompletionRealPostgres'
+        Invoke-DshPostgresTest $fulfillmentHTTPBinary $httpPackage 'BTHWANI_DISPATCH_TEST_DATABASE_URL' 'TestFulfillmentRoutesJoinedPostgresHTTP'
+        Invoke-DshPostgresTest $storeCaptainBinary $storeCaptainPackage 'BTHWANI_STORECAPTAIN_TEST_DATABASE_URL' 'TestStoreCaptainMembershipRealPostgres'
         # Reuse the existing Customer Cart owner test and its two disposable CI
         # databases; no permanent serving connection, no additional container.
         $null = Invoke-Pg 'postgres' $admin "CREATE ROLE bthwani_dsh_regression_owner LOGIN NOINHERIT PASSWORD '$fixturePassword';"
@@ -543,8 +626,6 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         New-Database 'bthwani_dsh_boundary_fixture' 'bthwani_dsh_regression_owner' @('bthwani_dsh_regression_owner')
         $null = Invoke-Pg 'bthwani_dsh_regression_test' $admin 'CREATE EXTENSION postgis; GRANT USAGE ON SCHEMA public TO bthwani_dsh_regression_owner;'
         Install-Baseline 'bthwani_dsh_boundary_fixture' 'dsh' 'bthwani_dsh_regression_owner' 'dsh_test_seed_boundary'
-        $null = Invoke-Docker @('exec',$container,'mkdir','-p','/agent02/services/dsh/database')
-        $null = Invoke-Docker @('cp',(Join-Path $root 'services/dsh/database/schema'),($container + ':/agent02/services/dsh/database/schema'))
         $null = Invoke-Docker @('cp',$cartBinary,($container + ':/tmp/dsh-cart-proof'))
         $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/dsh-cart-proof')
         $cartTest = 'TestRealCustomerCartPostgres'
@@ -662,6 +743,10 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         if ([IO.File]::Exists($cartBinary)) { [IO.File]::Delete($cartBinary) }
         if ([IO.File]::Exists($identityBinary)) { [IO.File]::Delete($identityBinary) }
         if ([IO.File]::Exists($dshServingBinary)) { [IO.File]::Delete($dshServingBinary) }
+        if ([IO.File]::Exists($dispatchBinary)) { [IO.File]::Delete($dispatchBinary) }
+        if ([IO.File]::Exists($fulfillmentBinary)) { [IO.File]::Delete($fulfillmentBinary) }
+        if ([IO.File]::Exists($storeCaptainBinary)) { [IO.File]::Delete($storeCaptainBinary) }
+        if ([IO.File]::Exists($fulfillmentHTTPBinary)) { [IO.File]::Delete($fulfillmentHTTPBinary) }
         if ([IO.File]::Exists($wltBinary)) { [IO.File]::Delete($wltBinary) }
         Pop-Location
     }

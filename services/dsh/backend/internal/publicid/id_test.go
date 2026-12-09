@@ -44,3 +44,26 @@ func TestOperationIDContract(t *testing.T) {
 		}
 	}
 }
+
+func TestFulfillmentReferenceContracts(t *testing.T) {
+	for _, raw := range []string{"offer-01", "assign-0001", "inv-00001", strings.Repeat("a", 128)} {
+		if !ValidFulfillmentReference(raw) {
+			t.Errorf("rejected reference %q", raw)
+		}
+	}
+	for _, raw := range []string{"short", "offer/01", "offer-01\n", string([]byte{0xff}), strings.Repeat("a", 129)} {
+		if ValidFulfillmentReference(raw) {
+			t.Errorf("admitted malformed reference %q", raw)
+		}
+	}
+	for _, raw := range []string{"order-1", "order-A._-0", "order-" + strings.Repeat("a", 122)} {
+		if !ValidFulfillmentOrder(raw) {
+			t.Errorf("rejected order reference %q", raw)
+		}
+	}
+	for _, raw := range []string{"order-", "order-X/Y", "Order-1", "order-" + strings.Repeat("a", 123), "order-\xff"} {
+		if ValidFulfillmentOrder(raw) {
+			t.Errorf("admitted malformed order reference %q", raw)
+		}
+	}
+}

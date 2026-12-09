@@ -12,7 +12,7 @@ import { resolvePinnedGo, sourceEnvironment } from "./check-go.mjs";
 const root = resolve(fileURLToPath(new URL("../..", import.meta.url)));
 const owners = ["identity", "dsh", "wlt"];
 const apps = ["customer", "merchant", "captain", "control-panel"];
-const packages = ["design-system", "tamagui-config"];
+const packages = ["design-system", "expo-experience"];
 const decoder = new TextDecoder("utf-8", { fatal: true });
 const stable = /^\d+\.\d+\.\d+$/;
 const namedDomain = name => /^[a-z][a-z0-9]*$/.test(name) && !["misc", "legacy", "partners"].includes(name);
@@ -121,7 +121,7 @@ export function verifyGitIgnore(base, source = sourceReader(base)) {
     "Ignored tracked source");
   const excluded = [
     "node_modules/fixture.js", "apps/customer/node_modules/fixture.js",
-    "apps/control-panel/next-env.d.ts", "apps/merchant/.tmp/export/fixture.js",
+    "apps/control-panel/dist/fixture.js", "apps/merchant/.tmp/export/fixture.js",
     "coverage/lcov.info", "graphify-out/graph.json", ".bthwani-local/fixture.json",
     ".specify/feature.json", ".specify/workflows/runs/fixture.json",
     ".env", "infra/.env", "apps/customer/.env.local", "services/dsh/.env.test",

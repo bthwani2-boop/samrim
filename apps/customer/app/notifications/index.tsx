@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import CustomerNotificationsScreen from "../../src/features/notifications/notifications-screen";
 
 const pageTitle = "بثواني — الإشعارات";

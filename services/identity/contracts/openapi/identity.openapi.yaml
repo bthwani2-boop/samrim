@@ -81,6 +81,8 @@ paths:
     $ref: './paths/operator-passkey-recovery.yaml#/paths/~1v1~1operators~1passkey~1recovery'
   /v1/operators/me/permissions/{permission}:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1me~1permissions~1{permission}'
+  /v1/operators/me/permission-sets/{permissions}:
+    $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1me~1permission-sets~1{permissions}'
   /v1/operators/{actorId}/permissions:
     $ref: './paths/internal-actor-administration.yaml#/paths/~1v1~1operators~1{actorId}~1permissions'
   /v1/operators/{actorId}/permissions/{permission}:
@@ -117,7 +119,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - customer
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getCurrentCustomerWalletBalance
@@ -126,15 +128,17 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - customer
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getCurrentCaptainPersonalFundingBalance
               - listCurrentCaptainPersonalFundingTransactions
+              - getCurrentCaptainCodCoverage
+              - getCurrentCaptainCodHold
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - listCurrentMerchantStores
@@ -159,10 +163,14 @@ components:
               - changeMerchantEmployeeProfile
               - listMerchantEmployeeProfileChanges
               - getMerchantEmployeeRegistrationAudit
+              - confirmMerchantStoreOrderHandoff
+              - completeMerchantStoreCustomerPickup
+              - inviteMerchantStoreCaptain
+              - changeMerchantStoreCaptainMembership
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - merchant
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getOwnedMerchantCommercialAgreementReview
@@ -170,7 +178,7 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - merchant
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - getOperatorCommercialAgreementReview
@@ -179,21 +187,21 @@ components:
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: finance
+            x-bthwani-operator-permissions: [finance]
           - type: string
             enum:
               - getOperatorStoreFinancialStanding
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: finance
+            x-bthwani-operator-permissions: [finance]
           - type: string
             enum:
               - listOperatorStorePublicationReview
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: merchant
+            x-bthwani-operator-permissions: [merchant]
           - type: string
             enum:
               - listCompanyEmployees
@@ -205,7 +213,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: hr
+            x-bthwani-operator-permissions: [hr]
           - type: string
             enum:
               - listOperatorCatalogVerticals
@@ -217,7 +225,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: catalog
+            x-bthwani-operator-permissions: [catalog]
           - type: string
             enum:
               - listOperatorCaptainStandings
@@ -228,7 +236,7 @@ components:
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - readOrderPreparation
@@ -236,7 +244,7 @@ components:
             x-bthwani-roles:
               - customer
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - getStoreOperationalAvailability
@@ -245,31 +253,56 @@ components:
             x-bthwani-roles:
               - merchant
               - operator
-            x-bthwani-operator-permission: operations
+            x-bthwani-operator-permissions: [operations]
           - type: string
             enum:
               - getCityStoreOperationalPolicy
-              - replaceCityStoreOperationalPolicy
               - listCityStoreOperationalPolicyHistory
               - getCityDeliveryPolicy
-              - replaceCityDeliveryPolicy
               - previewCityDeliveryPolicy
               - getCityFulfillmentPolicy
-              - replaceCityFulfillmentPolicy
               - getOperatorStoreRegistrationPolicy
-              - changeOperatorStoreRegistrationPolicy
               - listOperatorStoreRegistrationPolicyHistory
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - operator
-            x-bthwani-operator-permission: platform_policies
+            x-bthwani-operator-permissions: [platform_policies]
+          - type: string
+            enum:
+              - replaceCityStoreOperationalPolicy
+              - replaceCityDeliveryPolicy
+              - replaceCityFulfillmentPolicy
+              - readOrderStageTarget
+              - approveOrderStageTarget
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permissions: [platform_policies, operations]
+          - type: string
+            enum:
+              - changeOperatorStoreRegistrationPolicy
+            x-bthwani-destination: dsh
+            x-bthwani-roles:
+              - operator
+            x-bthwani-operator-permissions: [platform_policies, merchant]
           - type: string
             enum:
               - getCurrentCaptainStanding
+              - getCurrentCaptainActiveAssignment
+              - listCurrentCaptainDispatchOffers
+              - acceptCurrentCaptainDispatchOffer
+              - declineCurrentCaptainDispatchOffer
+              - completeCurrentCaptainOrderPickup
+              - recordCurrentCaptainDeliveryOutcome
+              - listCurrentCaptainStoreInvitations
+              - acceptCurrentCaptainStoreInvitation
+              - declineCurrentCaptainStoreInvitation
+              - listCurrentCaptainStoreMemberships
+              - leaveCurrentCaptainStoreMembership
             x-bthwani-destination: dsh
             x-bthwani-roles:
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
           - type: string
             enum:
               - listCurrentActorNotifications
@@ -278,7 +311,7 @@ components:
             x-bthwani-roles:
               - customer
               - captain
-            x-bthwani-operator-permission: ""
+            x-bthwani-operator-permissions: []
   securitySchemes:
     BrowserOwnerGrant:
       type: http
@@ -382,6 +415,15 @@ components:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         role: {type: string, enum: [customer, merchant, captain, operator]}
         sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+    VerifiedIdentitySession:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, sessionExpiresAt]
+      properties:
+        actorId: {$ref: '#/components/schemas/IdentityActorId'}
+        role: {type: string, enum: [customer, merchant, captain, operator]}
+        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
     MerchantAgreementPrincipal:
       type: object
       additionalProperties: false
@@ -411,15 +453,17 @@ components:
     PersistentGrant:
       type: object
       additionalProperties: false
-      required: [refreshToken, refreshExpiresAt]
+      required: [familyId, refreshToken, refreshExpiresAt]
       properties:
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
         refreshToken: {$ref: '#/components/schemas/Opaque256'}
         refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
     PersistentRotation:
       type: object
       additionalProperties: false
-      required: [accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
+      required: [familyId, accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
       properties:
+        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
         accessToken: {$ref: '#/components/schemas/Opaque256'}
         sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
         refreshToken: {$ref: '#/components/schemas/Opaque256'}

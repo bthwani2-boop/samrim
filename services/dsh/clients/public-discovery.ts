@@ -11,44 +11,44 @@ import { isDshInt64Yer, isDshOpaqueCursor, isPublicId, trimOwnerWhitespace } fro
 
 const orderabilityStates = ["OPEN_FOR_ORDERS", "CLOSED_BY_SCHEDULE", "PAUSED", "OPERATIONALLY_UNAVAILABLE"] as const;
 export interface PublicVertical {
-  id: string;
-  storeCount: number;
+  readonly id: string;
+  readonly storeCount: number;
 }
 export interface PublicStore {
-  id: string;
-  name: string;
-  cityId: string;
-  verticalId: string;
-  orderabilityStatus: (typeof orderabilityStates)[number];
-  orderingAvailable: false;
+  readonly id: string;
+  readonly name: string;
+  readonly cityId: string;
+  readonly verticalId: string;
+  readonly orderabilityStatus: (typeof orderabilityStates)[number];
+  readonly orderingAvailable: false;
 }
-export type PublicStoreDetail = PublicStore & { description?: string };
+export type PublicStoreDetail = PublicStore & { readonly description?: string };
 export interface PublicOffer {
-  id: string;
-  storeId: string;
-  name: string;
-  variantId: string;
-  priceYer: number | string;
-  available: true;
+  readonly id: string;
+  readonly storeId: string;
+  readonly name: string;
+  readonly variantId: string;
+  readonly priceYer: number | string;
+  readonly available: true;
 }
 export interface MarketplaceOffer {
-  offer: PublicOffer;
-  storeName: string;
-  cityId: string;
-  verticalId: string;
+  readonly offer: PublicOffer;
+  readonly storeName: string;
+  readonly cityId: string;
+  readonly verticalId: string;
 }
 export interface PublicOfferEstimate {
-  storeId: string;
-  offerId: string;
-  variantId: string;
-  quantity: number;
-  unitYer: string;
-  subtotalYer: string;
+  readonly storeId: string;
+  readonly offerId: string;
+  readonly variantId: string;
+  readonly quantity: number;
+  readonly unitYer: string;
+  readonly subtotalYer: string;
 }
 export interface PublicPage<T> {
-  items: T[];
-  nextCursor?: string;
-  revision: number;
+  readonly items: readonly T[];
+  readonly nextCursor?: string;
+  readonly revision: number;
 }
 
 // Admission of a continuation is atomic: never mix revisions or repeated IDs.
@@ -59,7 +59,7 @@ export function mergePublicPage<T>(
   page: Readonly<{ items: readonly T[]; revision?: number | undefined; nextCursor?: string | undefined }>,
   key: (item: T) => string,
   consumedCursors?: ReadonlySet<string>,
-): T[] | null {
+): readonly T[] | null {
   if (cursor !== undefined && (revision === undefined || page.revision !== revision || page.nextCursor === cursor ||
       (page.nextCursor !== undefined && consumedCursors?.has(page.nextCursor)))) return null;
   if (page.nextCursor !== undefined && page.revision === undefined) return null;
@@ -69,7 +69,7 @@ export function mergePublicPage<T>(
     if (seen.has(id)) return null;
     seen.add(id);
   }
-  return [...items, ...page.items];
+  return Object.freeze([...items, ...page.items]);
 }
 
 type Paging = { cursor?: string; limit?: number; signal?: AbortSignal };
@@ -209,35 +209,43 @@ async function ownerRead(url: URL, kind: PublicReadKind, signal?: AbortSignal): 
   });
 }
 
-// Wire validators reject coercion and additional private fields. The owner
-// remains responsible for publication, eligibility and inventory decisions.
-function isStore(value: unknown): value is PublicStore {
-  return isStoreDetail(value, false);
+// Capture and admit exact owner fields once. Only the detached immutable
+// projection leaves this boundary; neither presentation nor pagination can
+// alter an admitted identity, price or revision.
+function readStore(value: unknown): PublicStore | undefined {
+  return readStoreDetail(value, false);
 }
-function isStoreDetail(value: unknown, includeProfile: boolean): value is PublicStoreDetail {
+function readStoreDetail(value: unknown, includeProfile: boolean): PublicStoreDetail | undefined {
   const v = captureJsonRecord(value, ["id", "name", "cityId", "verticalId", "orderabilityStatus", "orderingAvailable"], includeProfile ? ["description"] : []);
-  return v !== undefined && (!Object.hasOwn(v, "description") || isPublicName(v.description, 1000)) &&
-    isPublicId(v.id) && isPublicName(v.name, 120) && isPublicId(v.cityId) &&
-    isPublicId(v.verticalId) && isOrderability(v.orderabilityStatus) && v.orderingAvailable === false;
+  if (!v || !isPublicId(v.id) || !isPublicName(v.name, 120) || !isPublicId(v.cityId) ||
+      !isPublicId(v.verticalId) || !isOrderability(v.orderabilityStatus) || v.orderingAvailable !== false) return undefined;
+  const description = v.description;
+  if (Object.hasOwn(v, "description") && !isPublicName(description, 1000)) return undefined;
+  return Object.freeze({
+    id: v.id, name: v.name, cityId: v.cityId, verticalId: v.verticalId,
+    orderabilityStatus: v.orderabilityStatus, orderingAvailable: false,
+    ...(typeof description === "string" ? { description } : {}),
+  });
 }
-function isVertical(value: unknown): value is PublicVertical {
+function readVertical(value: unknown): PublicVertical | undefined {
   const v = captureJsonRecord(value, ["id", "storeCount"]);
-  return v !== undefined && isPublicId(v.id) &&
-    typeof v.storeCount === "number" && Number.isSafeInteger(v.storeCount) && v.storeCount >= 1;
+  if (!v || !isPublicId(v.id) || typeof v.storeCount !== "number" || !Number.isSafeInteger(v.storeCount) || v.storeCount < 1) return undefined;
+  return Object.freeze({ id: v.id, storeCount: v.storeCount });
 }
-function isOffer(value: unknown): value is PublicOffer {
+function readOffer(value: unknown): PublicOffer | undefined {
   const v = captureJsonRecord(value, ["id", "storeId", "name", "variantId", "priceYer", "available"]);
-  return v !== undefined &&
-    isPublicId(v.id) && isPublicId(v.storeId) && isPublicName(v.name, 160) &&
-    isPublicId(v.variantId) && isPublicOfferPriceYer(v.priceYer) && v.available === true;
+  if (!v || !isPublicId(v.id) || !isPublicId(v.storeId) || !isPublicName(v.name, 160) ||
+      !isPublicId(v.variantId) || !isPublicOfferPriceYer(v.priceYer) || v.available !== true) return undefined;
+  return Object.freeze({ id: v.id, storeId: v.storeId, name: v.name, variantId: v.variantId, priceYer: v.priceYer, available: true });
 }
-function isMarketplaceOffer(value: unknown): value is MarketplaceOffer {
+function readMarketplaceOffer(value: unknown): MarketplaceOffer | undefined {
   const v = captureJsonRecord(value, ["offer", "storeName", "cityId", "verticalId"]);
-  return v !== undefined &&
-    isOffer(v.offer) && isPublicName(v.storeName, 120) && isPublicId(v.cityId) && isPublicId(v.verticalId);
+  if (!v || !isPublicName(v.storeName, 120) || !isPublicId(v.cityId) || !isPublicId(v.verticalId)) return undefined;
+  const offer = readOffer(v.offer);
+  return offer && Object.freeze({ offer, storeName: v.storeName, cityId: v.cityId, verticalId: v.verticalId });
 }
 function readPage<T>(
-  value: unknown, options: Paging, validate: (v: unknown) => v is T,
+  value: unknown, options: Paging, admit: (v: unknown) => T | undefined,
   identity: (item: T) => string, inScope: (item: T) => boolean = () => true,
 ): PublicPage<T> {
   const page = captureJsonRecord(value, ["items", "revision"], ["nextCursor"]);
@@ -258,14 +266,15 @@ function readPage<T>(
   }
   const items: T[] = [];
   const seen = new Set<string>();
-  for (const item of rows) {
-    if (!validate(item) || !inScope(item)) throw invalidReceipt();
+  for (const row of rows) {
+    const item = admit(row);
+    if (item === undefined || !inScope(item)) throw invalidReceipt();
     const id = identity(item);
     if (seen.has(id)) throw invalidReceipt();
     seen.add(id);
     items.push(item);
   }
-  return { items, revision: page.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) };
+  return Object.freeze({ items: Object.freeze(items), revision: page.revision, ...(typeof next === "string" ? { nextCursor: next } : {}) });
 }
 
 function validatePublicPaging(options: Paging): void {
@@ -301,7 +310,7 @@ export async function listPublicCities(baseUrl: string, options: Paging = {}): P
   validatePublicPaging(request);
   const url = endpoint(baseUrl, dshOperations.listPublicCities.path, "anonymous-owner");
   pageParameters(url, request);
-  return readPage(await ownerRead(url, "page", request.signal), request, isPublicId, id => id);
+  return readPage(await ownerRead(url, "page", request.signal), request, value => isPublicId(value) ? value : undefined, id => id);
 }
 
 export async function listPublicVerticals(
@@ -313,7 +322,7 @@ export async function listPublicVerticals(
   const url = endpoint(baseUrl, dshOperations.listPublicVerticals.path, "anonymous-owner");
   url.searchParams.set("city_id", cityId);
   pageParameters(url, request);
-  return readPage(await ownerRead(url, "page", request.signal), request, isVertical, item => item.id);
+  return readPage(await ownerRead(url, "page", request.signal), request, readVertical, item => item.id);
 }
 
 export async function listPublicStores(
@@ -331,7 +340,7 @@ export async function listPublicStores(
   searchParameter(url, request);
   if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
   pageParameters(url, request);
-  return readPage(await ownerRead(url, "page", request.signal), request, isStore, item => item.id,
+  return readPage(await ownerRead(url, "page", request.signal), request, readStore, item => item.id,
     item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
 
@@ -350,7 +359,7 @@ export async function listMarketplaceOffers(
   searchParameter(url, request);
   if (request.verticalId !== undefined) url.searchParams.set("vertical_id", request.verticalId);
   pageParameters(url, request);
-  return readPage(await ownerRead(url, "marketplace-page", request.signal), request, isMarketplaceOffer, item => item.offer.id,
+  return readPage(await ownerRead(url, "marketplace-page", request.signal), request, readMarketplaceOffer, item => item.offer.id,
     item => item.cityId === cityId && (request.verticalId === undefined || item.verticalId === request.verticalId));
 }
 
@@ -361,8 +370,8 @@ export async function getPublicStore(
   const includeProfile = options.includeProfile === true;
   const url = endpoint(baseUrl, dshOperations.getPublicStore.path.replace("{id}", encodeURIComponent(storeId)), "anonymous-owner");
   if (includeProfile) url.searchParams.set("profile", "1");
-  const value = await ownerRead(url, "detail", signal);
-  if (!isStoreDetail(value, includeProfile) || value.id !== storeId) throw invalidReceipt();
+  const value = readStoreDetail(await ownerRead(url, "detail", signal), includeProfile);
+  if (!value || value.id !== storeId) throw invalidReceipt();
   return value;
 }
 
@@ -372,8 +381,8 @@ export async function getPublicOffer(
   validateStoreId(storeId);
   if (!isPublicId(offerId)) throw new DshPublicError(400, "INVALID_REQUEST");
   const path = dshOperations.getPublicOffer.path.replace("{id}", storeId).replace("{offerId}", offerId);
-  const value = await ownerRead(endpoint(baseUrl, path, "anonymous-owner"), "offer", signal);
-  if (!isOffer(value) || value.storeId !== storeId || value.id !== offerId) throw invalidReceipt();
+  const value = readOffer(await ownerRead(endpoint(baseUrl, path, "anonymous-owner"), "offer", signal));
+  if (!value || value.storeId !== storeId || value.id !== offerId) throw invalidReceipt();
   return value;
 }
 
@@ -387,7 +396,7 @@ export async function listPublicOffers(
   const url = endpoint(baseUrl, dshOperations.listPublicOffers.path.replace("{id}", encodeURIComponent(storeId)), "anonymous-owner");
   searchParameter(url, request);
   pageParameters(url, request);
-  return readPage(await ownerRead(url, "page", request.signal), request, isOffer, item => item.id,
+  return readPage(await ownerRead(url, "page", request.signal), request, readOffer, item => item.id,
     item => item.storeId === storeId);
 }
 
@@ -413,5 +422,5 @@ export async function estimatePublicOffer(
     !isDshInt64Yer(v.unitYer) || typeof v.subtotalYer !== "string" ||
     !/^[1-9][0-9]{0,28}$/.test(v.subtotalYer)) throw invalidReceipt();
   if (BigInt(v.unitYer) * BigInt(quantity) !== BigInt(v.subtotalYer)) throw invalidReceipt();
-  return { storeId, offerId, variantId: v.variantId, quantity, unitYer: v.unitYer, subtotalYer: v.subtotalYer };
+  return Object.freeze({ storeId, offerId, variantId: v.variantId, quantity, unitYer: v.unitYer, subtotalYer: v.subtotalYer });
 }

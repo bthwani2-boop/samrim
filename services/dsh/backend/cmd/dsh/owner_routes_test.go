@@ -58,7 +58,7 @@ func TestUnifiedOwnerTransportSharesLiveIdentityWithoutCaching(t *testing.T) {
 	}
 	server := httptest.NewServer(h)
 	defer server.Close()
-	paths := []string{"/v1/stores/mine", "/v1/stores/store-a/availability", "/v1/operators/cities/sanaa/store-availability-policy", "/v1/captains/me/standing", "/v1/actors/me/notifications", "/v1/operators/captain-interest", "/v1/carts", "/v1/addresses", "/v1/customers/me/orders", "/v1/stores/store-a/orders"}
+	paths := []string{"/v1/stores/mine", "/v1/stores/store-a/availability", "/v1/operators/cities/sanaa/store-availability-policy", "/v1/captains/me/standing", "/v1/actors/me/notifications", "/v1/operators/captain-interest", "/v1/carts", "/v1/addresses", "/v1/customers/me/orders", "/v1/stores/store-a/orders", "/v1/operators/order-stage-targets/BTHWANI_CAPTAIN/CREATED"}
 	for _, path := range paths {
 		t.Run(path, func(t *testing.T) {
 			before := calls.Load()

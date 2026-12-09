@@ -198,7 +198,7 @@ function fixture(t) {
     pkg("services/" + service, service, { ".": "./clients/index.ts" });
     put("services/" + service + "/clients/index.ts", "export const client = 1;");
   }
-  for (const name of ["design-system", "tamagui-config"]) {
+  for (const name of ["design-system", "expo-experience"]) {
     pkg("packages/" + name, name, { ".": "./src/index.ts" });
     put("packages/" + name + "/src/index.ts", "export const value = 1;");
   }
@@ -211,8 +211,8 @@ test("admits exact public exports, native config and legal feature placement", t
   pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./theme.css": "./theme.css" });
   put("packages/design-system/theme.css", ":root {}");
   put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
-  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/tamagui-config"; import "react-native";');
-  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "antd";');
+  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/expo-experience"; import "react-native";');
+  put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "react-router";');
   assert.deepEqual(check().issues, []);
 });
 
@@ -225,11 +225,11 @@ test("rejects all owner escapes, private subpaths, app aliases and renderer conf
     'import "apps/merchant/app";', 'import "#private";', 'import "file:///tmp/a";',
     'import "C:/private";', 'import "/tmp/private";', 'import "antd";', 'import "next/navigation";',
   ].join("\n"));
-  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/tamagui-config"; import "expo-router";');
+  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/expo-experience"; import "expo-router";');
   put("packages/design-system/src/index.ts", 'import "@bthwani/wlt"; import "react-native"; import "antd";');
   put("services/dsh/clients/index.ts", 'import "@bthwani/identity/private"; import "react-native";');
   const { issues } = check();
-  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/tamagui-config","expo-router","@bthwani/wlt"]) {
+  for (const value of ["@bthwani/customer","@bthwani/merchant","@bthwani/identity/private","../../../services/identity/clients/index","../../../tools/mobile/define-bthwani-expo-app.cjs","apps/merchant/app","#private","file:///tmp/a","C:/private","/tmp/private","antd","next/navigation","react-native","@bthwani/expo-experience","expo-router","@bthwani/wlt"]) {
     assert.ok(issues.some(x => x.includes(value)), value);
   }
 });
@@ -332,9 +332,9 @@ test("uses native ignore rules without omitting tracked app modules", t => {
 
 test("authored modules cannot hide behind generated directory or declaration names", t => {
   const { put, git, check } = fixture(t);
-  put(".gitignore", "node_modules/\n.next/\napps/customer/expo-env.d.ts\napps/control-panel/next-env.d.ts\n");
+  put(".gitignore", "node_modules/\n.expo/\napps/customer/expo-env.d.ts\n");
   const hidden = [
-    "apps/customer/.next/retained.ts",
+    "apps/customer/.expo/retained.ts",
     "apps/merchant/src/features/catalog/node_modules/retained.ts",
     "packages/design-system/src/dist/retained.mts",
     "services/dsh/clients/coverage/retained.cts",
@@ -343,21 +343,19 @@ test("authored modules cannot hide behind generated directory or declaration nam
   git("add", "-f", "--", ...hidden.slice(0, 2));
   const spoofed = [
     "apps/customer/src/features/cart/expo-env.d.ts",
-    "packages/design-system/src/next-env.d.ts",
+    "packages/design-system/src/expo-env.d.ts",
     "services/dsh/clients/expo-env.d.ts",
   ];
   for (const file of spoofed) put(file, "import \"@bthwani/merchant\";");
   put("apps/customer/expo-env.d.ts", "import \"@bthwani/merchant\";");
-  put("apps/control-panel/next-env.d.ts", "import \"@bthwani/merchant\";");
-  put("apps/customer/.next/ignored.ts", "import \"@bthwani/merchant\";");
+  put("apps/customer/.expo/ignored.ts", "import \"@bthwani/merchant\";");
   let issues = check().issues;
   for (const file of [...hidden, ...spoofed]) assert.ok(issues.some(issue => issue.includes(file)), file);
-  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts", "apps/customer/.next/ignored.ts"])
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/customer/.expo/ignored.ts"])
     assert.ok(!issues.some(issue => issue.includes(file)), file);
-  git("add", "-f", "--", "apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts");
+  git("add", "-f", "--", "apps/customer/expo-env.d.ts");
   issues = check().issues;
-  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts"])
-    assert.ok(issues.some(issue => issue.includes(file)), file);
+  assert.ok(issues.some(issue => issue.includes("apps/customer/expo-env.d.ts")));
 });
 test("public runtime modules remain within their scanned source roots", t => {
   const { put, check } = fixture(t);
@@ -480,8 +478,44 @@ test("contains opaque global authority and admits explicit native fixture proper
     "Object.getOwnPropertyDescriptor(globalThis, 'location')",
     "Object.defineProperty(globalThis, 'window', descriptor)",
     "Reflect.deleteProperty(globalThis, 'document')",
-    "function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); }",
+    "import {test} from 'node:test'; function fixture(t) { t.mock.method(globalThis, 'fetch', () => {}); } test('fixture', t => fixture(t));",
   ]) assert.deepEqual(moduleReferences(source, "x.test.mjs", true).issues, [], source);
+});
+
+test("native fixture authority distinguishes browser state and timer methods from module loaders", () => {
+  const file = "fixture.test.mjs";
+  const native = 'import {test} from "node:test";';
+  const direct = body => native + 'test("fixture", t => {' + body + '});';
+  const admitted = [
+    ...["fetch","setTimeout","clearTimeout","setInterval","clearInterval","setImmediate","clearImmediate"]
+      .map(property => direct('t.mock.method(globalThis, ' + JSON.stringify(property) + ', () => {});')),
+    direct('t.test("child", child => {child.mock.method(globalThis,"clearTimeout",()=>{});});'),
+    native + 'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} test("fixture",t=>fixture(t));',
+    'import * as native from "node:test"; native.test("fixture", t=>t.mock.method(globalThis,"clearTimeout",()=>{}));',
+    'Object.getOwnPropertyDescriptor(globalThis,"location");',
+    'Object.defineProperty(globalThis,"fetch",descriptor);',
+    'Reflect.deleteProperty(globalThis,"document");',
+  ];
+  for (const source of admitted) {
+    assert.deepEqual(moduleReferences(source,file,true).issues,[],source);
+    assert.ok(moduleReferences(source,"runtime.mjs",false).issues.length,source);
+  }
+  const refused = [
+    'const fake={mock:{method(target){return target;}}};fake.mock.method(globalThis,"fetch",()=>{});',
+    'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} fixture(fake);',
+    native + 'function fixture(t){t.mock.method(globalThis,"fetch",()=>{});} test("valid",t=>fixture(t));fixture(fake);',
+    native + 'export function fixture(t){t.mock.method(globalThis,"fetch",()=>{});}',
+    'function test(name,fn){fn(fake)}test("fixture",t=>t.mock.method(globalThis,"clearTimeout",()=>{}));',
+    direct('t=fake;t.mock.method(globalThis,"fetch",()=>{});'),
+    direct('t.mock.method(globalThis,"require",()=>{});'),
+    direct('t.mock.method(globalThis,"module",()=>{});'),
+    direct('t.mock.method(globalThis,key,()=>{});'),
+    direct('t.mock.method(globalThis,"location",()=>{});'),
+    'Object.defineProperty(globalThis,"clearTimeout",descriptor);',
+    'Object.getOwnPropertyDescriptor(globalThis,"process");',
+    'Object.defineProperty(globalThis,"location",descriptor,other);',
+  ];
+  for (const source of refused) assert.ok(moduleReferences(source,file,true).issues.length,source);
 });
 
 test("explicit fixture roles never become runtime modules, exports or native routes", t => {

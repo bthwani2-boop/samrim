@@ -4,7 +4,7 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
-import { isPublicId } from "./wire-values.ts";
+import { isPublicId, publicationReviewCursorStoreId } from "./wire-values.ts";
 
 export type PublicationReviewItem = {
   id: string;
@@ -35,15 +35,6 @@ function isScope(city: unknown, relation: unknown): boolean {
   return isPublicId(city) && isStoreRelation(relation);
 }
 
-export function publicationReviewCursorStoreId(
-  cursor: unknown, city: string, relation: StoreRelation,
-): string | undefined {
-  if (typeof cursor !== "string" || !isScope(city, relation)) return;
-  const prefix = `${city}.${relation}.`;
-  if (!cursor.startsWith(prefix)) return;
-  const storeId = cursor.slice(prefix.length);
-  return isPublicId(storeId) ? storeId : undefined;
-}
 
 function isName(value: unknown): value is string {
   // Store creation uses Go Unicode whitespace, rune length and control checks.

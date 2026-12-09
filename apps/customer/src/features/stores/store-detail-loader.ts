@@ -3,7 +3,7 @@ import { publicFailureCode } from "../access/public-page-access";
 
 export interface PublicStoreDetailResult {
   store: PublicStoreDetail;
-  offers: PublicOffer[];
+  offers: readonly PublicOffer[];
   nextCursor?: string | undefined;
   offersRevision?: number | undefined;
   offersError?: string;

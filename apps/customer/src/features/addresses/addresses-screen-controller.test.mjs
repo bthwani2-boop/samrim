@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { bindRouteForeground } from "@bthwani/device-readiness/route-foreground";
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, getCustomerAddress, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { createPrivatePresentationScope } from "../access/private-presentation-scope.ts";
 import { emptyAddressScreen, openAddressScreen } from "./addresses-screen-controller.ts";
 
@@ -78,9 +78,9 @@ test("draft and map interactions require a live owner; same family restores a dr
   f.visit.choose(a);
   f.visit.updateDraft(d=>({...d,label:"Edited"}));
   f.visit.toggleMap();
-  f.visit.selectPin({latitude:16,longitude:45});
+  f.state.map.select({latitude:16,longitude:45});
   assert.equal(f.state.draft.latitude,"16");
-  assert.equal(f.state.map,false);
+  assert.equal(f.state.map,null);
   const stale=f.visit;
   f.native.emit("blur");
   stale.updateDraft(d=>({...d,label:"stale"}));
@@ -99,6 +99,7 @@ test("draft and map interactions require a live owner; same family restores a dr
 
 test("new address and unknown result preserve exact submitted draft and reconcile instead of retrying blindly",async t=>{
   let unknown=false;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: "ADDRESS_NOT_FOUND" }, { status: 404, headers: { "Cache-Control": "no-store" } }));
   const sent=[], signals=[];
   const f=fixture(t,{recover:async(who,command,signal,fam)=>{
     assert.deepEqual([who,fam],[actor,family]);
@@ -107,7 +108,10 @@ test("new address and unknown result preserve exact submitted draft and reconcil
     signals.push(signal);
     if(command){sent.push(command);unknown=true;return {kind:"unknown"};}
     return unknown?{kind:"retry",scope:{id:sent[0].id,expectedVersion:0},expiresAt:Date.now()+100000}:noAttempt;
-  },read:async()=>{throw new DshPublicError(404,"ADDRESS_NOT_FOUND",Date.now()+100000);}});
+  },read:async(lifetime,who,id)=>{
+    try { return await getCustomerAddress("http://127.0.0.1:3212", Buffer.alloc(32, 14).toString("base64url"), who, id, lifetime); }
+    catch (cause) { throw settleDshOwnerRefusal(cause, Date.now()+100000) ?? cause; }
+  }});
   await flush();
   f.visit.add();
   f.visit.updateDraft(d=>({...d,cityId:"sanaa",label:"New",details:"Synthetic",latitude:"15.3",longitude:"44.2"}));
@@ -130,6 +134,17 @@ test("new address and unknown result preserve exact submitted draft and reconcil
   f.visit.updateDraft(d=>({...d,id:a.id}));
   assert.equal(f.state.draft.id,sent[0].id);
   assert.equal(sent.length,1);
+});
+
+test("unadmitted missing-address evidence cannot authorize a replacement draft", async t => {
+  const f = fixture(t, {
+    recover: async () => ({ kind: "retry", scope: { id: b.id, expectedVersion: 0 }, expiresAt: Date.now()+100000 }),
+    read: async () => { throw new DshPublicError(404, "ADDRESS_NOT_FOUND", Date.now()+100000); },
+  });
+  await flush();
+  assert.equal(f.state.phase, "unavailable");
+  assert.equal(f.state.draft, null);
+  assert.equal(f.memory.retained, null);
 });
 
 test("expired evidence cancels an in-flight mutation and late confirmation cannot overwrite recovery memory",async t=>{
@@ -288,4 +303,75 @@ test("unavailable verification conceals admitted address and does not claim sess
   assert.equal(f.state.draft,null);
   assert.equal(f.memory.retained.draft.id,a.id);
   assert.match(f.state.message,/الاتصال/);
+});
+
+test("location editor authority follows the exact form generation, never just component mount", async t=>{
+  const f=fixture(t);
+  await flush();
+  f.visit.choose(a);
+  f.visit.toggleMap();
+  const first=f.state.map;
+  assert.equal(first.isCurrent(),true);
+  f.visit.toggleMap();
+  f.visit.toggleMap();
+  const second=f.state.map;
+  assert.notEqual(second.key,first.key);
+  assert.equal(first.isCurrent(),false);
+  first.select({latitude:0,longitude:0});
+  assert.equal(f.state.map,second);
+  assert.equal(f.state.draft.latitude,String(a.latitude));
+  f.visit.updateDraft(d=>({...d,latitude:"16"}));
+  const third=f.state.map;
+  assert.notEqual(third.key,second.key);
+  assert.equal(second.isCurrent(),false);
+  second.select({latitude:1,longitude:1});
+  assert.equal(f.state.draft.latitude,"16");
+  f.visit.updateDraft(d=>({...d,label:"Kept"}));
+  assert.equal(f.state.map,third);
+  third.select({latitude:91,longitude:0});
+  assert.equal(f.state.map,third);
+  third.select({latitude:17,longitude:45});
+  assert.equal(f.state.map,null);
+  assert.equal(f.state.draft.latitude,"17");
+  assert.equal(f.state.draft.label,"Kept");
+  f.visit.toggleMap();
+  const fourth=f.state.map;
+  f.native.currentState="background";
+  assert.equal(fourth.isCurrent(),false);
+  fourth.select({latitude:0,longitude:0});
+  f.native.currentState="active";
+  assert.equal(fourth.isCurrent(),false);
+  f.native.emit("change","active");
+  await flush();
+  assert.equal(f.state.map,null);
+  assert.equal(f.state.draft.latitude,"17");
+  f.visit.toggleMap();
+  assert.equal(f.state.map.isCurrent(),true);
+  fourth.select({latitude:0,longitude:0});
+  assert.equal(f.state.draft.latitude,"17");
+});
+
+test("pagination and expiry withdraw an open editor before a replacement can inherit its location",async t=>{
+  const pending=deferred();
+  const f=fixture(t,{list:async(_signal,_actor,after)=>after?pending.promise:receipt([a],"next",2000)});
+  await flush();
+  f.visit.choose(a);
+  f.visit.toggleMap();
+  const first=f.state.map;
+  const more=f.visit.more();
+  assert.equal(f.state.map,null);
+  assert.equal(first.isCurrent(),false);
+  first.select({latitude:0,longitude:0});
+  pending.resolve(receipt([b]));
+  await more;
+  assert.equal(f.state.draft.latitude,String(a.latitude));
+  f.visit.toggleMap();
+  const second=f.state.map;
+  assert.equal(second.isCurrent(),true);
+  t.mock.timers.tick(1000);
+  await flush();
+  assert.equal(second.isCurrent(),false);
+  assert.equal(f.state.map,null);
+  second.select({latitude:0,longitude:0});
+  assert.equal(f.memory.retained.draft.latitude,String(a.latitude));
 });

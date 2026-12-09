@@ -137,6 +137,8 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 		{customer, "/v1/wallets/me/order-payment-allocations/checkout-0001", "customer", "getCurrentCustomerOrderPaymentAllocation"},
 		{captain, "/v1/captains/me/personal-funding", "captain", "getCurrentCaptainPersonalFundingBalance"},
 		{captain, "/v1/captains/me/personal-funding/transactions", "captain", "listCurrentCaptainPersonalFundingTransactions"},
+		{captain, "/v1/captains/me/cod-coverage", "captain", "getCurrentCaptainCodCoverage"},
+		{captain, "/v1/captains/me/cod-holds/assign-0001", "captain", "getCurrentCaptainCodHold"},
 	} {
 		for _, mode := range []string{"valid", "wrong-operation", "wrong-role", "revoked", "foreign-origin", "native", "preflight"} {
 			t.Run(tc.operation+"/"+mode, func(t *testing.T) {
@@ -196,6 +198,28 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 						}
 						return "7", nil
 					})
+				mountCaptainCodReadRoutes(mux, fixtureOwnerPeers(t, peer.URL).identity,
+					func(_ context.Context, a string) (captainCodCoverage, error) {
+						reads++
+						if a != "actor-a" {
+							t.Fatal("foreign COD coverage")
+						}
+						return captainCodCoverage{
+							ActorID:                  a,
+							Currency:                 "YER",
+							PostedPersonalFundingYER: "1000",
+							ActiveCodHoldYER:         "300",
+							DebitedCodYER:            "200",
+							AvailableCodCoverYER:     "500",
+						}, nil
+					},
+					func(_ context.Context, a, assignment string) (captainCodHoldReadback, error) {
+						reads++
+						if a != "actor-a" || assignment != "assign-0001" {
+							t.Fatal("foreign COD hold")
+						}
+						return captainCodHoldReadback{ActorID: a, AssignmentID: assignment}, nil
+					})
 				origins, err := parseBrowserOrigins(customer + "," + captain)
 				if err != nil {
 					t.Fatal(err)
@@ -251,47 +275,78 @@ func TestIsolatedBrowserWalletGrantsUseExactRouteRoleAndRecheck(t *testing.T) {
 	}
 }
 
-// Exercise every currently mounted private WLT operation against each
-// direct browser role. Preflight never grants authority; the exact origin
-// rejects native bearers as well as unrelated financial resources.
-func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
-	origins := []string{
+/*
+The independent test oracle for private WLT transport. The role matrix and
+target matrix must exercise the same complete contract, including resource
+validation. This is test data, not a second serving route registry.
+*/
+type browserContractCase struct {
+	role         int
+	method, path string
+	history      bool
+	invalidPath  string
+}
+
+func browserContractCases() []browserContractCase {
+	return []browserContractCase{
+		{0, "GET", "/v1/wallets/me", false, ""},
+		{0, "GET", "/v1/wallets/me/transactions", true, ""},
+		{0, "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001", false, "/v1/wallets/me/order-payment-allocations/short"},
+		{1, "GET", "/v1/captains/me/personal-funding", false, ""},
+		{1, "GET", "/v1/captains/me/personal-funding/transactions", true, ""},
+		{1, "GET", "/v1/captains/me/cod-coverage", false, ""},
+		{1, "GET", "/v1/captains/me/cod-holds/assign-0001", false, "/v1/captains/me/cod-holds/short"},
+		{2, "GET", "/v1/merchants/stores/store-a/commercial-agreement", false, "/v1/merchants/stores/STORE-A/commercial-agreement"},
+		{2, "POST", merchantDecisionPath, false, "/v1/merchants/stores/STORE-A/commercial-agreement/decisions"},
+		{3, "GET", "/v1/operators/stores/store-a/commercial-agreement", false, "/v1/operators/stores/STORE-A/commercial-agreement"},
+		{3, "POST", proposalPath, false, "/v1/operators/stores/STORE-A/commercial-agreement/proposals"},
+		{3, "POST", financeDecisionPath, false, "/v1/operators/stores/STORE-A/commercial-agreement/decisions"},
+	}
+}
+
+func browserContractOrigins() []string {
+	return []string{
 		"http://customer.bthwani.localhost:8081",
 		"http://captain.bthwani.localhost:8083",
 		"http://merchant.bthwani.localhost:8082",
 		"http://localhost:13000",
 	}
-	routes := []struct {
-		role         int
-		method, path string
-	}{
-		{0, "GET", "/v1/wallets/me"},
-		{0, "GET", "/v1/wallets/me/transactions"},
-		{0, "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001"},
-		{1, "GET", "/v1/captains/me/personal-funding"},
-		{1, "GET", "/v1/captains/me/personal-funding/transactions"},
-		{2, "GET", "/v1/merchants/stores/store-a/commercial-agreement"},
-		{2, "POST", merchantDecisionPath},
-		{3, "GET", "/v1/operators/stores/store-a/commercial-agreement"},
-		{3, "POST", proposalPath},
-		{3, "POST", financeDecisionPath},
-	}
+}
+
+// Exercise every contract operation against each direct browser role.
+// Preflight never grants authority; exact origins, methods and credentials
+// must all be independently admitted by the original owner boundary.
+func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
+	origins := browserContractOrigins()
 	h, err := NewHandler(new(sql.DB), "http://127.0.0.1:1", "http://127.0.0.1:2", false, strings.Join(origins, ","), "")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for i, origin := range origins {
-		for _, route := range routes {
+		for _, route := range browserContractCases() {
 			t.Run(origin+"/"+route.method+route.path, func(t *testing.T) {
-				for _, mode := range []string{"preflight", "missing", "native", "cookie"} {
-					method := route.method
-					if mode == "preflight" {
-						method = "OPTIONS"
+				wrongMethod := "POST"
+				if route.method == "POST" {
+					wrongMethod = "GET"
+				}
+				for _, mode := range []string{"preflight", "missing", "native", "cookie", "wrong-preflight-method", "head-preflight", "wrong-actual-method", "head-actual"} {
+					method, requested := route.method, ""
+					switch mode {
+					case "preflight":
+						method, requested = "OPTIONS", route.method
+					case "wrong-preflight-method":
+						method, requested = "OPTIONS", wrongMethod
+					case "head-preflight":
+						method, requested = "OPTIONS", "HEAD"
+					case "wrong-actual-method":
+						method = wrongMethod
+					case "head-actual":
+						method = "HEAD"
 					}
 					r := httptest.NewRequest(method, route.path, nil)
 					r.Header.Set("Origin", origin)
-					if mode == "preflight" {
-						r.Header.Set("Access-Control-Request-Method", route.method)
+					if requested != "" {
+						r.Header.Set("Access-Control-Request-Method", requested)
 						r.Header.Set("Access-Control-Request-Headers", "authorization,content-type")
 					}
 					if mode == "native" {
@@ -303,10 +358,12 @@ func TestDirectBrowserRoleRouteMatrix(t *testing.T) {
 					rec := httptest.NewRecorder()
 					h.ServeHTTP(rec, r)
 					want, allow := 403, ""
-					if i == route.role && mode != "cookie" {
-						want, allow = 401, origin
-						if mode == "preflight" {
-							want = 204
+					if i == route.role {
+						switch mode {
+						case "preflight":
+							want, allow = 204, origin
+						case "missing", "native":
+							want, allow = 401, origin
 						}
 					}
 					if rec.Code != want || rec.Header().Get("Access-Control-Allow-Origin") != allow || rec.Header().Get("Access-Control-Allow-Credentials") != "" {
@@ -455,12 +512,7 @@ func TestDirectOperatorBrowserAgreementGrants(t *testing.T) {
 
 // The registered owner operation admits the same target in preflight and actual requests.
 func TestWalletRouteTargetAdmissionMatchesPreflight(t *testing.T) {
-	origins := []string{
-		"http://customer.bthwani.localhost:8081",
-		"http://captain.bthwani.localhost:8083",
-		"http://merchant.bthwani.localhost:8082",
-		"http://localhost:13000",
-	}
+	origins := browserContractOrigins()
 	var peerCalls atomic.Int32
 	peerHandler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		peerCalls.Add(1)
@@ -510,22 +562,7 @@ func TestWalletRouteTargetAdmissionMatchesPreflight(t *testing.T) {
 		}
 	}
 	cursor := makeHistoryCursor(fundingTransaction{FundingID: "funding-0001", PostedAt: time.Date(2026, 11, 20, 1, 2, 3, 123456000, time.UTC)})
-	for _, route := range []struct {
-		role         int
-		method, path string
-		history      bool
-	}{
-		{0, "GET", "/v1/wallets/me", false},
-		{0, "GET", "/v1/wallets/me/transactions", true},
-		{0, "GET", "/v1/wallets/me/order-payment-allocations/checkout-0001", false},
-		{1, "GET", "/v1/captains/me/personal-funding", false},
-		{1, "GET", "/v1/captains/me/personal-funding/transactions", true},
-		{2, "GET", "/v1/merchants/stores/store-a/commercial-agreement", false},
-		{2, "POST", merchantDecisionPath, false},
-		{3, "GET", "/v1/operators/stores/store-a/commercial-agreement", false},
-		{3, "POST", proposalPath, false},
-		{3, "POST", financeDecisionPath, false},
-	} {
+	for _, route := range browserContractCases() {
 		t.Run(route.method+" "+route.path, func(t *testing.T) {
 			for _, query := range []string{"", "?", "?actorId=foreign", "?cursor=" + cursor, "?cursor=" + cursor + "&cursor=" + cursor, "?%63ursor=" + cursor, "?cursor=" + cursor + "&actorId=foreign"} {
 				valid := query == "" || (route.history && query == "?cursor="+cursor)
@@ -548,19 +585,12 @@ func TestWalletRouteTargetAdmissionMatchesPreflight(t *testing.T) {
 			}
 		})
 	}
-	for _, route := range []struct {
-		role         int
-		method, path string
-	}{
-		{0, "GET", "/v1/wallets/me/order-payment-allocations/short"},
-		{2, "GET", "/v1/merchants/stores/STORE-A/commercial-agreement"},
-		{2, "POST", "/v1/merchants/stores/STORE-A/commercial-agreement/decisions"},
-		{3, "GET", "/v1/operators/stores/STORE-A/commercial-agreement"},
-		{3, "POST", "/v1/operators/stores/STORE-A/commercial-agreement/decisions"},
-		{3, "POST", "/v1/operators/stores/STORE-A/commercial-agreement/proposals"},
-	} {
-		t.Run("target "+route.path, func(t *testing.T) {
-			r := httptest.NewRequest(http.MethodOptions, route.path, nil)
+	for _, route := range browserContractCases() {
+		if route.invalidPath == "" {
+			continue
+		}
+		t.Run("target "+route.invalidPath, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodOptions, route.invalidPath, nil)
 			r.Header.Set("Origin", origins[route.role])
 			r.Header.Set("Access-Control-Request-Method", route.method)
 			rec := httptest.NewRecorder()
@@ -568,7 +598,7 @@ func TestWalletRouteTargetAdmissionMatchesPreflight(t *testing.T) {
 			if rec.Code != 403 || rec.Header().Get("Access-Control-Allow-Origin") != "" {
 				t.Errorf("invalid resource preflight: %d", rec.Code)
 			}
-			assertRefused(t, route.method, route.path, origins[route.role])
+			assertRefused(t, route.method, route.invalidPath, origins[route.role])
 		})
 	}
 	if peerCalls.Load() != 0 {

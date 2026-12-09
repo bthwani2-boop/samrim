@@ -7,8 +7,7 @@ import (
 )
 
 // SessionContext narrows a credential's authority; it never supplies it.
-// Native compatibility permits actor/role-only expectations for installed
-// clients. A browser expectation always includes the exact durable family.
+// Persistent credential mutations require the exact durable family.
 type SessionContext struct {
 	ActorID  string
 	Role     string

@@ -64,17 +64,18 @@ func (r *PostgresReader) begin(ctx context.Context, readOnly bool) (*sql.Tx, err
 }
 
 func lookupPrincipal(ctx context.Context, tx *sql.Tx, digest [32]byte) (Principal, error) {
-	const query = `SELECT a.id,s.role,s.expires_at
+	const query = `SELECT a.id,s.role,s.expires_at,COALESCE(f.id::text,'')
         FROM auth_sessions s
         JOIN actors a ON a.id=s.actor_id
         JOIN actor_roles ar ON ar.actor_id=s.actor_id AND ar.role=s.role
+        LEFT JOIN auth_session_families f ON f.current_access_digest=s.token_digest AND f.revoked_at IS NULL
         WHERE s.token_digest=$1
           AND s.revoked_at IS NULL AND s.issued_at<=CURRENT_TIMESTAMP AND s.expires_at>CURRENT_TIMESTAMP
           AND a.status='ACTIVE' AND ar.status='ACTIVE'
           AND s.actor_version=a.auth_version AND s.role_version=ar.version`
 	var principal Principal
 	err := tx.QueryRowContext(ctx, query, digest[:]).
-		Scan(&principal.ActorID, &principal.Role, &principal.ExpiresAt)
+		Scan(&principal.ActorID, &principal.Role, &principal.ExpiresAt, &principal.familyID)
 	if errors.Is(err, sql.ErrNoRows) {
 		return Principal{}, ErrUnauthorized
 	}
@@ -99,7 +100,13 @@ func (r *PostgresReader) Lookup(ctx context.Context, digest [32]byte) (Principal
 	return principal, nil
 }
 func (r *PostgresReader) LookupPermission(ctx context.Context, digest [32]byte, permission string) (Principal, error) {
-	if !isOperatorPermission(permission) {
+	return r.LookupPermissions(ctx, digest, []string{permission})
+}
+
+// All required permissions belong to one current principal and read snapshot.
+// A single permission lookup and composed operation admission share this owner.
+func (r *PostgresReader) LookupPermissions(ctx context.Context, digest [32]byte, permissions []string) (Principal, error) {
+	if !validOperatorPermissions(permissions) {
 		return Principal{}, ErrForbidden
 	}
 	tx, err := r.beginRead(ctx)
@@ -114,18 +121,20 @@ func (r *PostgresReader) LookupPermission(ctx context.Context, digest [32]byte, 
 	if principal.Role != "operator" {
 		return Principal{}, ErrForbidden
 	}
-	var exists bool
-	err = tx.QueryRowContext(ctx,
-		"SELECT true FROM operator_permissions WHERE actor_id=$1 AND permission=$2 AND state='ACTIVE'",
-		principal.ActorID, permission).Scan(&exists)
-	if errors.Is(err, sql.ErrNoRows) {
-		return Principal{}, ErrForbidden
-	}
-	if err != nil {
-		return Principal{}, err
-	}
-	if !exists {
-		return Principal{}, ErrForbidden
+	for _, permission := range permissions {
+		var exists bool
+		err = tx.QueryRowContext(ctx,
+			"SELECT true FROM operator_permissions WHERE actor_id=$1 AND permission=$2 AND state='ACTIVE'",
+			principal.ActorID, permission).Scan(&exists)
+		if errors.Is(err, sql.ErrNoRows) {
+			return Principal{}, ErrForbidden
+		}
+		if err != nil {
+			return Principal{}, err
+		}
+		if !exists {
+			return Principal{}, ErrForbidden
+		}
 	}
 	if err = tx.Commit(); err != nil {
 		return Principal{}, err

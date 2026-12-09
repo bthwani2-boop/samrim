@@ -1,6 +1,7 @@
-"use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import Link from "next/link";
+import { useMemo } from "react";
+import { Link, useParams } from "react-router";
+import { useRouteQuery } from "../../../../../src/features/navigation/route-query";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
@@ -10,11 +11,11 @@ import StoreDetails from "../../../../../src/features/stores/store-details";
 
 
 async function load({ params, searchParams }: Readonly<{
-  params: Promise<{ storeId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  params: { storeId: string };
+  searchParams: Record<string, string | string[] | undefined>;
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  const { storeId } = await params;
-  const review = await readOperatorPublicationReview(await searchParams, browserAccess, signal, storeId);
+  const { storeId } = params;
+  const review = await readOperatorPublicationReview(searchParams, browserAccess, signal, storeId);
   if (review.kind === "denied") return <WorkspaceUnavailable title="ملف المتجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
 
@@ -25,11 +26,11 @@ async function load({ params, searchParams }: Readonly<{
       <p role="alert">{review.kind === "invalid" ? "اختر المتجر من قائمة المراجعة لفتح نطاق القراءة الصحيح."
         : review.kind === "ready" ? "تعذّر تأكيد هذا المتجر في صفحة المراجعة الحالية."
           : "تعذّر التحقق من بيانات المتجر لدى DSH."}</p>
-      <Link prefetch={false} href={"scope" in review && review.scope.city ? publicationReviewHref(review.scope) : "/merchants/joining"}>
+      <Link to={"scope" in review && review.scope.city ? publicationReviewHref(review.scope) : "/merchants/joining"}>
         العودة إلى مراجعة المتاجر
       </Link>
     </>}
   </main>;
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const { storeId = "" } = useParams<{ storeId: string }>(); const searchParams = useRouteQuery(); const input = useMemo(() => ({ params: { storeId }, searchParams }), [storeId, searchParams]); return <OperatorOwnerView input={input} load={load} />; }

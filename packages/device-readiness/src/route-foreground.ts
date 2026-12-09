@@ -6,12 +6,13 @@ type NativeState = {
 };
 type ForegroundOwner = Readonly<{ sync(): void; hide(): void; stop(): void }>;
 type RouteFocusOwner = {
-  focus(active: boolean): { setActive(active: boolean): void; dispose(): void };
+  focus(active: boolean, admit: () => boolean): { setActive(active: boolean): void; dispose(): void };
 };
+type Admission = "withheld" | "admitted" | "revoked" | "retiring";
 
 /** One route-scoped interaction boundary. The caller owns data and recovery.
- * Subscribe before sampling current facts; an observed denial during admission
- * is not replaced by a later initial snapshot. */
+ * Platform facts can revoke an admission immediately, but only reconciliation
+ * may admit a new generation, after the previous owner's retirement returns. */
 export function bindRouteForeground(
   platform: string, native: NativeState, open: (active: () => boolean) => ForegroundOwner,
 ): () => void {
@@ -19,16 +20,18 @@ export function bindRouteForeground(
   const browser = platform === "web" && typeof window !== "undefined" && typeof document !== "undefined"
     ? { window, document } : null;
   const removals: (() => void)[] = [];
-  let phase: "installing" | "admitted" | "closed" = "installing";
-  // Undefined means no event or initial platform snapshot has been observed.
-  // Android window focus and application state are independent signals.
+  let phase: "installing" | "ready" | "closed" = "installing";
+  let admission: Admission = "withheld";
+  let reconciling = false;
+  let requested = false;
+  // Preserve delivered event vetoes independently of current platform facts.
   let nativeForeground: boolean | undefined;
   let interactive: boolean | undefined;
   let departed = false;
   let frozen = false;
 
-  function active() {
-    if (phase !== "admitted" || interactive !== true) return false;
+  function eligible() {
+    if (phase !== "ready" || interactive !== true) return false;
     if (browser) {
       const { document: doc } = browser;
       return !departed && !frozen && doc.visibilityState === "visible" && doc.hasFocus();
@@ -36,13 +39,26 @@ export function bindRouteForeground(
     return isNative && nativeForeground === true && native.currentState === "active";
   }
 
+  function observe() {
+    const current = eligible();
+    if (!current && (admission === "admitted" || admission === "retiring")) admission = "revoked";
+    return current;
+  }
+
+  function active() {
+    // Never notify from a consumer's snapshot getter. The observed denial is
+    // irreversible for this generation; the next event must retire it.
+    return observe() && admission === "admitted";
+  }
+
   const owner = open(active);
 
   function dispose() {
     if (phase === "closed") return;
     phase = "closed";
+    admission = "withheld";
+    requested = false;
     const errors: unknown[] = [];
-    // Retire before owner cleanup or listener removal can reenter.
     for (const cleanup of [() => owner.stop(), ...removals]) {
       try { cleanup(); } catch (error) { errors.push(error); }
     }
@@ -57,11 +73,30 @@ export function bindRouteForeground(
   }
 
   function reconcile() {
-    if (phase !== "admitted") return;
+    if (phase !== "ready") return;
+    // Even a reentrant loss followed by recovery must retire the old owner.
+    observe();
+    requested = true;
+    if (reconciling) return;
+    reconciling = true;
     try {
-      if (active()) owner.sync();
-      else owner.hide();
+      while (requested && phase === "ready") {
+        requested = false;
+        const ready = observe();
+        if (admission === "revoked" || !ready) {
+          admission = "retiring";
+          owner.hide();
+          const uninterrupted = observe() && admission === "retiring";
+          admission = "withheld";
+          // Reentrant events are reconciled only after retirement completes.
+          // Neither a prior sample nor an unobserved recovery may re-admit.
+          if (requested || !ready || !uninterrupted) continue;
+        }
+        admission = "admitted";
+        owner.sync();
+      }
     } catch (error) { fail(error); }
+    finally { reconciling = false; }
   }
 
   function blur() {
@@ -82,7 +117,7 @@ export function bindRouteForeground(
 
   function pageShown(event: PageTransitionEvent) {
     if (!browser || (!departed && !event.persisted)) return;
-    // Restored documents require new admission even if departure was missed.
+    // Restoration retires the previous generation even if departure was missed.
     if (!departed) pageHidden();
     departed = false;
     frozen = false;
@@ -119,8 +154,6 @@ export function bindRouteForeground(
       removals.push(() => doc.removeEventListener("freeze", freeze));
       doc.addEventListener("resume", resume);
       removals.push(() => doc.removeEventListener("resume", resume));
-      // Initial focus is sampled only if no focus/blur/restoration event has
-      // already established the interaction state. Visibility cannot revive blur.
       interactive ??= doc.hasFocus();
     } else if (isNative) {
       const change = native.addEventListener("change", state => {
@@ -134,12 +167,10 @@ export function bindRouteForeground(
         const refocus = native.addEventListener("focus", focus);
         removals.push(() => refocus.remove());
       }
-      // Native currentState may have changed while open() ran or listeners
-      // were installed. A delivered change event remains an independent veto.
       nativeForeground ??= native.currentState === "active";
       interactive ??= true;
     }
-    phase = "admitted";
+    phase = "ready";
     reconcile();
     return dispose;
   } catch (error) { fail(error); }
@@ -147,8 +178,8 @@ export function bindRouteForeground(
 
 /** Adapt a route-scoped interaction owner to the single foreground boundary. */
 export function bindRouteFocus(platform: string, native: NativeState, owner: RouteFocusOwner): () => void {
-  return bindRouteForeground(platform, native, () => {
-    const scope = owner.focus(false);
+  return bindRouteForeground(platform, native, active => {
+    const scope = owner.focus(false, active);
     return {
       sync: () => scope.setActive(true),
       hide: () => scope.setActive(false),

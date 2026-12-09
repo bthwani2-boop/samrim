@@ -102,7 +102,7 @@ test("Identity access, refresh and owner-grant expiry share the producer's exact
     };
     visit(doc);
   }
-  assert.equal(count, 8);
+  assert.equal(count, 9);
 });
 
 test("DSH employee Store paths use the canonical PublicId schema", () => {
@@ -183,6 +183,7 @@ const retainedOperations = {
     ["finishInitialOperatorPasskeyRegistration", "POST", "/v1/operators/passkey/bootstrap"],
     ["finishOperatorPasskeyAuthentication", "POST", "/v1/operators/passkey/authentication"],
     ["getEffectiveOperatorPermission", "GET", "/v1/operators/me/permissions/{permission}"],
+    ["getEffectiveOperatorPermissionSet", "GET", "/v1/operators/me/permission-sets/{permissions}"],
     ["getIdentityDevelopmentHealth", "GET", "/health"],
     ["getVerifiedIdentitySession", "GET", "/v1/sessions/current"],
     ["issueCustomerPhoneChallenge", "POST", "/v1/customer-auth/phone-challenges"],
@@ -206,6 +207,10 @@ const retainedOperations = {
     ["getCityStoreOperationalPolicy", "GET", "/v1/operators/cities/{cityID}/store-availability-policy"],
     ["getCompanyEmployee", "GET", "/v1/operators/employees/{id}"],
     ["getCurrentCaptainStanding", "GET", "/v1/captains/me/standing"],
+    ["getCurrentCaptainActiveAssignment", "GET", "/v1/captains/me/active-assignment"],
+    ["listCurrentCaptainDispatchOffers", "GET", "/v1/captains/me/dispatch-offers"],
+    ["acceptCurrentCaptainDispatchOffer", "POST", "/v1/captains/me/dispatch-offers/{offerID}/accept"],
+    ["declineCurrentCaptainDispatchOffer", "POST", "/v1/captains/me/dispatch-offers/{offerID}/decline"],
     ["getCurrentCustomerCaptainApplication", "GET", "/v1/actors/me/captain-application"],
     ["getCurrentCustomerCaptainEligibility", "GET", "/v1/actors/me/captain-eligibility"],
     ["getCurrentCustomerCart", "GET", "/v1/carts/{storeID}"],
@@ -244,6 +249,8 @@ const retainedOperations = {
     ["updateStoreOperationalAvailability", "PATCH", "/v1/stores/{storeID}/availability"],
   ],
   wlt: [
+    ["getCurrentCaptainCodCoverage", "GET", "/v1/captains/me/cod-coverage"],
+    ["getCurrentCaptainCodHold", "GET", "/v1/captains/me/cod-holds/{assignmentID}"],
     ["getCurrentCustomerOrderPaymentAllocation", "GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}"],
     ["getCurrentCustomerWalletBalance", "GET", "/v1/wallets/me"],
     ["getCurrentCaptainPersonalFundingBalance", "GET", "/v1/captains/me/personal-funding"],
@@ -801,6 +808,7 @@ test("Identity owner contract preserves no-store and verified bearer challenge o
     "/v1/sessions/persistent": "POST",
     "/v1/sessions/refresh": "POST, DELETE",
     "/v1/operators/me/permissions/{permission}": "GET",
+    "/v1/operators/me/permission-sets/{permissions}": "GET",
   };
   const gaps = [];
   for (const [route, item] of Object.entries(main.paths)) {
@@ -914,19 +922,76 @@ test("Identity browser transport cannot replace native authority or broaden cook
   assert.throws(() => operationRows("identity", base), /Invalid browser cookie scheme/);
 });
 
-test("one grant contract rejects ambiguous groups and destination drift", t => {
-  const {base,contract} = fixture(t,"identity");
-  const file = path.join(contract,"identity.openapi.yaml");
-  const original = readFileSync(file,"utf8");
-  for (const [mutate, expected] of [
-    [groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
-    [groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
-    [groups => groups[0]["x-bthwani-roles"].push("operator"), /Invalid grant group/],
-    [groups => groups.find(group => group["x-bthwani-roles"].includes("operator"))["x-bthwani-operator-permission"] = "", /Invalid grant group/],
-  ]) {
-    const doc = YAML.parse(original);
-    mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
-    writeFileSync(file,YAML.stringify(doc));
-    assert.throws(()=>generatedOperationSource("identity",base),expected);
+test("one grant contract rejects ambiguous groups and destination drift", async t => {
+  const { base } = fixture(t, "dsh");
+  const identityFolder = path.join(base, "services", "identity", "contracts", "openapi");
+  cpSync(path.join(root, "services", "wlt", "contracts", "openapi"),
+    path.join(base, "services", "wlt", "contracts", "openapi"), { recursive: true });
+  const file = path.join(identityFolder, "identity.openapi.yaml");
+  const original = readFileSync(file, "utf8");
+  const permissionKey = "x-bthwani-operator-permissions";
+  const roleKey = "x-bthwani-roles";
+  const compound = groups => groups.find(group => group[permissionKey].length > 1);
+  const participant = groups => groups.find(group => !group[roleKey].includes("operator"));
+  const consumers = ["identity", "dsh", "wlt"];
+
+  // Each malformed authority declaration must fail closed in every owner's
+  // generated projection, not merely in Identity's own TypeScript output.
+  const invalid = [
+    ["duplicate operation", groups => groups[1].enum.push(groups[0].enum[0]), /Duplicate or invalid grant operation/],
+    ["destination drift", groups => groups[0]["x-bthwani-destination"] = "wlt", /Grant destinations differ/],
+    ["operator without scope", groups => participant(groups)[roleKey].push("operator"), /Invalid grant group/],
+    ["missing scope set", groups => delete compound(groups)[permissionKey], /Invalid grant group/],
+    ["empty scope set", groups => compound(groups)[permissionKey] = [], /Invalid grant group/],
+    ["null scope set", groups => compound(groups)[permissionKey] = null, /Invalid grant group/],
+    ["scalar scope set", groups => compound(groups)[permissionKey] = "platform_policies", /Invalid grant group/],
+    ["legacy scalar alongside set", groups => compound(groups)["x-bthwani-operator-permission"] = "platform_policies", /Invalid grant group/],
+    ["legacy scalar replacing set", groups => {
+      const group = compound(groups);
+      delete group[permissionKey];
+      group["x-bthwani-operator-permission"] = "platform_policies";
+    }, /Invalid grant group/],
+    ["duplicate scope", groups => compound(groups)[permissionKey].push(compound(groups)[permissionKey][0]), /Invalid grant group/],
+    ["unknown scope", groups => compound(groups)[permissionKey].push("not_a_platform_scope"), /Invalid grant group/],
+    ["non-string scope", groups => compound(groups)[permissionKey].push(1), /Invalid grant group/],
+    ["participant with operator scope", groups => participant(groups)[permissionKey] = ["operations"], /Invalid grant group/],
+    ["duplicate role", groups => compound(groups)[roleKey].push("operator"), /Invalid grant group/],
+    ["unknown role", groups => compound(groups)[roleKey].push("unknown_role"), /Invalid grant group/],
+  ];
+  for (const [name, mutate, expected] of invalid) {
+    await t.test(name, () => {
+      const doc = YAML.parse(original);
+      mutate(doc.components.parameters.BrowserOwnerOperation.schema.oneOf);
+      writeFileSync(file, YAML.stringify(doc));
+      for (const owner of consumers) {
+        assert.throws(() => generatedOperationSource(owner, base), expected, owner);
+      }
+    });
   }
+  // The real unchanged declaration must still generate all three projections.
+  writeFileSync(file, original);
+  for (const owner of consumers) {
+    assert.equal(generatedOperationSource(owner, base), generatedOperationSource(owner, root), owner);
+  }
+});
+
+test("DSH browser request shape follows resolved owner parameters and body declarations", t => {
+  const { base, contract } = fixture(t, "dsh");
+  const file = path.join(contract, "paths", "notifications.yaml");
+  const original = readFileSync(file, "utf8");
+  const rows = () => operationRows("dsh", base);
+  const shape = id => rows().find(row => row.id === id).browserRequest;
+  assert.deepEqual(shape("listCurrentActorNotifications"), {body:false,query:["after","includeOrderReadiness"],requiredQuery:[]});
+  assert.deepEqual(shape("markCurrentActorNotificationRead"), {body:false,query:[],requiredQuery:[]});
+  assert.deepEqual(shape("evaluateCurrentCustomerDeliveryAddress"), {body:false,query:["addressId"],requiredQuery:["addressId"]});
+  assert.deepEqual(shape("registerMerchantStore"), {body:true,query:[],requiredQuery:[]});
+  const doc = YAML.parse(original);
+  const operation = doc.paths["/v1/actors/me/notifications"].get;
+  operation.parameters[0].required = true;
+  writeFileSync(file,YAML.stringify(doc));
+  assert.deepEqual(shape("listCurrentActorNotifications").requiredQuery,["after"]);
+  assert.match(generatedOperationSource("dsh",base), /listCurrentActorNotifications: \{"body":false,"query":\["after","includeOrderReadiness"\],"requiredQuery":\["after"\]\}/);
+  operation.parameters.push({...operation.parameters[0]});
+  writeFileSync(file,YAML.stringify(doc));
+  assert.throws(() => rows(), /Duplicate browser request parameter/);
 });

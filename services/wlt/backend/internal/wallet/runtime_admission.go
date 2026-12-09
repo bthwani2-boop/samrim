@@ -6,68 +6,144 @@ import (
 	"errors"
 )
 
-// The native database pool and an active transaction use the same catalog
-// admission. Transaction callers must use the actual connection of the effect.
-type runtimeAdmissionQueryer interface {
-	QueryRowContext(context.Context, string, ...any) *sql.Row
-}
+// The only database catalog admission boundary. A fixed transaction-local
+// search path is established before parsing any unqualified catalog SQL.
+// Refuse a pre-existing temporary namespace; never change the pooled session.
+const bindDatabaseCatalogSQL = "SELECT pg_catalog.set_config('search_path','pg_catalog,pg_temp',true), pg_catalog.pg_my_temp_schema()"
 
-func VerifyRuntimeAdmission(ctx context.Context, queryer runtimeAdmissionQueryer) error {
-	denied := errors.New("WLT requires the isolated runtime principal with restricted read/write privileges and the complete owner baseline")
-	if queryer == nil || ctx.Err() != nil {
-		return denied
+var errDatabaseAdmission = errors.New("WLT database role is not admitted: restricted owner baseline required")
+
+func verifyDatabaseAdmission(ctx context.Context, tx *sql.Tx, statement string) error {
+	if tx == nil || ctx.Err() != nil {
+		return errDatabaseAdmission
+	}
+	var path string
+	var temporarySchema int64
+	if err := tx.QueryRowContext(ctx, bindDatabaseCatalogSQL).Scan(&path, &temporarySchema); err != nil ||
+		path != "pg_catalog,pg_temp" || temporarySchema != 0 || ctx.Err() != nil {
+		return errDatabaseAdmission
 	}
 	var safe bool
-	if err := queryer.QueryRowContext(ctx, RuntimeAdmissionSQL).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
-		return denied
+	if err := tx.QueryRowContext(ctx, statement).Scan(&safe); err != nil || !safe || ctx.Err() != nil {
+		return errDatabaseAdmission
 	}
 	return nil
 }
+
+// Opening a financial transaction also admits its connection. No caller can
+// dispatch a projection, serialization lock or command before this boundary.
+// The caller owns the admitted transaction and must recheck after blocking
+// operations and before publishing an effect, as required by its lifecycle.
+func beginAdmittedDatabaseTransaction(ctx context.Context, db *sql.DB, readOnly bool, statement string) (*sql.Tx, error) {
+	if db == nil || ctx.Err() != nil {
+		return nil, errDatabaseAdmission
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted, ReadOnly: readOnly})
+	if err != nil {
+		return nil, err
+	}
+	if err := verifyDatabaseAdmission(ctx, tx, statement); err != nil {
+		_ = tx.Rollback()
+		return nil, err
+	}
+	return tx, nil
+}
+
+// Startup and readiness have no enclosing business transaction. Use the
+// same transaction-local boundary as financial reads and commands.
+func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
+	tx, err := beginAdmittedDatabaseTransaction(ctx, db, true, RuntimeAdmissionSQL)
+	if err != nil {
+		return errDatabaseAdmission
+	}
+	defer tx.Rollback()
+	if err := tx.Commit(); err != nil || ctx.Err() != nil {
+		return errDatabaseAdmission
+	}
+	return nil
+}
+
+// Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
+// financial policy. Rederive from the fresh owner baseline after an intentional
+// schema change. Noncanonical deparse settings fail closed.
+const ownerTableCatalogFingerprint = "c0fdeed280baf92dcb4432c58d25de06334ab057a56cc760fef7390d01214b8f"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
 // The serving role does not depend on installation of sandbox routines.
 const ownerAdmissionSQL = `
 WITH
-  owner_schema AS (
-    SELECT oid, nspowner, nspacl FROM pg_catalog.pg_namespace WHERE nspname = 'wlt'
+  application_schemas AS (
+    SELECT oid,nspname,nspowner,nspacl FROM pg_catalog.pg_namespace
+    WHERE NOT starts_with(nspname,'pg_') AND nspname<>'information_schema'
   ),
-  owner_objects AS (
-    SELECT c.oid, c.relname, c.relkind::text AS kind, c.relowner, c.relacl
-    FROM pg_catalog.pg_class c JOIN owner_schema s ON s.oid = c.relnamespace
+  owner_schema AS (
+    SELECT oid,nspowner,nspacl FROM application_schemas WHERE nspname='wlt'
+  ),
+  application_objects AS (
+    SELECT c.oid,c.relnamespace,c.relname,c.relkind::text AS kind,c.relowner,c.relacl
+    FROM pg_catalog.pg_class c JOIN application_schemas s ON s.oid=c.relnamespace
     WHERE c.relkind IN ('r','p','v','m','f','S')
   ),
-  required_relations(name, kind, readable) AS (
-    VALUES
-      ('captain_financial_relationship_events','r',false),
-      ('funding_intents','r',false),
-      ('wallet_funding_journal','r',false),
-      ('wallet_funding_entries','v',false),
-      ('wallet_funding_balances','v',false),
-      ('captain_personal_funding_balances','v',true),
-      ('customer_wallet_balances','v',true),
-      ('customer_wallet_availability','v',true),
-      ('customer_funding_history','v',true),
-      ('captain_funding_history','v',true),
-      ('store_commercial_agreement_proposals','r',false),
-      ('store_commercial_agreement_decisions','r',false),
-      ('commercial_agreement_review_states','v',false),
-      ('latest_commercial_agreement_reviews','v',true),
-      ('customer_order_payment_readback','v',true),
-      ('order_payment_allocations','r',false),
-      ('order_payment_releases','r',false)
+  owner_objects AS (
+    SELECT o.* FROM application_objects o JOIN owner_schema s ON s.oid=o.relnamespace
   ),
-  required_commands(signature, executable) AS (
+  required_relations(name, kind, readable, fingerprint) AS (
     VALUES
-      ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true),
-      ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true),
-      ('wlt.verify_captain_financial_relationship_event()',false),
-      ('wlt.verify_captain_provider_intent()',false),
-      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false),
-      ('wlt.release_order_payment(text,text,text,text)',false),
-      ('wlt.available_order_wallet_yer(text)',false),
-      ('wlt.valid_actor_id(text)',false),
-      ('wlt.valid_agreement_reason(text)',false)
+      ('captain_financial_relationship_events','r',false,NULL::text),
+      ('funding_intents','r',false,NULL::text),
+      ('wallet_funding_journal','r',false,NULL::text),
+      ('wallet_funding_entries','v',false,'fe88f8dabce757749405f286252eeae0498fab8a760cc3514b5fae9e12b54b0d'),
+      ('wallet_funding_balances','v',false,'de86e953c95596602ae4317de9e0a513a459ddcc1a310dae46ab7fb84503dc5d'),
+      ('captain_personal_funding_balances','v',true,'62b8ea670efe0ae71df11768c57d6b784a4f3204176eeaf38b2fd58a82ffa4c7'),
+      ('customer_wallet_balances','v',true,'3edd0d78a6bcc1718e8e22ad4e914dc2a67be531fd2b9838112b695ad05b365d'),
+      ('customer_wallet_availability','v',true,'9ea71f766bbe619139a11c17573d0e1424d902fdc2628d80bd981171938b07c6'),
+      ('customer_funding_history','v',true,'4825c705d74559d56d758d93038e5f34953fd9bd5fd78f6c44930360da2fb5e6'),
+      ('captain_funding_history','v',true,'2ea81e1a4f8f816f16e86952a08acc0922efd813cdf92aaf27f4838b07eb9db6'),
+      ('store_commercial_agreement_proposals','r',false,NULL::text),
+      ('store_commercial_agreement_decisions','r',false,NULL::text),
+      ('commercial_agreement_review_states','v',false,'59a8928a03e3351bc6588edd9b7741a917b79c6ae6a265cc482961698d4c244c'),
+      ('latest_commercial_agreement_reviews','v',true,'0229247011a88ccf2b6687942f330a2844d335107655d2d93e5faf437222979d'),
+      ('customer_order_payment_readback','v',true,'a006eff0400372cd76c25e0e7e4abcf7a2f76ff5575b05f408f49a258ee4793f'),
+      ('order_payment_allocations','r',false,NULL::text),
+      ('order_payment_releases','r',false,NULL::text),
+      ('captain_cod_holds','r',false,NULL::text),
+      ('captain_cod_releases','r',false,NULL::text),
+      ('captain_cod_collections','r',false,NULL::text),
+      ('captain_cod_coverage','v',true,'5fdd3934b92fd8fc0beb561e376dc5bd1a51d3e8696f9046a4c9b1cbe11cb384'),
+      ('captain_cod_hold_readback','v',true,'0fa5fea2c2e977205998226ab4951d8ed899767086c938deb8e101fc8b66ce65')
+  ),
+  -- Native definition fingerprints are derived from the pinned PostgreSQL
+  -- owner baseline; this is the sole routine identity and grant inventory.
+  routine_contract(signature, executable, sandbox, fingerprint) AS (
+    VALUES
+      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false,false,'4f3d45bb17bf787532ee02d2728a5485e27f9118a89b9551fb6ca4f50c6bcff4'),
+      ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true,false,'ebf3ecde6fa8073449f5e1cd588caa6bbb6b87258ff160861ef0dc40a7217df9'),
+      ('wlt.available_captain_cod_cover_yer(text)',false,false,'e4fb7c9d103d3d27a6932079788c94b7313d10fe107934379c5c6dc87edc21bc'),
+      ('wlt.available_order_wallet_yer(text)',false,false,'c78dc64ca2565c7941df08841dea13ff7119f15415c7eb8025a77cddb37657b3'),
+      ('wlt.current_captain_financial_relationship(text)',false,false,'41973a82f9bf5c24aae896b3028d8ae2d8a150b543bd6fa4f33ec68582a60067'),
+      ('wlt.debit_captain_cod_collection(text,text,text)',false,false,'e109296c192ab8d3d8e38ed794544bfc964f7b64e81cd23592f766448abfb42c'),
+      ('wlt.guard_reserved_funding_reversal()',false,false,'c5c830fc3f692a65abf73d5857755a0474cba270fa037f2ad957a091c534a4f3'),
+      ('wlt.lock_captain_financial_relationship(text)',false,false,'fb53e9dde10957048a5618319c7312af2eb813f56b35808250c5eddcf240d235'),
+      ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true,false,'df1686fcff1bee96cd21fc8ec7b98589aad0a08231918ede077d25ed48accaee'),
+      ('wlt.reject_commercial_proposal_rewrite()',false,false,'aa3ea790fe618ca4c8a0152c91398f7467e0ff4c80dfdcea0b1c5b4a48f11ef6'),
+      ('wlt.reject_funding_rewrite()',false,false,'abb731c10f9d005da7ffbd06b339acf89daef828aca4f4d6c4a8ebb55d6b9e3b'),
+      ('wlt.release_captain_cod_hold(text,text,text,text)',false,false,'0f5928e1d51b743e9098c32012b896045edfc5082562925684f35ab69cbdb37d'),
+      ('wlt.release_order_payment(text,text,text,text)',false,false,'411c25a2e6b5e5ae6cf71546c2268395edecafa8761174ebbd309582a4e9616c'),
+      ('wlt.reserve_captain_cod_coverage(text,text,text,text,bigint,bigint)',false,false,'23bc003df8453173c1c0a7cfc8075ce6d90db245f6cf5b342c9a08b19b0a92cf'),
+      ('wlt.valid_actor_id(text)',false,false,'ad02dac9c09234f2a54fb09e19d60a795cdf732516dacff6276b9fece038c763'),
+      ('wlt.valid_agreement_reason(text)',false,false,'50f891895e95a1630d7b7d74a9def05193cc5c103cd2fdadb7349f4e5f530974'),
+      ('wlt.verify_captain_financial_relationship_event()',false,false,'810d995b122bcf4321a53561eff3453b494c23ff663cca8737f2079c9b0e4b5a'),
+      ('wlt.verify_captain_provider_intent()',false,false,'43bd3295f7526ed63a1c0447cc8c0444b69c02ab8e27de97ebb24509ac886108'),
+      ('wlt.verify_funding_intent()',false,false,'25e3286b622b3468b03fa457b8edbfe7b38e07d28183cacbc9d22bbc46519459'),
+      ('wlt.verify_funding_reversal()',false,false,'1041bd5b0da88beb028af28de59f347ef37b970d5ec55b8d105a6f90156708fb'),
+      ('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)',false,true,'c386c72fde4a0ea0459886f3728a27fefeacce91e9e12ee39907b517921db58d'),
+      ('wlt.read_sandbox_funding_status(text,text,bigint,text,text)',false,true,'efa067670257b78b7486908f06415fc472d57bc03374523f1ce629c5630efd22'),
+      ('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)',false,true,'2ad0e600905378b55e42a3072e4e939ae66cd0ab5bbb4eb6074cdfbac488602d'),
+      ('wlt.reverse_sandbox_wallet_funding(text,text,text)',false,true,'912d2a32640b7972e06be595f02c1f8f941bfbee1c03cc45e3d849f396ad6c5f')
+  ),
+  required_commands AS (
+    SELECT signature, executable FROM routine_contract WHERE NOT sandbox
   ),
   principals AS (
     SELECT owner.oid AS owner_id, runtime.oid AS runtime_id, sandbox.oid AS sandbox_id
@@ -76,17 +152,16 @@ WITH
     JOIN pg_catalog.pg_roles sandbox ON sandbox.rolname = 'bthwani_wlt_sandbox'
     WHERE owner.rolname = 'bthwani_wlt_owner'
   ),
+  application_routines AS (
+    SELECT p.oid,p.pronamespace,p.proowner,p.proacl,p.prosecdef,p.proconfig
+    FROM pg_catalog.pg_proc p JOIN application_schemas s ON s.oid=p.pronamespace
+  ),
   owner_routines AS (
-    SELECT p.oid, p.proowner, p.proacl, p.prosecdef, p.proconfig
-    FROM pg_catalog.pg_proc p JOIN owner_schema s ON s.oid = p.pronamespace
+    SELECT p.* FROM application_routines p JOIN owner_schema s ON s.oid=p.pronamespace
   ),
   sandbox_commands AS (
-    SELECT p.oid FROM owner_routines p WHERE p.oid IN (
-      to_regprocedure('wlt.apply_sandbox_wallet_funding(text,text,bigint,bigint,text,text,bigint)'),
-      to_regprocedure('wlt.record_sandbox_captain_financial_relationship(text,bigint,text,text,text,text,bigint)'),
-      to_regprocedure('wlt.reverse_sandbox_wallet_funding(text,text,text)'),
-      to_regprocedure('wlt.read_sandbox_funding_status(text,text,bigint,text,text)')
-    )
+    SELECT p.oid FROM routine_contract r JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
+    WHERE r.sandbox
   ),
   -- Compare ACL rows independently of effective checks. Only the owner can
   -- grant these rights, and an additional recipient or column grant is drift.
@@ -108,19 +183,33 @@ WITH
     SELECT 'routine', s.oid, a.sandbox_id, 'EXECUTE', a.owner_id, false
     FROM sandbox_commands s CROSS JOIN principals a
   ),
+  -- Resolve native application ACLs independently of namespace visibility.
+  -- Prepared statements may retain resolved objects after USAGE is revoked;
+  -- large objects have no namespace at all. Only the existing expected WLT
+  -- grants are admitted, regardless of whether an object is currently visible.
   actual_acl(kind, object_id, grantee, privilege_type, grantor, is_grantable) AS (
     SELECT 'schema', s.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_schema s CROSS JOIN LATERAL aclexplode(COALESCE(s.nspacl, acldefault('n', s.nspowner))) x
-    WHERE x.grantee <> s.nspowner
+    FROM application_schemas s CROSS JOIN LATERAL aclexplode(COALESCE(s.nspacl, acldefault('n',s.nspowner))) x
+    WHERE x.grantee<>s.nspowner
     UNION ALL
-    SELECT 'relation', o.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_objects o CROSS JOIN LATERAL aclexplode(COALESCE(o.relacl,
-      acldefault(CASE WHEN o.kind = 'S' THEN 's'::"char" ELSE 'r'::"char" END, o.relowner))) x
-    WHERE x.grantee <> o.relowner
+    SELECT 'relation',o.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_objects o CROSS JOIN LATERAL aclexplode(COALESCE(o.relacl,
+      acldefault(CASE WHEN o.kind='S' THEN 's'::"char" ELSE 'r'::"char" END,o.relowner))) x
+    WHERE x.grantee<>o.relowner
     UNION ALL
-    SELECT 'routine', p.oid, x.grantee, x.privilege_type, x.grantor, x.is_grantable
-    FROM owner_routines p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl, acldefault('f', p.proowner))) x
-    WHERE x.grantee <> p.proowner
+    SELECT 'column',o.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_objects o JOIN pg_catalog.pg_attribute col ON col.attrelid=o.oid
+    CROSS JOIN LATERAL aclexplode(col.attacl) x
+    WHERE col.attnum>0 AND NOT col.attisdropped AND x.grantee<>o.relowner
+    UNION ALL
+    SELECT 'routine',p.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM application_routines p CROSS JOIN LATERAL aclexplode(COALESCE(p.proacl,acldefault('f',p.proowner))) x
+    WHERE x.grantee<>p.proowner
+    UNION ALL
+    SELECT 'large_object',l.oid,x.grantee,x.privilege_type,x.grantor,x.is_grantable
+    FROM pg_catalog.pg_largeobject_metadata l
+    CROSS JOIN LATERAL aclexplode(COALESCE(l.lomacl,acldefault('L',l.lomowner))) x
+    WHERE x.grantee<>l.lomowner
   ),
   acl_drift AS (
     (SELECT * FROM actual_acl EXCEPT SELECT * FROM expected_acl)
@@ -143,76 +232,10 @@ WITH
       ('store_commercial_agreement_proposals','commercial_proposal_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('store_commercial_agreement_decisions','commercial_decision_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
-      ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL)
-  ),
-  -- All durable table constraints are required, not just those with
-  -- explicitly authored names. Key admission also checks the actual columns,
-  -- referenced identity and supporting immediate, valid unique index.
-  required_checks(relation, names) AS (
-    VALUES
-      ('captain_financial_relationship_events', ARRAY[
-        'captain_financial_relationship_events_action_check','captain_financial_relationship_events_actor_id_check',
-        'captain_financial_relationship_events_check','captain_financial_relationship_events_check1',
-        'captain_financial_relationship_event_dsh_standing_version_check','captain_financial_relationship_events_operation_id_check',
-        'captain_financial_relationship_events_performed_by_check','captain_financial_relationship_events_revision_check',
-        'captain_financial_relationship_events_terms_digest_check']),
-      ('funding_intents', ARRAY[
-        'funding_intent_actor_domain','funding_intent_recorded_at_domain','funding_intent_relationship_scope','funding_intents_amount_yer_check',
-        'funding_intents_currency_check','funding_intents_evidence_kind_check','funding_intents_intent_id_check',
-        'funding_intents_provider_id_check','funding_intents_provider_reference_check','funding_intents_purpose_check']),
-      ('wallet_funding_journal', ARRAY[
-        'wallet_funding_actor_domain','wallet_funding_role_domain','wallet_funding_fee_domain','wallet_funding_journal_amount_yer_check',
-        'wallet_funding_journal_currency_check','wallet_funding_journal_funding_id_check',
-        'wallet_funding_journal_provider_id_check','wallet_funding_journal_provider_reference_check',
-        'wallet_funding_posted_at_domain','wallet_funding_reversal_provider']),
-      ('store_commercial_agreement_proposals', ARRAY[
-        'commercial_proposal_actor_domain','commercial_proposal_effective_at_domain','commercial_proposal_reason_domain',
-        'store_commercial_agreement_proposals_check','store_commercial_agreement_proposals_collector_check',
-        'store_commercial_agreement_proposals_currency_check','store_commercial_agreement_proposals_fee_model_check',
-        'store_commercial_agreement_proposals_fulfillment_modes_check','store_commercial_agreement_proposals_operation_id_check',
-        'store_commercial_agreement_proposals_store_id_check','store_commercial_agreement_proposals_store_relation_check',
-        'store_commercial_agreement_proposals_version_check']),
-      ('store_commercial_agreement_decisions', ARRAY[
-        'commercial_decision_actor_domain','commercial_decision_reason_domain',
-        'store_commercial_agreement_decisions_decision_check','store_commercial_agreement_decisions_operation_id_check']),
-      ('order_payment_allocations', ARRAY[
-        'order_payment_actor_domain','order_payment_allocations_check','order_payment_allocations_check1',
-        'order_payment_allocations_checkout_id_check','order_payment_allocations_currency_check',
-        'order_payment_allocations_method_check','order_payment_allocations_quote_digest_check',
-        'order_payment_allocations_store_id_check','order_payment_allocations_total_yer_check']),
-      ('order_payment_releases', ARRAY[
-        'order_payment_releases_operation_id_check','order_payment_releases_reason_check'])
-  ),
-  required_not_null(relation, column_names) AS (
-    VALUES
-      ('captain_financial_relationship_events', ARRAY['actor_id','revision','operation_id','action','terms_digest','performed_by','recorded_at']),
-      ('funding_intents', ARRAY['intent_id','actor_id','purpose','evidence_kind','provider_id','provider_reference','amount_yer','currency','recorded_at']),
-      ('wallet_funding_journal', ARRAY['funding_id','actor_id','beneficiary_role','provider_id','provider_reference','amount_yer','provider_fee_yer','currency','posted_at']),
-      ('store_commercial_agreement_proposals', ARRAY['store_id','version','operation_id','store_relation','fee_model','collector','currency','fulfillment_modes','proposed_effective_at','proposed_by_actor','change_reason','recorded_at']),
-      ('store_commercial_agreement_decisions', ARRAY['store_id','version','operation_id','decision','stage','actor_id','reason','recorded_at']),
-      ('order_payment_allocations', ARRAY['checkout_id','actor_id','store_id','quote_digest','method','total_yer','wallet_yer','currency','recorded_at']),
-      ('order_payment_releases', ARRAY['checkout_id','operation_id','reason','recorded_at'])
-  ),
-  required_keys(relation, name, kind, column_names, referenced_relation, referenced_columns) AS (
-    VALUES
-      ('captain_financial_relationship_events','captain_financial_relationship_events_pkey','p',ARRAY['actor_id','revision'],NULL::text,NULL::text[]),
-      ('captain_financial_relationship_events','captain_financial_relationship_events_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('funding_intents','funding_intent_relationship_fk','f',ARRAY['actor_id','relationship_revision'],'captain_financial_relationship_events',ARRAY['actor_id','revision']),
-      ('funding_intents','funding_intents_pkey','p',ARRAY['intent_id'],NULL::text,NULL::text[]),
-      ('funding_intents','funding_intents_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_pkey','p',ARRAY['funding_id'],NULL::text,NULL::text[]),
-      ('wallet_funding_journal','wallet_funding_journal_provider_id_provider_reference_key','u',ARRAY['provider_id','provider_reference'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_key','u',ARRAY['reverses_funding_id'],NULL,NULL),
-      ('wallet_funding_journal','wallet_funding_journal_reverses_funding_id_fkey','f',ARRAY['reverses_funding_id'],'wallet_funding_journal',ARRAY['funding_id']),
-      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_pkey','p',ARRAY['store_id','version'],NULL,NULL),
-      ('store_commercial_agreement_proposals','store_commercial_agreement_proposals_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_pkey','p',ARRAY['store_id','version','stage'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('store_commercial_agreement_decisions','store_commercial_agreement_decisions_store_id_version_fkey','f',ARRAY['store_id','version'],'store_commercial_agreement_proposals',ARRAY['store_id','version']),
-      ('order_payment_allocations','order_payment_allocations_pkey','p',ARRAY['checkout_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_pkey','p',ARRAY['checkout_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_operation_id_key','u',ARRAY['operation_id'],NULL,NULL),
-      ('order_payment_releases','order_payment_releases_checkout_id_fkey','f',ARRAY['checkout_id'],'order_payment_allocations',ARRAY['checkout_id'])
+      ('order_payment_releases','order_payment_releases_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('captain_cod_holds','captain_cod_holds_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('captain_cod_releases','captain_cod_releases_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('captain_cod_collections','captain_cod_collections_immutable','wlt.reject_funding_rewrite()',58,NULL)
   )
 SELECT
   current_database() = 'bthwani_wlt_dev'
@@ -258,18 +281,23 @@ SELECT
   AND NOT has_database_privilege(current_database(), 'CREATE,TEMP,CONNECT WITH GRANT OPTION')
   AND EXISTS (SELECT 1 FROM owner_schema WHERE pg_get_userbyid(nspowner)='bthwani_wlt_owner')
   AND has_schema_privilege('wlt', 'USAGE')
-  AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_namespace WHERE has_schema_privilege(oid,'CREATE'))
-  AND NOT has_schema_privilege('wlt','USAGE WITH GRANT OPTION')
-  AND NOT EXISTS (SELECT 1 FROM acl_drift)
+  -- The database namespace boundary is common to serving and synthetic roles.
+  -- Neither may resolve application objects outside the sole owner schema,
+  -- including through PUBLIC, or create objects in any schema. PostgreSQL's
+  -- native catalog and information schema remain available for admission.
   AND NOT EXISTS (
-    SELECT 1 FROM pg_catalog.pg_attribute col JOIN owner_objects o ON o.oid = col.attrelid
-    CROSS JOIN LATERAL aclexplode(col.attacl) x
-    WHERE col.attnum > 0 AND NOT col.attisdropped AND x.grantee <> a.owner_id
+    SELECT 1 FROM pg_catalog.pg_namespace n
+    CROSS JOIN LATERAL (VALUES (a.runtime_id),(a.sandbox_id)) p(role_id)
+    WHERE pg_catalog.has_schema_privilege(p.role_id,n.oid,'CREATE,USAGE WITH GRANT OPTION')
+       OR (n.nspname NOT IN ('wlt','pg_catalog','information_schema')
+           AND pg_catalog.has_schema_privilege(p.role_id,n.oid,'USAGE'))
   )
+  AND NOT EXISTS (SELECT 1 FROM acl_drift)
+
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_default_acl d
     CROSS JOIN LATERAL aclexplode(d.defaclacl) x
-    WHERE d.defaclrole = a.owner_id AND (d.defaclnamespace = 0 OR d.defaclnamespace = (SELECT oid FROM owner_schema))
+    WHERE d.defaclrole = a.owner_id AND (d.defaclnamespace = 0 OR d.defaclnamespace IN (SELECT oid FROM application_schemas))
       AND x.grantee <> a.owner_id
   )
   AND EXISTS (
@@ -280,6 +308,20 @@ SELECT
     SELECT 1 FROM required_relations r LEFT JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
     WHERE o.oid IS NULL OR (r.readable AND NOT has_table_privilege(a.runtime_id,o.oid,'SELECT'))
   )
+  -- A projection identity and SELECT grant do not establish its financial
+  -- semantics. Bind all public and internal views to their native definitions
+  -- and security options.
+  AND NOT EXISTS (
+    SELECT 1 FROM owner_objects o
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
+    WHERE o.kind='v' AND (
+      pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+        pg_catalog.jsonb_build_array(pg_catalog.pg_get_viewdef(c.oid,false),
+          COALESCE((SELECT array_agg(x ORDER BY x COLLATE "C") FROM unnest(c.reloptions) x),ARRAY[]::text[]))::text,'UTF8')),'hex')
+        IS DISTINCT FROM r.fingerprint
+    )
+  )
   AND NOT EXISTS (
     SELECT 1 FROM required_commands r LEFT JOIN pg_catalog.pg_proc p ON p.oid=to_regprocedure(r.signature)
     WHERE p.oid IS NULL OR (r.executable AND (
@@ -287,6 +329,21 @@ SELECT
       OR NOT has_function_privilege(a.runtime_id,p.oid,'EXECUTE')
     ))
   )
+  -- The admitted relations must not acquire independent write, visibility or
+  -- inheritance paths. Owner-private objects are permitted only when detached
+  -- from the canonical relations.
+  AND NOT EXISTS (
+    SELECT 1 FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    WHERE c.relrowsecurity OR c.relforcerowsecurity
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_policy p WHERE p.polrelid=o.oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhrelid=o.oid OR i.inhparent=o.oid)
+       OR EXISTS (SELECT 1 FROM pg_catalog.pg_rewrite w WHERE w.ev_class=o.oid
+          AND NOT (o.kind='v' AND w.rulename='_RETURN'))
+  )
+  -- Require the complete native user-trigger inventory in both directions.
+  -- Internally generated referential triggers are admitted only through the
+  -- existing baseline foreign-key contract below.
   AND NOT EXISTS (
     SELECT 1 FROM required_triggers r
     WHERE NOT EXISTS (
@@ -301,57 +358,69 @@ SELECT
     )
   )
   AND NOT EXISTS (
-    SELECT 1 FROM required_checks r CROSS JOIN LATERAL unnest(r.names) required(name)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid=c.conrelid
-      WHERE o.relname=r.relation AND o.kind='r'
-        AND c.conname=required.name AND c.contype='c' AND c.conenforced AND c.convalidated
-    )
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM required_not_null r CROSS JOIN LATERAL unnest(r.column_names) required(name)
-    WHERE NOT EXISTS (
-      SELECT 1 FROM owner_objects o
-      JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid
-      JOIN pg_catalog.pg_constraint c ON c.conrelid=o.oid AND c.conkey=ARRAY[a.attnum]
-      WHERE o.relname=r.relation AND o.kind='r' AND a.attname=required.name
-        AND a.attnum>0 AND NOT a.attisdropped AND a.attnotnull
-        AND c.contype='n' AND c.conenforced AND c.convalidated
-    )
-  )
-  AND NOT EXISTS (
-    SELECT 1 FROM required_keys r
-    WHERE NOT EXISTS (
+    SELECT 1 FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_trigger t ON t.tgrelid=o.oid
+    WHERE CASE WHEN t.tgisinternal THEN NOT EXISTS (
       SELECT 1 FROM pg_catalog.pg_constraint c
-      JOIN owner_objects o ON o.oid=c.conrelid
-      JOIN pg_catalog.pg_index i ON i.indexrelid=c.conindid
-      WHERE o.relname=r.relation AND o.kind='r' AND c.conname=r.name
-        AND c.contype::text=r.kind AND c.conenforced AND c.convalidated
-        AND NOT c.condeferrable AND NOT c.condeferred AND NOT c.conperiod
-        AND ARRAY(
-          SELECT a.attname::text FROM unnest(c.conkey) WITH ORDINALITY k(attnum,position)
-          JOIN pg_catalog.pg_attribute a ON a.attrelid=o.oid AND a.attnum=k.attnum
-          WHERE NOT a.attisdropped ORDER BY k.position
-        )=r.column_names
-        AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
-        AND NOT i.indnullsnotdistinct AND i.indpred IS NULL AND i.indexprs IS NULL
-        AND i.indrelid=CASE WHEN r.kind='f' THEN c.confrelid ELSE c.conrelid END
-        AND i.indnkeyatts=cardinality(CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END)
-        AND ARRAY(SELECT unnest(i.indkey::smallint[]))=CASE WHEN r.kind='f' THEN c.confkey ELSE c.conkey END
-        AND (r.kind<>'p' OR i.indisprimary)
-        AND (r.kind<>'f' OR (
-          EXISTS (SELECT 1 FROM owner_objects target WHERE target.oid=c.confrelid
-            AND target.kind='r' AND target.relname=r.referenced_relation)
-          AND ARRAY(
-            SELECT a.attname::text FROM unnest(c.confkey) WITH ORDINALITY k(attnum,position)
-            JOIN pg_catalog.pg_attribute a ON a.attrelid=c.confrelid AND a.attnum=k.attnum
-            WHERE NOT a.attisdropped ORDER BY k.position
-          )=r.referenced_columns
-          AND c.confupdtype='a' AND c.confdeltype='a' AND c.confmatchtype='s'
-          AND (SELECT count(*) FROM pg_catalog.pg_trigger t WHERE t.tgconstraint=c.oid
-            AND t.tgisinternal AND t.tgenabled IN ('O','A'))=4
-        ))
-    )
+      JOIN owner_objects origin ON origin.oid=c.conrelid
+      JOIN required_relations baseline ON baseline.name=origin.relname AND baseline.kind=origin.kind
+      WHERE c.oid=t.tgconstraint AND c.contype='f' AND origin.kind='r'
+        AND t.tgrelid IN (c.conrelid,c.confrelid)
+    ) ELSE NOT EXISTS (
+      SELECT 1 FROM required_triggers baseline WHERE baseline.relation=o.relname AND baseline.name=t.tgname
+    ) END
+  )
+
+  -- Native definitions, not just the expected names and enabled status.
+  AND pg_catalog.current_setting('server_version_num')::integer / 10000 = 18
+  AND (
+    SELECT pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+      pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+        o.relname,c.relpersistence,am.amname,c.relreplident,
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          col.attname,pg_catalog.format_type(col.atttypid,col.atttypmod),
+          CASE WHEN col.attcollation=0 THEN NULL ELSE col.attcollation::regcollation::text END,
+          col.attnotnull,col.attidentity,col.attgenerated,
+          pg_catalog.pg_get_expr(d.adbin,d.adrelid,false)
+        ) ORDER BY col.attnum)
+         FROM pg_catalog.pg_attribute col
+         LEFT JOIN pg_catalog.pg_attrdef d ON d.adrelid=col.attrelid AND d.adnum=col.attnum
+         WHERE col.attrelid=o.oid AND col.attnum>0 AND NOT col.attisdropped),
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          k.conname,k.contype,pg_catalog.pg_get_constraintdef(k.oid,false),
+          k.conenforced,k.convalidated,k.condeferrable,k.condeferred,k.connoinherit,k.conperiod,
+          CASE WHEN k.conindid=0 THEN NULL ELSE k.conindid::regclass::text END
+        ) ORDER BY k.conname COLLATE "C")
+         FROM pg_catalog.pg_constraint k WHERE k.conrelid=o.oid),
+        (SELECT pg_catalog.jsonb_agg(pg_catalog.jsonb_build_array(
+          ic.relname,pg_catalog.pg_get_indexdef(i.indexrelid,0,false),
+          i.indisunique,i.indisprimary,i.indisexclusion,i.indimmediate,
+          i.indisvalid,i.indisready,i.indislive,i.indnullsnotdistinct
+        ) ORDER BY ic.relname COLLATE "C")
+         FROM pg_catalog.pg_index i JOIN pg_catalog.pg_class ic ON ic.oid=i.indexrelid
+         WHERE i.indrelid=o.oid)
+      ) ORDER BY o.relname COLLATE "C")::text,'UTF8')),'hex')
+    FROM required_relations r JOIN owner_objects o ON o.relname=r.name AND o.kind=r.kind
+    JOIN pg_catalog.pg_class c ON c.oid=o.oid
+    JOIN pg_catalog.pg_am am ON am.oid=c.relam
+    WHERE r.kind='r'
+  ) = '` + ownerTableCatalogFingerprint + `'
+  AND NOT EXISTS (
+    SELECT 1 FROM routine_contract r
+    LEFT JOIN owner_routines p ON p.oid=to_regprocedure(r.signature)
+    WHERE (p.oid IS NULL AND NOT r.sandbox)
+       OR (p.oid IS NOT NULL AND pg_catalog.encode(pg_catalog.sha256(pg_catalog.convert_to(
+           pg_catalog.replace(pg_catalog.pg_get_functiondef(p.oid),E'\r\n',E'\n'),'UTF8')),'hex') IS DISTINCT FROM r.fingerprint)
+  )
+  -- The table fingerprint binds the exact foreign-key definitions and indexes.
+  -- Verify that the native referential enforcement triggers are effective.
+  AND NOT EXISTS (
+    SELECT 1 FROM pg_catalog.pg_constraint k JOIN owner_objects o ON o.oid=k.conrelid
+    JOIN required_relations r ON r.name=o.relname AND r.kind=o.kind
+    WHERE k.contype='f' AND (
+      SELECT count(*) FROM pg_catalog.pg_trigger t
+      WHERE t.tgconstraint=k.oid AND t.tgisinternal AND t.tgenabled IN ('O','A')
+    )<>4
   )
   AND NOT EXISTS (
     SELECT 1 FROM pg_catalog.pg_constraint c JOIN owner_objects o ON o.oid = c.conrelid

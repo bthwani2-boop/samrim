@@ -325,7 +325,7 @@ func TestRequiredCommandFieldsBeforeOwner(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	policy, _ := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies"}, policySource)
+	policy, _ := policies.MountStoreRegistrationPolicyRoutes(http.NewServeMux(), fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}, permission: "platform_policies", additionalPermission: "merchant"}, policySource)
 	count := 0
 	service, _ := NewAvailabilityService(fakeIdentity{actor: identityaccess.VerifiedActor{Subject: "merchant-a", Role: identityaccess.MerchantRole}}, fakeGrant{}, fakePolicy{}, fakeRepo{&count})
 	availability, _ := MountAvailabilityRoutes(http.NewServeMux(), service)

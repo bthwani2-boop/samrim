@@ -5,17 +5,17 @@ export const identityOperatorPermissions = Object.freeze([
   "operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies",
 ] as const);
 export type IdentityOperatorPermission = (typeof identityOperatorPermissions)[number];
-export type OperatorPermissionRevision = {
+export type OperatorPermissionRevision = Readonly<{
   permission: IdentityOperatorPermission;
   state: "ACTIVE" | "REVOKED";
   version: number;
-};
-export type OperatorPermissionChange = {
+}>;
+export type OperatorPermissionChange = Readonly<{
   state: OperatorPermissionRevision["state"];
   expectedVersion: number;
   operationId: string;
   reason: string;
-};
+}>;
 
 /** Match the Identity Go owner: Unicode scalar count and Unicode White_Space,
  * not ECMAScript trim (which differs for NEL and BOM). Never replace malformed
@@ -67,14 +67,15 @@ export function parseOperatorPermissionChange(body: unknown,targetActorId:string
   return Object.freeze({ permission, state: input.state, version: input.expectedVersion + 1 });
 }
 
-export function parseOperatorPermissionReview(body:unknown,targetActorId:string):OperatorPermissionRevision[] {
+export function parseOperatorPermissionReview(body: unknown, targetActorId: string): readonly OperatorPermissionRevision[] {
   const envelope = captureJsonRecord(body, ["targetActorId", "permissions"]);
   const permissions = captureJsonArray(envelope?.permissions, identityOperatorPermissions.length);
   if (!envelope || envelope.targetActorId !== targetActorId || !permissions) {
     throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
   }
   const seen = new Set<IdentityOperatorPermission>();
-  return permissions.map(row => {
+  const revisions: OperatorPermissionRevision[] = [];
+  for (const row of permissions) {
     const record = captureJsonRecord(row, ["permission", "state", "version"]);
     const permission = identityOperatorPermissions.find(item => item === record?.permission);
     if (!record || !permission || seen.has(permission) ||
@@ -83,6 +84,8 @@ export function parseOperatorPermissionReview(body:unknown,targetActorId:string)
       throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
     }
     seen.add(permission);
-    return Object.freeze({ permission, state: record.state, version: record.version });
-  });
+    revisions.push(Object.freeze({ permission, state: record.state, version: record.version }));
+  }
+  // Membership and order are part of the admitted evidence, not mutable UI state.
+  return Object.freeze(revisions);
 }

@@ -10,6 +10,10 @@ const hidden: View = Object.freeze({ state: "hidden" });
 const timeoutMs = 8000;
 type Read = (actorId: string, storeId: string, signal: AbortSignal, session?: MerchantSession) => Promise<{ value: CommercialAgreementReview; expiresAt: number }>;
 type Request = { controller: AbortController; deadline: HttpDeadline; timer: ReturnType<typeof setTimeout>; timeoutView: View };
+type Outcome =
+  | { kind: "review"; review: CommercialAgreementReview; expiresAt: number; now: () => number }
+  | { kind: "failure"; view: View }
+  | { kind: "reload" };
 type Submit = (actorId: string, storeId: string, draft: DecisionDraft, signal: AbortSignal, admitted: () => boolean, session?: MerchantSession) => Promise<void>;
 
 export function createCommercialAgreementController(actorId: string, storeId: string, read: Read, submit?: Submit) {
@@ -67,29 +71,41 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     reviewTimer = setTimeout(elapsed, Math.min(Math.max(0, Math.ceil(expiry - now())), 2_147_483_647));
   }
   function retire(request: Request) {
+    if (active !== request) return null;
+    const owner = binding, originalVisit = visit, previous = view;
     active = null;
     clearTimeout(request.timer);
+    return () => binding === owner && visit === originalVisit && active === null && view === previous;
   }
   function conceal() {
-    clearReview();
     const request = active;
     if (request) retire(request);
+    clearReview();
     try {
       if (view !== hidden) publish(hidden);
     } finally {
       request?.controller.abort();
     }
   }
-  function expired(request: Request) {
-    if (active !== request) return;
-    const owned = binding;
-    const previous = view;
-    retire(request);
+  function unavailable(request: Request, owns: () => boolean, discardReview = false) {
     request.controller.abort();
-    // Abort listeners may synchronously replace the binding or request.
-    if (binding === owned && view === previous && !active) {
-      publish(admitted() ? request.timeoutView : hidden);
+    // Abort may synchronously replace the binding, visit or request.
+    if (!owns()) return;
+    if (discardReview) clearReview();
+    if (!owns()) return;
+    if (!admitted()) {
+      conceal();
+    } else if (!reviewCurrent()) {
+      const owner = binding;
+      conceal();
+      if (binding === owner && admitted() && view === hidden && !active) void load();
+    } else if (owns()) {
+      publish(request.timeoutView);
     }
+  }
+  function expired(request: Request) {
+    const owns = retire(request);
+    if (owns) unavailable(request, owns);
   }
 
   // An operation must retain its actual generation, authority and elapsed
@@ -118,6 +134,38 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     return request;
   }
 
+  // A response, refusal or command acknowledgement is only a candidate
+  // outcome until the original request is retired and its admission rechecked.
+  // Timer installation and cleanup cannot extend either financial receipt.
+  function settle(request: Request, outcome: Outcome) {
+    if (!admit(request)) return;
+    const owns = retire(request);
+    if (!owns) return;
+    const current = () => owns() && !request.controller.signal.aborted &&
+      admitted() && reviewCurrent() && request.deadline.remaining() > 0 && owns();
+    if (!current()) {
+      unavailable(request, owns);
+      return;
+    }
+    if (outcome.kind === "review") {
+      const { expiresAt, now, review } = outcome;
+      if (!(expiresAt > now())) {
+        unavailable(request, owns, true);
+        return;
+      }
+      scheduleReview(expiresAt, now);
+      if (!current() || !(expiresAt > now()) || !owns()) {
+        unavailable(request, owns, true);
+        return;
+      }
+      publish({ state: "ready", review });
+    } else if (outcome.kind === "reload") {
+      void load();
+    } else {
+      publish(outcome.view);
+    }
+  }
+
   async function load() {
     if (!admitted() || active) return;
     const session = binding?.source.getSnapshot().session;
@@ -126,6 +174,7 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     const now = identitySessionClock(session);
     clearReview();
     const request = begin({ state: "error" });
+    let outcome: Outcome;
     try {
       publish({ state: "loading" });
       if (!admit(request)) return;
@@ -134,21 +183,17 @@ export function createCommercialAgreementController(actorId: string, storeId: st
       const current = binding?.source.getSnapshot().session;
       const currentExpiry = current ? identitySessionExpiryMilliseconds(current.sessionExpiresAt) : null;
       const expiresAt = Math.min(initialExpiry, receipt.expiresAt, currentExpiry ?? 0);
-      if (!Number.isFinite(receipt.expiresAt) || expiresAt <= now()) throw new Error("Agreement receipt expired");
+      if (!Number.isSafeInteger(receipt.expiresAt) || !(expiresAt > now())) throw new Error("Agreement receipt expired");
       const review = parseCommercialAgreementReview(receipt.value, storeId);
       if (review.proposal) {
         Object.freeze(review.proposal.fulfillmentModes);
         Object.freeze(review.proposal);
       }
-      if (!admit(request)) return;
-      retire(request);
-      scheduleReview(expiresAt, now);
-      publish({ state: "ready", review: Object.freeze(review) });
+      outcome = { kind: "review", review: Object.freeze(review), expiresAt, now };
     } catch {
-      if (!admit(request)) return;
-      retire(request);
-      publish({ state: "error" });
+      outcome = { kind: "failure", view: { state: "error" } };
     }
+    settle(request, outcome);
   }
 
   async function decide(expected: View, decision: MerchantDecision["decision"], reason: string) {
@@ -157,21 +202,19 @@ export function createCommercialAgreementController(actorId: string, storeId: st
     if (proposal?.reviewState !== "AWAITING_MERCHANT_CONSENT") return;
     const status = (value: DecisionStatus): View => ({ state: "ready", review: expected.review, decision: value });
     const request = begin(status("uncertain"));
+    let outcome: Outcome;
     try {
       publish(status("sending"));
       if (!admit(request)) return;
       await submit(actorId, storeId, { decision, reason, version: proposal.version, proposalOperationId: proposal.operationId },
         request.controller.signal, () => admit(request), binding?.source.getSnapshot().session ?? undefined);
-      if (!admit(request)) return;
-      retire(request);
-      void load();
+      outcome = { kind: "reload" };
     } catch (error) {
-      if (!admit(request)) return;
-      retire(request);
       const result = error instanceof WltDecisionError && error.outcome !== "UNCONFIRMED"
         ? error.status === 400 ? "invalid" : "rejected" : "uncertain";
-      publish(status(result));
+      outcome = { kind: "failure", view: status(result) };
     }
+    settle(request, outcome);
   }
 
   function bindWorkspace(source: MerchantWorkspaceAccess) {

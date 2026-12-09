@@ -28,9 +28,22 @@ CREATE TABLE __SCHEMA__.employee_registration_audit (
         REFERENCES __SCHEMA__.employees(employer_kind, employer_id, id) ON DELETE RESTRICT
 );
 
+-- Registration and its immutable evidence are one durable fact. The existing
+-- audit foreign key binds the employer; its unique employee ID permits exactly
+-- one event. Check the reverse reference at commit so the owner can insert
+-- the employee, then its audit, within the same transaction.
+ALTER TABLE __SCHEMA__.employees
+ADD CONSTRAINT employee_requires_registration_audit
+FOREIGN KEY (id) REFERENCES __SCHEMA__.employee_registration_audit(employee_id)
+DEFERRABLE INITIALLY DEFERRED;
+
 CREATE TRIGGER trg_employee_registration_audit_immutable
 BEFORE UPDATE OR DELETE ON __SCHEMA__.employee_registration_audit
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
+
+CREATE TRIGGER trg_employee_registration_audit_no_truncate
+BEFORE TRUNCATE ON __SCHEMA__.employee_registration_audit
+FOR EACH STATEMENT EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 
 -- A profile correction has exactly one immutable event for its resulting
 -- version. Employment dates, employer, Identity and financial facts are not

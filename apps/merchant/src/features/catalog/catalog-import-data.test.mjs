@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { csvPreviewByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data.ts";
+import { catalogImportByteLimit, previewCatalogCsv, readCatalogCsv, reviewCatalogImportRows } from "./catalog-import-data.ts";
 
 const header = "name,price_yer,stock_units\n";
 const catalogOffer = (id, name, extra = {}) => ({
@@ -46,7 +46,7 @@ test("bounded file reader preserves UTF-8, rejects inconsistent size and never r
   assert.equal(withBom.source, `\uFEFF${csv}`);
   assert.deepEqual(withBom.bytes,bom);
   await assert.rejects(readCatalogCsv(new Blob([new Uint8Array([0xff])]), signal), /CSV_FORMAT/);
-  await assert.rejects(readCatalogCsv({ size: csvPreviewByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
+  await assert.rejects(readCatalogCsv({ size: catalogImportByteLimit + 1, stream() { assert.fail("oversized read"); } }, signal), /CSV_LIMIT/);
   for (const [size, data, pattern] of [[1, [1,2], /CSV_LIMIT/], [2,[1],/CSV_FORMAT/]]) {
     await assert.rejects(readCatalogCsv({size, stream: () => new ReadableStream({start(c) {
       c.enqueue(new Uint8Array(data)); c.close();
@@ -231,7 +231,7 @@ test("manifest preserves bounded invalid-row diagnostics without granting edit t
     { row: 8, name: "سكر", priceYer: "100", stockUnits: "2", reason: "owner-review" },
   ];
   const digest = "a".repeat(64);
-  const manifest = buildImportManifest(rows, digest, new Set([2, 3, 4, 5, 6, 8]));
+  const manifest = buildImportManifest(rows, digest, new Set([2, 3, 4, 5, 6]));
   assert.deepEqual(manifest, {
     sourceSha256: digest,
     rows: [
@@ -379,4 +379,19 @@ test("raw name boundary uses UTF-8 bytes and retains valid source spelling", asy
   const malformed = buildImportManifest([{ row: 2, name: "\ud800", priceYer: "1", stockUnits: "0", reason: "invalid" }], "a".repeat(64), new Set());
   assert.equal(malformed.rows[0].name, "");
   assert.equal(validMerchantCatalogImportChange(malformed), true);
+});
+
+test("only an explicitly selected unmatched row can create a Store draft", async () => {
+  const { buildImportManifest } = await import("./catalog-import-data.ts");
+  const rows = previewCatalogCsv(header + "New item,50,0");
+  const reviewed = await reviewCatalogImportRows(rows, "merchant-a", "store-a",
+    new AbortController().signal, async () => ({ actorId: "merchant-a", storeId: "store-a", items: [] }));
+  assert.deepEqual(buildImportManifest(reviewed, "a".repeat(64), new Set()).rows[0],
+    { row: 2, name: "New item", priceYer: "50", stockUnits: "0" });
+  assert.deepEqual(buildImportManifest(reviewed, "a".repeat(64), new Set([2])).rows[0],
+    { row: 2, name: "New item", priceYer: "50", stockUnits: "0", createDraft: true });
+
+  const observedExisting = await reviewCatalogImportRows(rows, "merchant-a", "store-a",
+    new AbortController().signal, async () => ({ actorId: "merchant-a", storeId: "store-a", items: [catalogOffer("of-existing", "New item")] }));
+  assert.equal("createDraft" in buildImportManifest(observedExisting, "a".repeat(64), new Set([2])).rows[0], false);
 });

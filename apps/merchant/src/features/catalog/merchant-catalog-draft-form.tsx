@@ -1,10 +1,10 @@
 import { type MerchantCatalogDraftChange, type MerchantCatalogDraftEditChange, type MerchantCatalogOffer, type MerchantSharedCatalogVariant, type MerchantSharedOfferChange, normalizeMerchantCatalogDraftName, prepareMerchantSharedOffer, validMerchantCatalogDraft, validMerchantCatalogDraftEdit } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as merchantCommandStorage } from "@bthwani/expo-experience/recovery-storage";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
-import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { canSettleDraftConflict, type DraftAttempt, type DraftMode, draftRecoveryPayload, draftRecoveryScope, parseDraftAttempt, sameDraftAttempt } from "./catalog-command-recovery";
 import { submitMerchantCatalogDraft, submitMerchantCatalogDraftEdit, submitMerchantSharedOffer } from "./catalog-transport";
 import MerchantSharedCatalogPicker from "./merchant-shared-catalog-picker";

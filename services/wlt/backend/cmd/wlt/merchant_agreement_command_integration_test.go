@@ -262,7 +262,7 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 	readWallet(t, ctx, server.URL, merchant, path+"?actorId=wallet-two", http.StatusBadRequest)
 
 	// Ownership changes after initial verified DSH/Identity observation, while
-	// the real WLT reader is blocked acquiring the PostgreSQL projection lock.
+	// the real WLT reader is blocked acquiring the PostgreSQL admission lock.
 	lock, err := owner.BeginTx(ctx, nil)
 	if err != nil {
 		t.Fatal(err)
@@ -271,7 +271,7 @@ func verifyMerchantAgreementReadAuthority(t *testing.T, ctx context.Context, own
 	if _, err := lock.ExecContext(ctx, "LOCK TABLE wlt.store_commercial_agreement_proposals IN ACCESS EXCLUSIVE MODE"); err != nil {
 		t.Fatal(err)
 	}
-	pending := blockedWalletOperation(t, ctx, reader, lock, "wlt.latest_commercial_agreement_reviews", func(operationCtx context.Context) *httptest.ResponseRecorder {
+	pending := blockedWalletReadAdmission(t, ctx, reader, lock, func(operationCtx context.Context) *httptest.ResponseRecorder {
 		request := httptest.NewRequestWithContext(operationCtx, http.MethodGet, path, nil)
 		request.Header.Set("Authorization", "Bearer "+merchant)
 		rec := httptest.NewRecorder()

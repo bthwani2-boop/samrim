@@ -13,19 +13,19 @@ function employeeFactory(storeId: string) {
 export async function readEmployees(actorId: string, storeId: string, signal: AbortSignal, cursor?: string, endState?: EmployeeEndState, session?: MerchantSession) {
   requireScope(actorId, storeId, signal);
   if ((cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) throw new DshPublicError(400, "EMPLOYEE_QUERY_INVALID");
-  return (await executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
+  return executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
     owner => owner.list(signal, cursor, endState),
-    (bearer, origin) => listMerchantEmployees(origin, bearer, storeId, cursor, signal, endState))).value;
+    (bearer, origin) => listMerchantEmployees(origin, bearer, storeId, cursor, signal, endState));
 }
 export async function readEmployeeDetail(actorId: string, storeId: string, id: string, signal: AbortSignal, session?: MerchantSession) {
   requireScope(actorId, storeId, signal, id);
-  return (await executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
+  return executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
     (owner, current) => owner.detailWithAudit(id, signal, current), async (bearer, origin, current) => {
     const employee = await getMerchantEmployee(origin, bearer, storeId, id, signal);
     current();
     const audit = await getMerchantEmployeeRegistrationAudit(origin, bearer, storeId, id, signal);
     return { employee, audit };
-  })).value;
+  });
 }
 export async function saveEmployee(actorId: string, storeId: string, input: EmployeeRegistration, signal: AbortSignal, session?: MerchantSession) {
   requireScope(actorId, storeId, signal);
@@ -37,9 +37,9 @@ export async function saveEmployee(actorId: string, storeId: string, input: Empl
 export async function readEmployeeHistory(actorId: string, storeId: string, id: string, signal: AbortSignal, beforeVersion?: number, session?: MerchantSession) {
   requireScope(actorId, storeId, signal, id);
   if (beforeVersion !== undefined && (!Number.isSafeInteger(beforeVersion) || beforeVersion < 2)) throw new DshPublicError(400, "EMPLOYEE_QUERY_INVALID");
-  return (await executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
+  return executeMerchantDshOperation(actorId, signal, session, false, employeeFactory(storeId),
     owner => owner.history(id, signal, beforeVersion),
-    (bearer, origin) => listMerchantEmployeeProfileChanges(origin, bearer, storeId, id, beforeVersion, signal))).value;
+    (bearer, origin) => listMerchantEmployeeProfileChanges(origin, bearer, storeId, id, beforeVersion, signal));
 }
 export async function correctEmployeeProfile(actorId: string, storeId: string, id: string, input: EmployeeProfileChange, signal: AbortSignal, session?: MerchantSession) {
   requireScope(actorId, storeId, signal, id);

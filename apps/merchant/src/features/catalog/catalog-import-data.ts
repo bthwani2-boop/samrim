@@ -1,21 +1,21 @@
 import { type MerchantCatalogImportChange, type MerchantCatalogOffer, validMerchantCatalogDraft, validMerchantCatalogImportChange } from "@bthwani/dsh";
 import { type CatalogReader, collectMerchantCatalogOffers } from "./catalog-read.ts";
 
-// Local CSV preflight is not DSH import admission or identity resolution.
-export const csvPreviewByteLimit = 8 * 1024 * 1024;
+// Local file preflight is not DSH import admission or identity resolution.
+export const catalogImportByteLimit = 8 * 1024 * 1024;
 const rowLimit = 5000;
 
-export async function readCatalogCsv(
+export async function readCatalogFileBytes(
   file: Pick<Blob, "size" | "stream">,
   signal: AbortSignal,
   checkpoint?: () => void,
-): Promise<{ source: string; bytes: Uint8Array<ArrayBuffer> }> {
+): Promise<{ bytes: Uint8Array<ArrayBuffer> }> {
   const current = () => {
     signal.throwIfAborted();
     checkpoint?.();
   };
   const size = file.size;
-  if (!Number.isSafeInteger(size) || size <= 0 || size > csvPreviewByteLimit) {
+  if (!Number.isSafeInteger(size) || size <= 0 || size > catalogImportByteLimit) {
     throw new Error("CSV_LIMIT");
   }
   current();
@@ -47,16 +47,8 @@ export async function readCatalogCsv(
       offset += chunk.value.byteLength;
     }
     if (offset !== size) throw new Error("CSV_FORMAT");
-    let source: string;
-    try {
-      // Preserve the decoded code points and original bytes. CSV framing,
-      // including its single optional leading BOM, belongs to the parser.
-      source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
-    } catch {
-      throw new Error("CSV_FORMAT");
-    }
     current();
-    return { source, bytes };
+    return { bytes };
   } finally {
     signal.removeEventListener("abort", cancel);
     cancel();
@@ -64,13 +56,36 @@ export async function readCatalogCsv(
   }
 }
 
+export function decodeCatalogCsvBytes(bytes: Uint8Array): string {
+  let source: string;
+  try {
+    // Preserve decoded code points and original bytes. CSV framing, including
+    // its single optional leading BOM, belongs to the CSV parser.
+    source = new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    throw new Error("CSV_FORMAT");
+  }
+  return source;
+}
+
+export async function readCatalogCsv(
+  file: Pick<Blob, "size" | "stream">,
+  signal: AbortSignal,
+  checkpoint?: () => void,
+): Promise<{ source: string; bytes: Uint8Array<ArrayBuffer> }> {
+  const { bytes } = await readCatalogFileBytes(file, signal, checkpoint);
+  return { source: decodeCatalogCsvBytes(bytes), bytes };
+}
+
 type StoreNameMatch = Readonly<{ count: number; priceYer?: string; stockUnits?: number; published?: boolean }>;
-type PreviewRow = Readonly<{
+export type CatalogImportPreviewRow = Readonly<{
   row: number; name: string; priceYer: string; stockUnits: string;
   reason: "invalid" | "duplicate-name" | "owner-review" | "existing-store-name";
   match?: StoreNameMatch;
   editableDraft?: MerchantCatalogOffer;
 }>;
+type PreviewRow = CatalogImportPreviewRow;
+export type CatalogImportRecord = Readonly<{ row: number; cells: readonly string[] }>;
 
 export function trimCatalogLookupName(name: string): string {
   // DSH looks up names with PostgreSQL btrim, which removes only spaces.
@@ -82,7 +97,7 @@ export function catalogImportNameKey(name: string): string {
 }
 
 export function previewCatalogCsv(input: string): PreviewRow[] {
-  if (input.length > csvPreviewByteLimit) throw new Error("CSV_LIMIT");
+  if (input.length > catalogImportByteLimit) throw new Error("CSV_LIMIT");
   if (input.includes("\u0000")) throw new Error("CSV_FORMAT");
 
   const rows: string[][] = [];
@@ -141,13 +156,20 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
     throw new Error("CSV_HEADER");
   }
 
+  const records = rows.slice(1).map((cells, i) => ({ row: i + 2, cells }));
+  return previewCatalogRecords(records);
+}
+
+export function previewCatalogRecords(records: readonly CatalogImportRecord[]): CatalogImportPreviewRow[] {
+  if (records.length > rowLimit) throw new Error("CSV_LIMIT");
   const names = new Map<string, number>();
-  const records = rows.slice(1);
-  for (const [name = ""] of records) {
+  for (const { cells } of records) {
+    const [name = ""] = cells;
     const key = catalogImportNameKey(name);
     if (key) names.set(key, (names.get(key) ?? 0) + 1);
   }
-  return records.map(([rawName = "", rawPrice = "", rawStock = ""], i) => {
+  return records.map(({ row, cells }) => {
+    const [rawName = "", rawPrice = "", rawStock = ""] = cells;
     const name = trimCatalogLookupName(rawName);
     const priceYer = rawPrice.trim();
     const stockUnits = rawStock.trim();
@@ -156,14 +178,14 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
     // both representations before allowing an owner comparison. Use the
     // canonical SDK manifest validator on a one-row preflight envelope;
     // its placeholder digest and row position are never submitted.
-    const valid = records[i]?.length === 3 && /^[0-9]{1,10}$/.test(stockUnits) &&
+    const valid = cells.length === 3 && /^[0-9]{1,10}$/.test(stockUnits) &&
       validMerchantCatalogDraft({
         operationId: "preview-draft-0001", name, priceYer, stockUnits: Number(stockUnits),
       }) && validMerchantCatalogImportChange({
         sourceSha256: "0".repeat(64), rows: [{ row: 2, name, priceYer, stockUnits }],
       });
     const duplicate = (names.get(catalogImportNameKey(name)) ?? 0) > 1;
-    return { row: i + 2, name, priceYer, stockUnits,
+    return { row, name, priceYer, stockUnits,
       reason: !valid ? "invalid" : duplicate ? "duplicate-name" : "owner-review" };
   });
 }
@@ -172,9 +194,15 @@ export function previewCatalogCsv(input: string): PreviewRow[] {
 // current mounted Store review. Owner observations must never become source.
 export function createCatalogImportSource(input: string, sourceSha256: string) {
   if (!/^[a-f0-9]{64}$/.test(sourceSha256)) throw new Error("CSV_FORMAT");
+  return createCatalogImportSourceFromRows(previewCatalogCsv(input), sourceSha256);
+}
+
+export function createCatalogImportSourceFromRows(rows: readonly CatalogImportPreviewRow[], sourceSha256: string) {
+  if (!/^[a-f0-9]{64}$/.test(sourceSha256)) throw new Error("CSV_FORMAT");
+  if (rows.length > rowLimit) throw new Error("CSV_LIMIT");
   return Object.freeze({
     sourceSha256,
-    rows: Object.freeze(previewCatalogCsv(input).map(row => Object.freeze(row))),
+    rows: Object.freeze(rows.map(row => Object.freeze(row))),
   });
 }
 
@@ -223,7 +251,8 @@ export function buildImportManifest(
       }
       const draft = row.editableDraft;
       return { row: row.row, name: row.name, priceYer: row.priceYer, stockUnits: row.stockUnits,
-        ...(draft && selected.has(row.row) ? { offerId: draft.id, expectedVersion: draft.draftVersion } : {}) };
+        ...(draft && selected.has(row.row) ? { offerId: draft.id, expectedVersion: draft.draftVersion } :
+          !draft && !row.match && row.reason === "owner-review" && selected.has(row.row) ? { createDraft: true as const } : {}) };
     }),
   };
 }

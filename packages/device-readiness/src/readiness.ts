@@ -1,10 +1,9 @@
-import { createHttpDeadline } from "@bthwani/http-json";
+import { createHttpDeadline, type HttpDeadline } from "@bthwani/http-json";
 
 type Idle = Readonly<{ kind: "checking" }> | Readonly<{ kind: "opening" }>;
 type Failed = Readonly<{ kind: "unavailable" }> | Readonly<{ kind: "settings-failed" }>;
 type Ready = Readonly<{ kind: "ready" }>;
 export type Reading<R extends Ready> = Idle | Failed | R;
-type Scope = { active: boolean; revision: number; cancelRead: (() => void) | null };
 
 type ReadinessPort<R extends Ready> = Readonly<{
   supported: boolean;
@@ -13,117 +12,180 @@ type ReadinessPort<R extends Ready> = Readonly<{
   read: () => Promise<R>;
   command: (reading: Reading<R>) => (() => Promise<unknown>) | null;
 }>;
-
+type Binding = Readonly<{ admit: () => boolean }>;
+type Visit = Readonly<{ binding: Binding }>;
+type ReadAttempt = {
+  visit: Visit;
+  deadline?: HttpDeadline;
+  timer?: ReturnType<typeof setTimeout>;
+  resolve: () => void;
+};
+type NativeCommand = Readonly<{ visit: Visit }>;
 const readDeadlineMs = 20_000;
 
-/** Scope owns permission facts; only an admitted native command owns its exclusive slot. */
+/** A foreground generation owns permission facts and their read attempt.
+ * A dispatched native dialog retains its exclusive slot across generations;
+ * its outcome never supplies permission facts to another generation. */
 export function createReadiness<R extends Ready>(port: ReadinessPort<R>) {
   const initial = Object.freeze({ kind: "checking" } as const);
   let reading: Reading<R> = initial;
-  let current: Scope | null = null;
-  let pending = false;
+  let binding: Binding | null = null;
+  let visit: Visit | null = null;
+  let attempt: ReadAttempt | null = null;
+  let pending: NativeCommand | null = null;
   const listeners = new Set<() => void>();
 
+  function notify() {
+    for (const listener of listeners) listener();
+  }
   function publish(next: Reading<R>) {
     if ((next.kind === "checking" || next.kind === "opening") && reading.kind === next.kind) return;
     reading = Object.freeze(next);
-    for (const notify of listeners) notify();
+    notify();
+  }
+  function owns(expected: Visit) {
+    return visit === expected && binding === expected.binding;
+  }
+  function visible(expected: Visit) {
+    return owns(expected) && expected.binding.admit() && owns(expected);
+  }
+  function withdraw() {
+    const retired = attempt;
+    visit = null;
+    attempt = null;
+    const changed = reading !== initial;
+    reading = initial;
+    try {
+      if (retired) clearTimeout(retired.timer);
+    } finally {
+      retired?.resolve();
+      if (changed && visit === null) notify();
+    }
+  }
+  function admitted(expected: Visit) {
+    if (visible(expected)) return true;
+    if (owns(expected)) withdraw();
+    return false;
   }
 
-  async function read(scope: Scope) {
-    if (current !== scope || !scope.active || pending || scope.cancelRead) return;
+  function read(expected: Visit) {
+    if (!admitted(expected) || pending || attempt) return;
     return new Promise<void>(resolve => {
-      const deadline = createHttpDeadline(readDeadlineMs);
-      const finish = (next: Reading<R> | null) => {
-        if (scope.cancelRead !== cancel) return;
-        scope.cancelRead = null;
-        clearTimeout(timer);
-        // Timer delivery may lag behind native completion. Elapsed time, not
-        // the timer callback, determines whether the receipt remains admissible.
-        if (next !== null) publish(deadline.remaining() > 0 ? next : { kind: "unavailable" });
-        resolve();
-      };
-      const cancel = () => finish(null);
-      const timer = setTimeout(() => finish({ kind: "unavailable" }), readDeadlineMs);
-      scope.cancelRead = cancel;
-      publish(initial);
-      // Publishing may synchronously retire the scope. Never start a retired read.
-      if (scope.cancelRead === cancel) {
-        if (deadline.remaining() <= 0) finish({ kind: "unavailable" });
-        else void port.read().then(finish, () => finish({ kind: "unavailable" }));
+      const request: ReadAttempt = { visit: expected, resolve };
+      attempt = request;
+
+      function current() {
+        return attempt === request && admitted(expected) && attempt === request;
+      }
+      function finish(candidate: Reading<R>) {
+        if (attempt !== request) return;
+        // Retire the exact slot before cleanup, then admit only the original
+        // generation and presentation after the final monotonic observation.
+        const previous = reading;
+        attempt = null;
+        const stillOwned = () => owns(expected) && attempt === null && pending === null && reading === previous;
+        try {
+          clearTimeout(request.timer);
+          if (!stillOwned() || !admitted(expected) || !stillOwned()) return;
+          const timely = (request.deadline?.remaining() ?? 0) > 0;
+          if (!stillOwned() || !admitted(expected) || !stillOwned()) return;
+          publish(timely ? candidate : { kind: "unavailable" });
+        } finally {
+          request.resolve();
+        }
+      }
+
+      try {
+        request.deadline = createHttpDeadline(readDeadlineMs);
+        if (!current()) return;
+        const timer = setTimeout(() => finish({ kind: "unavailable" }), readDeadlineMs);
+        if (attempt !== request) { clearTimeout(timer); return; }
+        request.timer = timer;
+        publish(initial);
+        if (!current()) return;
+        const timely = request.deadline.remaining() > 0;
+        if (!current()) return;
+        if (!timely) { finish({ kind: "unavailable" }); return; }
+        void port.read().then(finish, () => finish({ kind: "unavailable" }));
+      } catch {
+        finish({ kind: "unavailable" });
       }
     });
   }
 
-  function focus(active: boolean) {
-    current?.cancelRead?.();
-    const scope: Scope = { active: port.supported && active, revision: 0, cancelRead: null };
-    current = scope;
-    publish(scope.active && pending ? port.busy : initial);
-    if (scope.active) void read(scope);
+  function activate(owner: Binding) {
+    if (binding !== owner || visit || !port.supported || !owner.admit() || binding !== owner || visit) return;
+    const next: Visit = { binding: owner };
+    visit = next;
+    publish(pending ? port.busy : initial);
+    if (owns(next)) void read(next);
+  }
+
+  function focus(active: boolean, admit: () => boolean) {
+    const owner: Binding = { admit };
+    binding = owner;
+    withdraw();
+    if (active) activate(owner);
     return {
       setActive(next: boolean) {
-        const enabled = port.supported && next;
-        if (current !== scope || scope.active === enabled) return;
-        scope.cancelRead?.();
-        scope.active = enabled;
-        scope.revision++;
-        publish(scope.active && pending ? port.busy : initial);
-        if (enabled) void read(scope);
+        if (binding !== owner) return;
+        if (!next) { withdraw(); return; }
+        if (visit) {
+          admitted(visit);
+          if (binding !== owner || visit) return;
+        }
+        activate(owner);
       },
       dispose() {
-        if (current !== scope) return;
-        current = null;
-        scope.active = false;
-        scope.revision++;
-        scope.cancelRead?.();
-        publish(initial);
+        if (binding !== owner) return;
+        binding = null;
+        withdraw();
       },
     };
   }
 
   function actionable(expected: Reading<R>) {
-    return current?.active && !pending && reading === expected &&
+    const current = visit;
+    return current && admitted(current) && !pending && !attempt && reading === expected &&
       reading.kind !== "checking" && reading.kind !== "opening" ? current : null;
   }
 
   async function refresh(expected: Reading<R>) {
-    const scope = actionable(expected);
-    if (scope) await read(scope);
+    const current = actionable(expected);
+    if (current) await read(current);
   }
 
   async function command(expected: Reading<R>) {
-    const scope = actionable(expected);
-    if (!scope) return;
+    const current = actionable(expected);
+    if (!current) return;
     const action = port.command(expected);
-    if (!action) return;
-    pending = true;
-    const revision = ++scope.revision;
+    if (!action || !admitted(current) || pending || attempt || reading !== expected) return;
+    const operation: NativeCommand = { visit: current };
+    pending = operation;
     let failed = false;
     try {
       publish(port.busy);
-      // Reserve before notifying listeners, but dispatch only if the same
-      // interactive scope and revision survived synchronous publication.
-      if (current === scope && scope.active && scope.revision === revision) await action();
+      if (pending === operation && admitted(current) && pending === operation) await action();
     } catch {
       failed = true;
     } finally {
-      pending = false;
+      if (pending === operation) pending = null;
     }
-    // Dialog results are not permission facts. Re-read only the current active
-    // scope; an obsolete failure must not contaminate a replacement focus.
-    const active = current;
-    if (!active?.active) return;
-    if (failed && active === scope && active.revision === revision) publish({ ...port.failure });
+    const active = visit;
+    if (!active || !admitted(active) || pending || attempt) return;
+    if (failed && active === operation.visit) publish({ ...port.failure });
     else await read(active);
   }
 
   return {
-    getSnapshot: () => reading,
+    getSnapshot: () => {
+      const current = visit;
+      return current && visible(current) ? reading : initial;
+    },
     getServerSnapshot: () => initial,
-    subscribe(notify: () => void) {
-      listeners.add(notify);
-      return () => { listeners.delete(notify); };
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
     },
     focus,
     refresh,

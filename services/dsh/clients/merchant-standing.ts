@@ -8,16 +8,16 @@ import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isPublicId, trimOwnerWhitespace } from "./wire-values.ts";
 
 
-export interface MerchantOwnedStore {
+export type MerchantOwnedStore = Readonly<{
   id: string;
   name: string;
   relation: StoreRelation;
   published: boolean;
-}
-export interface MerchantDSHStanding {
+}>;
+export type MerchantDSHStanding = Readonly<{
   actorId: string;
-  stores: MerchantOwnedStore[];
-}
+  stores: readonly MerchantOwnedStore[];
+}>;
 export class MerchantStandingError extends Error {
   readonly status: number;
   readonly code: string;
@@ -42,15 +42,15 @@ export function normalizeMerchantStoreName(value: unknown): string | null {
   return name.length > 0 && Array.from(name).length <= 120 ? name : null;
 }
 
-/** One exact Store row projection for standing, registration and recovery. */
+/** The owner row is shared by standing, registration and recovery.
+ * Capture the exact wire fields before exposing immutable owner facts. */
 export function merchantOwnedStoreFrom(value: unknown): MerchantOwnedStore | null {
-  const store = captureJsonRecord(value);
-  if (!store || !exactJsonKeys(store, ["id", "name", "relation", "published"]) ||
-      !isPublicId(store.id) || typeof store.name !== "string" ||
-      normalizeMerchantStoreName(store.name) === null || Array.from(store.name).length > 120 ||
-      !isStoreRelation(store.relation) ||
-      typeof store.published !== "boolean") return null;
-  return { id: store.id, name: store.name, relation: store.relation, published: store.published };
+  const row = captureJsonRecord(value);
+  if (!row || !exactJsonKeys(row, ["id", "name", "relation", "published"]) ||
+      !isPublicId(row.id) || typeof row.name !== "string" ||
+      normalizeMerchantStoreName(row.name) === null || Array.from(row.name).length > 120 ||
+      !isStoreRelation(row.relation) || typeof row.published !== "boolean") return null;
+  return Object.freeze({ id: row.id, name: row.name, relation: row.relation, published: row.published });
 }
 
 function invalidStanding(): MerchantStandingError {
@@ -58,21 +58,21 @@ function invalidStanding(): MerchantStandingError {
 }
 
 export function standingFrom(body: unknown): MerchantDSHStanding {
-  const value = captureJsonRecord(body);
-  if (!value || !exactJsonKeys(value, ["actorId", "stores"]) || !isIdentityActorId(value.actorId)) {
+  const envelope = captureJsonRecord(body);
+  if (!envelope || !exactJsonKeys(envelope, ["actorId", "stores"]) || !isIdentityActorId(envelope.actorId)) {
     throw invalidStanding();
   }
-  const rows = captureJsonArray(value.stores, maxStores);
+  const rows = captureJsonArray(envelope.stores, maxStores);
   if (!rows) throw invalidStanding();
   const stores: MerchantOwnedStore[] = [];
-  const ids = new Set<string>();
+  const seen = new Set<string>();
   for (const row of rows) {
-    const store = merchantOwnedStoreFrom(row);
-    if (!store || ids.has(store.id)) throw invalidStanding();
-    ids.add(store.id);
-    stores.push(store);
+    const admitted = merchantOwnedStoreFrom(row);
+    if (!admitted || seen.has(admitted.id)) throw invalidStanding();
+    seen.add(admitted.id);
+    stores.push(admitted);
   }
-  return { actorId: value.actorId, stores };
+  return Object.freeze({ actorId: envelope.actorId, stores: Object.freeze(stores) });
 }
 
 export async function readMerchantDSHStanding(origin: string, bearer: string, signal?: AbortSignal): Promise<MerchantDSHStanding> {

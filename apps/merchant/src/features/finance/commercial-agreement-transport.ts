@@ -1,11 +1,11 @@
 import { isPublicId } from "@bthwani/dsh";
+import { mobileRecoveryStorage as port } from "@bthwani/expo-experience/recovery-storage";
 import { identitySessionClock, identitySessionExpiryMilliseconds, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { type CommercialAgreementReview, createBrowserMerchantAgreement, readOwnedMerchantCommercialAgreementReview, recordIsolatedMerchantAgreementDecision, resolveWltBrowserOrigin, WltDecisionError, WltReadError } from "@bthwani/wlt";
 import { Platform } from "react-native";
 import { withNativeMerchantSession } from "../access/admission-transport";
 import { type MerchantSession, merchantSessionRemaining, requireMerchantBrowserSession } from "../access/entry-access";
 import { merchantOwnerConfiguration } from "../access/owner-configuration";
-import { merchantCommandStorage as port } from "../mutation-recovery/command-storage";
 import { type DecisionDraft, submitAgreementDecision } from "./commercial-agreement-recovery";
 
 // One feature transport selects the existing WLT SDK and original Identity

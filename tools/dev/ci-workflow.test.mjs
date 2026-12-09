@@ -378,16 +378,19 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     },
     discovery: {
       copies: ["bin/dsh", "bin/dsh-discovery.test", "bin/dsh-ownerbootstrap.test", "bin/dsh-customercart.test", "bin/dsh-employees.test",
-        "bin/dsh-employee-mount.test", dsh, "services/dsh/database/access"],
-      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/cmd/dsh"],
+        "bin/dsh-employee-mount.test", "bin/dsh-dispatch.test", "bin/dsh-fulfillment.test", "bin/dsh-storecaptain.test",
+        dsh, "services/dsh/database/access"],
+      directories: ["services/dsh/backend/internal/discovery", "services/dsh/backend/internal/ownerbootstrap", "services/dsh/backend/internal/employees", "services/dsh/backend/internal/dispatch", "services/dsh/backend/internal/fulfillment", "services/dsh/backend/internal/storecaptain", "services/dsh/backend/cmd/dsh"],
     },
     orderability: {
       copies: ["bin/identity", "bin/dsh-stores.test", "bin/dsh-policies.test", "bin/dsh-catalog.test", "bin/dsh-customercart.test", identity, dsh],
       directories: ["services/dsh/backend/internal/stores", "services/dsh/backend/internal/policies", "services/dsh/backend/internal/catalog", "services/dsh/backend/internal/customercart"],
     },
     captain: {
-      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test", identity, dsh],
-      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding"],
+      copies: ["bin/identity", "bin/dsh", "bin/identity-session.test", "bin/dsh-captainstanding.test",
+        identity, dsh],
+      directories: ["services/identity/backend/internal/session", "services/dsh/backend/internal/captainstanding",
+    ],
     },
     merchant: {
       copies: ["bin/dsh-stores.test", "bin/dsh-catalog.test", dsh],
@@ -419,6 +422,23 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       assert.deepEqual(failure.output.trim().split("\n"), commands.slice(0, index + 1), kind);
     }
   }
+  for (const [pkg, binary, testName, databaseEnv] of [
+    ["internal/dispatch", "dsh-dispatch.test", "TestCaptainDispatchRealPostgres", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
+    ["internal/fulfillment", "dsh-fulfillment.test", "TestFulfillmentCustodyAndCompletionRealPostgres", "BTHWANI_FULFILLMENT_TEST_DATABASE_URL"],
+    ["cmd/dsh", "dsh-employee-mount.test", "TestFulfillmentRoutesJoinedPostgresHTTP", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
+    ["internal/storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
+  ]) {
+    assert.ok(runner.includes(`compile_owner_test dsh ./${pkg} ${binary}`), `${pkg} integration binary`);
+    const lines = runner.split(/\r?\n/);
+    const start = lines.findIndex((line, index) => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/${pkg} `)
+      && lines[index + 1]?.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`));
+    const end = lines.findIndex((line, index) => index > start && (line.startsWith("run_test ") || line === "finish_stage"));
+    const invocation = start >= 0 ? lines.slice(start, end < 0 ? undefined : end).join("\n") : "";
+    assert.ok(invocation.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
+    assert.ok(invocation.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
+    assert.ok(invocation.includes("postgres://bthwani_dsh_regression_owner:"), `${pkg} admitted regression owner`);
+    assert.ok(invocation.includes("/bthwani_dsh_regression_test?sslmode=disable"), `${pkg} admitted regression database`);
+  }
   const unknown = fixture("unknown");
   assert.notEqual(unknown.status, 0);
   assert.equal(unknown.output, "");
@@ -427,7 +447,8 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
 test("isolated catalog owner proof follows the native package after structural cutover", () => {
   const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const catalogCases = ["TestMerchantCatalogRealPostgresOwnerReadback", "TestMerchantCatalogImportRealPostgresOwnerReadback",
-    "TestOperatorCatalogCategoriesRealPostgres", "TestOperatorVerticalLifecycleRealPostgres"];
+    "TestMerchantCatalogRenameSerializesWithImportCreate", "TestOperatorCatalogCategoriesRealPostgres",
+    "TestOperatorVerticalLifecycleRealPostgres"];
   assert.match(runner, /^compile_owner_test dsh \.\/internal\/catalog dsh-catalog\.test$/m);
   const invocations = runner.match(/^run_test "\$current" \/agent02\/services\/dsh\/backend\/internal\/catalog \\\n[\s\S]*?(?=^run_test |^finish_stage)/gm) ?? [];
   assert.equal(invocations.length, 2);
@@ -661,13 +682,20 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
     workflow_dispatch: { inputs: { check: {
       description: "Full CI or a scoped development check (not merge acceptance)", required: true,
       type: "choice", default: "affected", options: ["affected","shared-tests","full","validation","quality","typescript-tests","backend","race-all","race-identity","race-dsh","race-wlt","security"],
-    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" } } },
+    }, comparison_base: { description: "Optional ancestor SHA for affected checks (otherwise merge base with main)", required: false, type: "string" }, expected_sha: { description: "Exact dispatch commit SHA (required on development branches)", required: false, type: "string" } } },
     pull_request: { branches: ["main"] },
   });
   assert.deepEqual(workflow.permissions, { contents: "read" });
-  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'"));
+  assert.equal(workflow["run-name"], "CI / " + expression("github.event_name == 'pull_request' && 'Integration acceptance' || github.event_name == 'workflow_dispatch' && format('Manual {0}', inputs.check) || github.ref == 'refs/heads/main' && 'Main integration' || 'Development validation'") + " / " + expression("github.head_ref || github.ref_name") + expression("github.event_name == 'workflow_dispatch' && inputs.check == 'affected' && format(' / base:{0}', inputs.comparison_base || 'merge-base-main') || ''"));
+  assert.equal(workflow.concurrency.group, "ci-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("inputs.check || 'automatic'") + "-" + expression("inputs.comparison_base || 'default'") + "-" + expression("github.event_name == 'workflow_dispatch' && startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
   assert.equal(workflow.concurrency["cancel-in-progress"], true);
+  const setupGo = workflow.jobs.backend.steps.find(item => item.name === "Set up pinned Go");
+  assert.equal(setupGo.with.cache, true);
+  assert.deepEqual(setupGo.with["cache-dependency-path"].trim().split(/\r?\n/), [
+    "services/identity/backend/go.sum",
+    "services/dsh/backend/go.sum",
+    "services/wlt/backend/go.sum",
+  ]);
   assert.equal(workflow.jobs.workspace.if, expression("github.event_name == 'workflow_dispatch' || (github.event_name == 'pull_request' && !startsWith(github.head_ref, 'archive/')) || github.ref == 'refs/heads/main' || startsWith(github.ref, 'refs/heads/codex/')"));
   assert.equal(workflow.jobs.sonar.if,
     expression("(github.event_name != 'workflow_dispatch' || inputs.check == 'full') && ((github.event_name == 'pull_request' && github.event.pull_request.head.repo.full_name == github.repository) || github.ref == 'refs/heads/main')"));
@@ -675,7 +703,14 @@ test("CI admits development and main pushes, manual dispatch and integration PRs
 
 test("manual dispatch admits only supported refs and checks; partial jobs cannot substitute for full CI", () => {
   const check = step("workspace", "Admit manual development scope");
-  const admit = (ref, scope, base = "") => run("", check, { env: { ...process.env, GITHUB_REF: ref, CHECK: scope, REQUESTED_BASE: base } });
+  const sha = "b".repeat(40);
+  const admit = (ref, scope, base = "", expected = sha) => run("", check, { env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: sha, CHECK: scope, REQUESTED_BASE: base, EXPECTED_SHA: expected } });
+  for (const invalid of ["", "HEAD", "c".repeat(40), "b".repeat(39), "x; exit 0"]) {
+    assert.notEqual(admit("refs/heads/codex/development", "validation", "", invalid).status, 0);
+  }
+  assert.equal(admit("refs/heads/codex/development", "validation", "", sha.toUpperCase()).status, 0);
+  assert.equal(admit("refs/heads/main", "full", "", "").status, 0);
+  assert.notEqual(admit("refs/heads/main", "full", "", "c".repeat(40)).status, 0);
   const choices = workflow.on.workflow_dispatch.inputs.check.options;
   for (const ref of ["refs/heads/main", "refs/heads/codex/development"]) {
     for (const scope of choices) assert.equal(admit(ref, scope).status, 0);
@@ -699,6 +734,8 @@ test("manual dispatch admits only supported refs and checks; partial jobs cannot
   const race = workflow.jobs.race_diagnostic;
   assert.equal(race.if, expression("github.event_name == 'workflow_dispatch' && startsWith(inputs.check, 'race-')"));
   assert.equal(race["runs-on"], "ubuntu-24.04");
+  assert.equal(race.strategy["fail-fast"], false);
+  assert.equal(race.strategy.matrix.module, expression("fromJSON(inputs.check == 'race-all' && '[\"race-identity\",\"race-dsh\",\"race-wlt\"]' || format('[\"{0}\"]', inputs.check))"));
   assert.deepEqual(race.env, { GOTOOLCHAIN: "local", GOWORK: "off", CGO_ENABLED: "1", CC: "gcc" });
   assert.equal(race.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
   assert.equal(race.steps[0].with["persist-credentials"], false);
@@ -748,35 +785,48 @@ test("development push stays dependency-free and lints workflow inputs only when
   }
 });
 
-test("manual affected scope uses native Nx without merge acceptance", () => {
+test("development push and manual affected scope use native Nx without merge acceptance", () => {
   const affected = workflow.jobs.affected;
-  assert.equal(affected.if, expression("github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests')"));
+  assert.equal(affected.if, expression("(github.event_name == 'push' && startsWith(github.ref, 'refs/heads/codex/')) || (github.event_name == 'workflow_dispatch' && (inputs.check == 'affected' || inputs.check == 'shared-tests'))"));
   assert.equal(affected.needs, "workspace");
   assert.equal(affected.steps[0].with.ref, expression("env.CI_SOURCE_SHA"));
-  assert.equal(affected.steps[0].with["fetch-depth"], expression("inputs.check == 'shared-tests' && 1 || 0"));
+  assert.equal(affected.steps[0].with["fetch-depth"], expression("github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests' && 1 || 0"));
   assert.equal(affected.steps[0].with["persist-credentials"], false);
   assert.equal(affected.steps.filter(item => item.name === "Verify exact candidate checkout").length, 2);
   assert.ok(!workflow.jobs.required_ci.needs.includes("affected"));
+  assert.ok(!workflow.jobs.sonar.needs.includes("affected"));
   assert.ok(affected.steps.every(item => !item.uses?.startsWith("actions/upload-artifact@")));
-  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("inputs.check == 'affected'"));
+  const nxCache = affected.steps.find(item => item.name === "Cache Nx deterministic task results");
+  assert.ok(nxCache.uses.startsWith("actions/cache@"));
+  assert.equal(nxCache.with.path, ".nx/cache");
+  const nxConfig = JSON.parse(readFileSync(new URL("../../nx.json", import.meta.url), "utf8"));
+  assert.equal(nxConfig.targetDefaults.test.cache, false);
+  assert.equal(affected.steps.find(item => item.name === "Run native affected project checks").if, expression("github.event_name == 'push' || inputs.check == 'affected'"));
   const shared = affected.steps.find(item => item.name === "Run shared source tests");
-  assert.equal(shared.if, expression("inputs.check == 'shared-tests'"));
+  assert.equal(shared.if, expression("github.event_name == 'workflow_dispatch' && inputs.check == 'shared-tests'"));
   assert.equal(shared.run, "node tools/dev/run-coverage.mjs --shared");
   const command = step("affected", "Run native affected project checks");
   assert.match(command, /git merge-base refs\/remotes\/origin\/main "\$CI_SOURCE_SHA"/);
-  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=2 --skip-nx-cache/);
-  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "") => run(
+  assert.match(command, /pnpm exec nx affected -t typecheck,test --base="\$base" --head="\$CI_SOURCE_SHA" --parallel=4/);
+  const fixture = (baseExit, nxExit, diffExit, testExit, requested = "", before = "") => run(
     'git() { case "$1" in merge-base) if [ "$2" = "--is-ancestor" ]; then return "$BASE_EXIT"; fi; printf "base"; return "$BASE_EXIT";; diff) return "$DIFF_EXIT";; *) return 99;; esac; }\n' +
     'pnpm() { printf "nx %s\\n" "$*"; return "$NX_EXIT"; }\n' +
     'node() { printf "tests %s\\n" "$*"; return "$TEST_EXIT"; }',
-    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
+    command, { env: { ...process.env, CI_SOURCE_SHA: "head", REQUESTED_BASE: requested, BEFORE: before, BASE_EXIT: String(baseExit), NX_EXIT: String(nxExit),
       DIFF_EXIT: String(diffExit), TEST_EXIT: String(testExit) } });
   assert.equal(fixture(0, 0, 0, 0).status, 0);
   assert.doesNotMatch(fixture(0, 0, 0, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
   assert.match(fixture(0, 0, 1, 0).output, /tests tools\/dev\/run-coverage.mjs --shared/);
   assert.equal(fixture(0, 0, 1, 0).status, 0);
   const base = "a".repeat(40);
-  const explicit = fixture(0, 0, 0, 0, base);
+  const before = "c".repeat(40);
+  const pushIncremental = fixture(0, 0, 0, 0, "", before);
+  assert.equal(pushIncremental.status, 0);
+  assert.match(pushIncremental.output, new RegExp("--base=" + before));
+  const pushZeroBefore = fixture(0, 0, 0, 0, "", "0".repeat(40));
+  assert.equal(pushZeroBefore.status, 0);
+  assert.match(pushZeroBefore.output, /--base=base/);
+  const explicit = fixture(0, 0, 0, 0, base, before);
   assert.equal(explicit.status, 0);
   assert.match(explicit.output, new RegExp("--base=" + base));
   assert.notEqual(fixture(1, 0, 0, 0, base).status, 0);
@@ -791,9 +841,9 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
   assert.deepEqual(codeql.on.push.branches, ["main"]);
   assert.deepEqual(codeql.on.pull_request.branches, ["main"]);
   assert.ok(codeql.on.schedule.length);
-  assert.equal(codeql.on.workflow_dispatch, null);
+  assert.deepEqual(codeql.on.workflow_dispatch, { inputs: { expected_sha: { description: "Exact dispatch commit SHA (required on development branches)", required: false, type: "string" } } });
   assert.equal(codeql["run-name"], "CodeQL / " + expression("github.event_name") + " / " + expression("github.head_ref || github.ref_name"));
-  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name"));
+  assert.equal(codeql.concurrency.group, "codeql-" + expression("github.ref") + "-" + expression("github.event_name") + "-" + expression("startsWith(github.ref, 'refs/heads/codex/') && github.sha || 'latest'") + "-" + expression("github.event_name == 'workflow_dispatch' && (startsWith(github.ref, 'refs/heads/codex/') || inputs.expected_sha != '') && inputs.expected_sha != github.sha && 'rejected' || 'admitted'"));
   assert.equal(codeql.concurrency["cancel-in-progress"], true);
   assert.deepEqual(codeql.permissions, { contents: "read" });
   assert.equal(codeql.env.CODEQL_SOURCE_SHA, expression("github.event.pull_request.head.sha || github.sha"));
@@ -807,8 +857,18 @@ test("CodeQL preserves full default-setup language coverage and exact-candidate 
     { language: "javascript-typescript", "build-mode": "none" },
     { language: "python", "build-mode": "none" },
   ]);
-  assert.equal(scan.steps[0].with.ref, expression("env.CODEQL_SOURCE_SHA"));
-  assert.equal(scan.steps[0].with["persist-credentials"], false);
+  const admission = scan.steps[0];
+  assert.equal(admission.name, "Admit manual dispatch candidate");
+  assert.equal(admission.if, expression("github.event_name == 'workflow_dispatch'"));
+  assert.deepEqual(admission.env, { EXPECTED_SHA: expression("inputs.expected_sha") });
+  const sha = "b".repeat(40);
+  const admit = (ref, expected) => run("", admission.run, { env: { ...process.env, GITHUB_REF: ref, GITHUB_SHA: sha, EXPECTED_SHA: expected } });
+  assert.equal(admit("refs/heads/codex/development", sha).status, 0);
+  assert.equal(admit("refs/heads/main", "").status, 0);
+  for (const invalid of ["", "HEAD", "c".repeat(40), "b".repeat(39), "x; exit 0"]) assert.notEqual(admit("refs/heads/codex/development", invalid).status, 0);
+  assert.notEqual(admit("refs/heads/main", "c".repeat(40)).status, 0);
+  assert.equal(scan.steps[1].with.ref, expression("env.CODEQL_SOURCE_SHA"));
+  assert.equal(scan.steps[1].with["persist-credentials"], false);
   const go = scan.steps.find(item => item.name === "Set up pinned Go");
   assert.equal(go.if, expression("matrix.language == 'go'"));
   assert.equal(go.with["go-version-file"], ".go-version");

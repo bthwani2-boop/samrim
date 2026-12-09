@@ -2,6 +2,7 @@ package wallet
 
 import (
 	"context"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"time"
 )
@@ -33,13 +34,13 @@ func decodeAgreementProposal(ctx context.Context, w http.ResponseWriter, r *http
 	if !decodeWalletJSONCommand(ctx, w, r, agreementCommandMaxBody, &wire) || wire.ExpectedVersion == nil {
 		return AgreementProposal{}, false
 	}
-	proposedAt, valid := parseAgreementInstant(wire.ProposedEffectiveAt)
+	proposedAt, valid := financialdomain.ParseAgreementInstant(wire.ProposedEffectiveAt)
 	if !valid {
 		return AgreementProposal{}, false
 	}
 	var amount *int64
 	if wire.SubscriptionAmountYER != nil {
-		parsed, valid := parseInt64YER(*wire.SubscriptionAmountYER)
+		parsed, valid := financialdomain.ParseInt64YER(*wire.SubscriptionAmountYER)
 		if !valid || parsed < 1 {
 			return AgreementProposal{}, false
 		}

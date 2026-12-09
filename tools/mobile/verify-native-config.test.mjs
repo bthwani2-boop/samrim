@@ -469,7 +469,7 @@ test("all Expo applications use their Arabic unmatched recovery instead of gener
     const context = Object.assign(() => { throw new Error("Route modules must not be evaluated"); }, { keys: () => [...keys] });
     for (const route of ["+not-found", "_sitemap"]) {
       assert.equal(fs.readFileSync(new URL(`${route}.tsx`, routeRoot), "utf8").trim(),
-        'export { MobileRouteNotFound as default } from "@bthwani/tamagui-config/navigation";');
+        'export { MobileRouteNotFound as default } from "@bthwani/expo-experience/navigation";');
     }
     for (const platform of ["android", "ios", "web"]) {
       // Prove file ownership even when the development manifest enables the

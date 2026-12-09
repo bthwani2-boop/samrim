@@ -69,6 +69,21 @@ func (s *Catalog) editCatalogDraft(ctx context.Context, resolve storeaccess.Merc
 	return result, nil
 }
 
+// Canonical fingerprint for a versioned draft edit. Both the writer and
+// durable import-receipt admission use the original wire representation.
+func catalogDraftEditFingerprint(storeID, offerID string, change MerchantCatalogDraftEditChange) (string, error) {
+	payload, err := json.Marshal(struct {
+		StoreID string                         `json:"storeId"`
+		OfferID string                         `json:"offerId"`
+		Edit    MerchantCatalogDraftEditChange `json:"edit"`
+	}{StoreID: storeID, OfferID: offerID, Edit: change})
+	if err != nil {
+		return "", ErrInvalidCatalogChange
+	}
+	sum := sha256.Sum256(payload)
+	return hex.EncodeToString(sum[:]), nil
+}
+
 func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, storeID, offerID string, change MerchantCatalogDraftEditChange, keepName bool) (MerchantCatalogDraftEditResult, error) {
 	if !publicid.Valid(offerID) {
 		return MerchantCatalogDraftEditResult{}, ErrInvalidCatalogChange
@@ -77,16 +92,10 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 	if err != nil {
 		return MerchantCatalogDraftEditResult{}, err
 	}
-	payload, err := json.Marshal(struct {
-		StoreID string                         `json:"storeId"`
-		OfferID string                         `json:"offerId"`
-		Edit    MerchantCatalogDraftEditChange `json:"edit"`
-	}{StoreID: storeID, OfferID: offerID, Edit: change})
+	fingerprint, err := catalogDraftEditFingerprint(storeID, offerID, change)
 	if err != nil {
-		return MerchantCatalogDraftEditResult{}, ErrInvalidCatalogChange
+		return MerchantCatalogDraftEditResult{}, err
 	}
-	sum := sha256.Sum256(payload)
-	fingerprint := hex.EncodeToString(sum[:])
 	var priorHash, priorStore, priorOffer, name string
 	var priorExpected, priorResult, priorPrice, priorStock int64
 	err = tx.QueryRowContext(ctx, `SELECT request_hash,store_id,offer_id,expected_version,result_version,
@@ -120,6 +129,15 @@ func (s *Catalog) editCatalogDraftTx(ctx context.Context, tx *sql.Tx, actor, sto
 	}
 	if !errors.Is(err, sql.ErrNoRows) {
 		return MerchantCatalogDraftEditResult{}, storeaccess.ErrStoreOwnerUnavailable
+	}
+
+	// Renames share the vertical/name lock with import-time name-only draft
+	// creation. Acquire it before locking the Offer/Product rows so the
+	// importer's absence check cannot race an uncommitted rename.
+	if !keepName {
+		if _, lockErr := lockMerchantCatalogProductName(ctx, tx, storeID, change.Name); lockErr != nil {
+			return MerchantCatalogDraftEditResult{}, lockErr
+		}
 	}
 
 	// Only a DSH-created inactive draft may be updated. Identity and Store

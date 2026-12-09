@@ -1,8 +1,7 @@
-"use client";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, canChangeOperatorPermissionRevision, IdentityClientError, type IdentityOperatorPermission, identityOperatorPermissions, normalizeOperatorPermissionReason, type OperatorPermissionRevision } from "@bthwani/identity";
-import { Alert, Button, Form, Input, Select } from "antd";
 import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton } from "../../components/operator-ui";
 import { operatorIdentity } from "../session/operator-browser-session.ts";
 import { operatorPermissionLabels } from "./operator-permission-labels";
 import { operatorPermissionRecovery, type PermissionAttempt } from "./operator-permission-recovery";
@@ -128,23 +127,29 @@ export default function OperatorPermissionForm({ actorId, originalActorId, permi
     <section aria-labelledby="operator-permission-change-heading">
       <h2 id="operator-permission-change-heading">تغيير صلاحية</h2>
       <p>بعد اعتماد التغيير، يحتاج المشغّل المستهدف إلى تسجيل الدخول مجددًا.</p>
-      {notice && <Alert type="warning" showIcon title={notice} />}
-      {!revisionAvailable && !pending && <Alert type="warning" showIcon title="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
-      <Form layout="vertical" onFinish={save} style={{ maxWidth: 480 }}>
-        <Form.Item label="الصلاحية" htmlFor="operator-permission-change-scope">
-          <Select id="operator-permission-change-scope" options={choices} value={permission}
-            onChange={setPermission} disabled={!recoveryReady || busy || Boolean(pending || reviewRequired)} />
-        </Form.Item>
-        <Form.Item label="سبب التغيير" htmlFor="operator-permission-change-reason" extra="من 10 إلى 500 حرف، دون أسطر جديدة أو محارف غير صالحة.">
-          <Input id="operator-permission-change-reason" value={reason} maxLength={1000}
+      {notice && <OperatorAlert type="warning" title={notice} />}
+      {!revisionAvailable && !pending && <OperatorAlert type="warning" title="بلغت الصلاحية حد إصدارها. لا يمكن منحها مجددًا عبر هذا العقد." />}
+      <form onSubmit={event => { event.preventDefault(); void save(); }} style={{ maxWidth: 480 }}>
+        <div className="op-field">
+          <label className="op-field__label" htmlFor="operator-permission-change-scope">الصلاحية</label>
+          <select id="operator-permission-change-scope" className="op-select" value={permission}
+            onChange={event => setPermission(event.target.value as IdentityOperatorPermission)}
+            disabled={!recoveryReady || busy || Boolean(pending || reviewRequired)}>
+            {choices.map(choice => <option key={choice.value} value={choice.value}>{choice.label}</option>)}
+          </select>
+        </div>
+        <div className="op-field">
+          <label className="op-field__label" htmlFor="operator-permission-change-reason">سبب التغيير</label>
+          <input id="operator-permission-change-reason" className="op-input" value={reason} maxLength={1000}
             onChange={event => setReason(event.target.value)} disabled={!recoveryReady || busy || Boolean(pending || reviewRequired)} />
-        </Form.Item>
-        {reviewRequired ? <Button onClick={() => window.location.reload()}>إعادة قراءة الصلاحيات</Button> : (
-          <Button type="primary" htmlType="submit" loading={busy} disabled={!canSave} danger={nextState === "REVOKED"}>
+          <span className="op-text-secondary">من 10 إلى 500 حرف، دون أسطر جديدة أو محارف غير صالحة.</span>
+        </div>
+        {reviewRequired ? <OperatorButton onClick={() => window.location.reload()}>إعادة قراءة الصلاحيات</OperatorButton> : (
+          <OperatorButton variant="primary" type="submit" loading={busy} disabled={!canSave} danger={nextState === "REVOKED"}>
             {pending ? "التحقق من الطلب نفسه" : nextState === "ACTIVE" ? "منح الصلاحية" : "إلغاء الصلاحية"}
-          </Button>
+          </OperatorButton>
         )}
-      </Form>
+      </form>
     </section>
   );
 }

@@ -106,6 +106,35 @@ Distinguish successful zero search results, query failure, unknown serviceabilit
 
 Campaign metrics distinguish eligibility, exposure, interaction, redemption, confirmation, fulfillment and reversal. Attribution is not causal uplift. Before increasing exposure verify WLT funding/budget/usage, current Store/Offer eligibility and actual capacity. Recommendations cannot activate discounts or reserve money. Actionable anomalies use existing exceptions/readiness, with reason, source, scope, next action and owner-backed resolution; reopen invalidated evidence. Apply [measurement law](architecture.md#measurement-integrity-and-intelligence-admission) and [financial reporting](finance.md#order-economics-and-financial-measurement).
 
+## Canonical Order lifecycle state diagram
+
+*Target DSH Order state machine aligned with `services/dsh/database/schema/90_orders.sql` — not proof of full runtime implementation.*
+
+```mermaid
+stateDiagram-v2
+  [*] --> CREATED : Confirmed single-Store Order snapshot
+  CREATED --> MERCHANT_ACCEPTED : Merchant ACCEPT (v2)
+  CREATED --> REJECTED : Merchant REJECT
+  CREATED --> CANCELLED : Lawful cancellation (Customer if CLIENT_BEFORE_ACCEPTANCE, or Operations)
+
+  MERCHANT_ACCEPTED --> PREPARING : Merchant START_PREPARATION (v3)
+  MERCHANT_ACCEPTED --> CANCELLED : Operations-reviewed cancellation
+
+  PREPARING --> READY_FOR_DISPATCH : MARK_READY (BTHWANI_CAPTAIN, v4)
+  PREPARING --> READY_FOR_STORE_CAPTAIN : MARK_READY (PARTNER_CAPTAIN, v4)
+  PREPARING --> READY_FOR_PICKUP : MARK_READY (CUSTOMER_PICKUP, v4)
+  PREPARING --> CANCELLED : Operations-reviewed cancellation
+
+  READY_FOR_DISPATCH --> DELIVERED : Atomic dispatch, custody handoff & delivery proof
+  READY_FOR_STORE_CAPTAIN --> DELIVERED : Store Captain custody handoff & delivery proof
+  READY_FOR_PICKUP --> PICKED_UP : Verified Customer pickup proof
+
+  DELIVERED --> [*]
+  PICKED_UP --> [*]
+  REJECTED --> [*]
+  CANCELLED --> [*]
+```
+
 ## Acceptance
 
 For all seven capabilities prove actual owner contracts, two-actor/Store isolation, channel/mode denial, versioned city/radius and quote freshness, cart version/replay conflict, changed price/stock, once-only checkout, offline/unknown payment, races, partial child failure, immutable original and fulfilled evidence, custody/adjustments and required consent, bounded post-completion review, private address/media/cursor, revoked membership and per-message retrieval, contact/exception and promotion funding/expiry/concurrent redemption, terminal message rejection, Direct banner withdrawal and publication/scope denial, and applicable rendered Web/Android. Canonical DSH/WLT state and current Identity permission are required; no source-only, UI or HTTP success establishes completed behavior.

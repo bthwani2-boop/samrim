@@ -1,6 +1,6 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import AppearancePreferences from "@bthwani/tamagui-config/appearance-preferences";
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import AppearancePreferences from "@bthwani/expo-experience/appearance-preferences";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import { Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import { useCaptainWorkspace } from "../../src/features/access/protected-route";

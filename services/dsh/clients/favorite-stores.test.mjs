@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  getCustomerFavoriteStore, listCustomerFavoriteStores,
+  createBrowserCustomerCommerce, getCustomerFavoriteStore, listCustomerFavoriteStores,
   parseFavoriteStorePage, parseFavoriteStoreState, setCustomerFavoriteStore,
 } from "./index.ts";
 
@@ -135,4 +135,77 @@ test("favorite pages and receipts admit only exact own data and dense arrays", (
     {...page,storeIds:Object.defineProperty([...page.storeIds],"0",{enumerable:true,get(){reads++;return "store-a";}})}])
     assert.throws(()=>parseFavoriteStorePage(value,actor),invalid);
   assert.equal(reads,0);
+});
+
+test("all favorite owner projections preserve immutable actor, Store, cursor and desired-state evidence", async t => {
+  const identityOrigin = "http://identity.bthwani.localhost:3211";
+  const browserOrigin = "http://dsh.bthwani.localhost:3212";
+  const familyId = "12345678-1234-4234-8234-123456789abc";
+  const session = { actorId: actor, role: "customer", familyId, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
+  const grant = Buffer.alloc(68, 7).toString("base64url");
+  const previous = Object.getOwnPropertyDescriptor(globalThis, "location");
+  Object.defineProperty(globalThis, "location", { configurable: true, value: { origin: "http://customer.bthwani.localhost:8081" } });
+  t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
+  const browser = createBrowserCustomerCommerce(identityOrigin, browserOrigin, session);
+  const signal = () => new AbortController().signal;
+  const ids = Array.from({ length: 20 }, (_, i) => "store-" + String(i + 1).padStart(2, "0"));
+  let response;
+  t.mock.method(globalThis, "fetch", async (url, init) => {
+    if (url === identityOrigin + "/v1/browser/sessions/current")
+      return reply({ enabled: true, renewalRequired: false, session: { actorId: actor, role: "customer", sessionExpiresAt: session.sessionExpiresAt }, familyId });
+    if (url === identityOrigin + "/v1/browser/sessions/owner-grant")
+      return reply({ grant, expiresAt: new Date(Date.now() + 15000).toISOString() });
+    assert.equal(init.headers.Authorization, "Bearer " + (url.startsWith(browserOrigin) ? grant : bearer));
+    return reply(response);
+  });
+  function verifyPage(result, expected) {
+    assert.deepEqual(result, expected);
+    assert.ok(Object.isFrozen(result));
+    assert.ok(Object.isFrozen(result.storeIds));
+    assert.equal(Reflect.set(result, "actorId", "customer-b"), false);
+    assert.equal(Reflect.set(result, "storeIds", ["foreign-store"]), false);
+    assert.equal(Reflect.set(result, "nextCursor", "foreign-store"), false);
+    assert.equal(Reflect.set(result.storeIds, "length", 0), false);
+    assert.equal(Reflect.set(result.storeIds, String(result.storeIds.length), "foreign-store"), false);
+    for (let i = 0; i < result.storeIds.length; i++) {
+      assert.equal(Reflect.set(result.storeIds, String(i), "foreign-store"), false);
+      assert.equal(Reflect.deleteProperty(result.storeIds, String(i)), false);
+    }
+    assert.deepEqual(result, expected);
+  }
+  function verifyState(result, expected) {
+    assert.deepEqual(result, expected);
+    assert.ok(Object.isFrozen(result));
+    assert.equal(Reflect.set(result, "actorId", "customer-b"), false);
+    assert.equal(Reflect.set(result, "storeId", "foreign-store"), false);
+    assert.equal(Reflect.set(result, "favorite", !expected.favorite), false);
+    assert.equal(Reflect.deleteProperty(result, "favorite"), false);
+    assert.deepEqual(result, expected);
+  }
+  for (const [raw, after] of [
+    [{ actorId: actor, storeIds: [] }, undefined],
+    [{ actorId: actor, storeIds: ["store-a"] }, undefined],
+    [{ actorId: actor, storeIds: ids, nextCursor: ids.at(-1) }, undefined],
+    [{ actorId: actor, storeIds: ["store-21"] }, ids.at(-1)],
+  ]) {
+    response = raw;
+    const detached = { ...raw, storeIds: [...raw.storeIds] };
+    const parsed = parseFavoriteStorePage(detached, actor, after);
+    detached.actorId = "customer-b";
+    detached.storeIds.push("foreign-store");
+    verifyPage(parsed, raw);
+    verifyPage(await listCustomerFavoriteStores(origin, bearer, actor, after), raw);
+    verifyPage((await browser.listFavorites(signal(), after)).value, raw);
+  }
+  for (const favorite of [true, false]) {
+    response = { ...state, favorite };
+    const raw = { ...response };
+    const parsed = parseFavoriteStoreState(raw, actor, "store-a", favorite);
+    raw.favorite = !favorite;
+    verifyState(parsed, response);
+    verifyState(await getCustomerFavoriteStore(origin, bearer, actor, "store-a"), response);
+    verifyState(await setCustomerFavoriteStore(origin, bearer, actor, "store-a", favorite), response);
+    verifyState((await browser.getFavorite(signal(), "store-a")).value, response);
+    verifyState((await browser.setFavorite(signal(), "store-a", favorite)).value, response);
+  }
 });

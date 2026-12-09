@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
-import { type CaptainStanding, CaptainStandingError, captainStandingFrom } from "@bthwani/dsh";
+import { type CaptainStanding, CaptainStandingError, captainStandingFrom, type DshPublicError, settleDshOwnerRefusal } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, identitySessionClock, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainAdmission, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -71,9 +71,16 @@ export function createCaptainAdmission(binding: Binding) {
     if (!actor) throw contextChanged();
     return actor.actorId;
   }
-  function bindingFor(actorId: string): string {
-    if (!isIdentityActorId(actorId)) throw contextChanged();
-    return JSON.stringify({ origin: identityOrigin, actorId });
+  function nativeSessionView(session: IdentitySdk.VerifiedIdentitySession): IdentitySdk.VerifiedIdentitySession {
+    const { actorId, role, sessionExpiresAt } = session;
+    const view = Object.freeze({ actorId, role, sessionExpiresAt });
+    identitySessionClock(view, identitySessionClock(session));
+    return view;
+  }
+
+  function bindingFor(actorId: string, familyId: string): string {
+    if (!isIdentityActorId(actorId) || !familyId) throw contextChanged();
+    return JSON.stringify({ origin: identityOrigin, actorId, familyId });
   }
   async function hasLocalCredentials(): Promise<boolean> {
     const saved = await installed();
@@ -163,7 +170,7 @@ export function createCaptainAdmission(binding: Binding) {
     // access without erasing a verifiable Identity context. Only incomplete
     // installed credentials enter the unidentified recovery path above.
     const verified = await settlement.confirm();
-    return captainAdmission(true, standingReady, verified.session, undefined, outcome.kind === "approved" ? outcome.standing : undefined);
+    return captainAdmission(true, standingReady, nativeSessionView(verified.session), undefined, outcome.kind === "approved" ? outcome.standing : undefined);
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -205,17 +212,19 @@ export function createCaptainAdmission(binding: Binding) {
   }
 
   async function commitAdmission(bearer: string, grant: IdentitySdk.PersistentIdentityGrant, receipt: IdentitySdk.VerifiedIdentitySession,
-    signal: AbortSignal, acknowledge: () => void): Promise<IdentitySdk.VerifiedIdentitySession> {
+    signal: AbortSignal, acknowledge: () => void) {
     return storage.run(async () => {
       checkActive(signal);
       let expected = await installed();
       if (expected.marker || expected.bearer || expected.refresh || expected.binding) throw signOutRequired();
-      const binding = bindingFor(receipt.actorId);
+      const familyReceipt = Object.freeze({ ...receipt, familyId: grant.familyId });
+      identitySessionClock(familyReceipt, identitySessionClock(receipt));
+      const binding = bindingFor(receipt.actorId, grant.familyId);
       const requireInstalled = async () => {
         if (!sameInstalled(expected, await installed())) throw unknown();
       };
       const verify = () => readVerifiedIdentitySession(identityOrigin, bearer, signal);
-      const settlement = createNativeIdentitySettlement(receipt, signal, expiryNow, requireInstalled, verify);
+      const settlement = createNativeIdentitySettlement(familyReceipt, signal, expiryNow, requireInstalled, verify);
       await settlement.requireCurrent();
       try {
         expected = await credentials.change(expected, "marker", "in-flight");
@@ -242,16 +251,25 @@ export function createCaptainAdmission(binding: Binding) {
       requireLivePersistentGrant(grant);
       // The release acknowledgement is also asynchronous. A shorter
       // confirmed lifetime and the exact installed generation must survive it.
-      await createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify).requireCurrent();
-      return confirmed.session;
+      const delivery = createNativeIdentitySettlement(confirmed.session, signal, expiryNow, requireInstalled, verify);
+      await delivery.requireCurrent();
+      return Object.freeze({
+        grant,
+        confirm: async () => {
+          await delivery.requireCurrent();
+          requireLivePersistentGrant(grant);
+          await readApprovedCaptainStanding(dshOrigin, bearer, "captain", confirmed.session.actorId, signal);
+          return delivery.confirm();
+        },
+      });
     });
   }
 
-  async function abandonCaptain(bearer: string, refresh: string | null, actorId: string | null): Promise<void> {
+  async function abandonCaptain(bearer: string, refresh: string | null, actorId: string | null, familyId: string | null): Promise<void> {
     const saved = await storage.run(async () => {
       let current = await installed();
       if (current.bearer !== bearer || (current.refresh !== null && current.refresh !== refresh) ||
-          (current.binding !== null && (!actorId || current.binding !== bindingFor(actorId))) ||
+          (current.binding !== null && (!actorId || !familyId || current.binding !== bindingFor(actorId, familyId))) ||
           (current.marker !== null && current.marker !== "in-flight")) return null;
       // Only the issued handoff may be quarantined; never adopt successor state.
       if (!current.marker) current = await credentials.change(current, "marker", "in-flight");
@@ -262,7 +280,8 @@ export function createCaptainAdmission(binding: Binding) {
       await boundedCleanup(signal => storage.run(() => retireInstalled(saved, { kind: "installed", receivedRefresh: refresh }, signal)));
       return;
     }
-    if (refresh) await boundedCleanup(signal => revokePersistentIdentitySession(identityOrigin, refresh, signal));
+    if (refresh && actorId && familyId) await boundedCleanup(signal => revokePersistentIdentitySession(identityOrigin, refresh,
+      { actorId, role: "captain", familyId }, signal));
     await boundedCleanup(signal => revokeVerifiedIdentitySession(identityOrigin, bearer, signal));
   }
 
@@ -280,34 +299,65 @@ export function createCaptainAdmission(binding: Binding) {
       let captainBearer: string | null = null;
       let refresh: string | null = null;
       let actorId: string | null = null;
+      let familyId: string | null = null;
+      let acknowledged = false;
+      type Outcome = { kind: "pending"; customer: IdentitySdk.VerifiedIdentitySession } |
+        { kind: "approved"; receipt: Awaited<ReturnType<typeof commitAdmission>> } |
+        { kind: "failure"; error: unknown };
+      let outcome: Outcome;
       try {
         const customer = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, signal), customerIssued);
         if (customer.role !== "customer") throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-        if (await currentApplication(customerIssued.accessToken, customer.actorId, signal) === "PENDING") return { state: "pending" };
-        checkActive(signal);
-        const issued = await issueCaptain(customerIssued.accessToken, signal);
-        captainBearer = issued.accessToken;
-        const captain = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, captainBearer, signal), issued);
-        if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
-          throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        if (await currentApplication(customerIssued.accessToken, customer.actorId, signal) === "PENDING") {
+          outcome = { kind: "pending", customer };
+        } else {
+          checkActive(signal);
+          const issued = await issueCaptain(customerIssued.accessToken, signal);
+          captainBearer = issued.accessToken;
+          const captain = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(identityOrigin, captainBearer, signal), issued);
+          if (captain.role !== "captain" || captain.actorId !== customer.actorId) {
+            throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+          }
+          actorId = captain.actorId;
+          await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
+          checkActive(signal);
+          const grant = await establishPersistentIdentitySession(identityOrigin, captainBearer, signal);
+          refresh = grant.refreshToken;
+          familyId = grant.familyId;
+          requireLivePersistentGrant(grant);
+          const receipt = await commitAdmission(captainBearer, grant, captain, signal,
+            () => { acknowledged = true; captainBearer = null; });
+          outcome = { kind: "approved", receipt };
         }
-        actorId = captain.actorId;
-        await readApprovedCaptainStanding(dshOrigin, captainBearer, "captain", captain.actorId, signal);
-        checkActive(signal);
-        const grant = await establishPersistentIdentitySession(identityOrigin, captainBearer, signal);
-        refresh = grant.refreshToken;
-        requireLivePersistentGrant(grant);
-        const confirmed = await commitAdmission(captainBearer, grant, captain, signal, () => { captainBearer = null; });
-        return { state: "approved", session: confirmed };
       } catch (error) {
-        if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId);
-        if (signal.aborted ||
+        if (captainBearer) await abandonCaptain(captainBearer, refresh, actorId, familyId);
+        const known = signal.aborted ||
           (error instanceof IdentityClientError && error.code === "OPERATION_RESULT_UNKNOWN") ||
           captainEligibilityDenied(error) ||
-          (error instanceof CaptainStandingError && error.code === "OPERATION_RESULT_UNKNOWN")) throw error;
-        throw new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED");
+          (error instanceof CaptainStandingError && error.code === "OPERATION_RESULT_UNKNOWN");
+        outcome = { kind: "failure", error: acknowledged ? unknown() : known ? error : new IdentityClientError(0, "PHONE_CHALLENGE_CONSUMED") };
       } finally {
         await boundedCleanup(cleanup => revokeVerifiedIdentitySession(identityOrigin, customerIssued.accessToken, cleanup));
+      }
+      // Retire the temporary Customer credential before admitting any result.
+      // Acknowledged Captain credentials belong to recovery, not compensation:
+      // a lost presentation receipt must never revoke or replay that family.
+      checkActive(signal);
+      if (outcome.kind === "failure") throw outcome.error;
+      try {
+        if (outcome.kind === "pending") {
+          parseVerifiedIdentitySession(outcome.customer, expiryNow);
+          checkActive(signal);
+          return { state: "pending" };
+        }
+        const { receipt } = outcome;
+        const confirmed = await storage.run(receipt.confirm);
+        requireLivePersistentGrant(receipt.grant);
+        const session = parseVerifiedIdentitySession(confirmed.session, expiryNow);
+        checkActive(signal);
+        return { state: "approved", session: nativeSessionView(session) };
+      } catch {
+        throw unknown();
       }
     } finally {
       admissionBusy = false;
@@ -348,9 +398,9 @@ export function createCaptainAdmission(binding: Binding) {
       }
     });
   }
-  // Bind each private operation to the original rendered Identity receipt and
-  // DSH revision before entering credential storage. A new owner observation
-  // may shorten this authority, never extend it or replace the actor.
+  // Bind each private operation to the initiating Identity receipt and DSH
+  // standing. Success and authentic owner refusal share the same confirmation.
+  // A local exception or lost confirmation never settles a dispatched write.
   async function withVerifiedCaptainOwner<T extends { actorId: string }>(
     signal: AbortSignal, expected: CaptainStanding, initiating: CaptainSessionView | null, familyId: string | undefined,
     mutation: boolean, action: (origin: string, bearer: string, actorId: string, signal: AbortSignal) => Promise<T>,
@@ -382,19 +432,36 @@ export function createCaptainAdmission(binding: Binding) {
     if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
     await settlement.requireCurrent();
     requireInitiating();
+
+    let outcome: { ok: true; value: T } | { ok: false; refusal: DshPublicError };
     try {
-      const value = await action(dshOrigin, bearer, actor, signal);
+      outcome = { ok: true, value: await action(dshOrigin, bearer, actor, signal) };
+    } catch (cause) {
+      if (!mutation) throw cause;
+      const refusal = settleDshOwnerRefusal(cause, initialExpiry);
+      if (!refusal) throw unknown();
+      outcome = { ok: false, refusal };
+    }
+
+    let expiresAt: number;
+    try {
       requireInitiating();
-      if (value.actorId !== actor) throw stale();
+      if (outcome.ok && outcome.value.actorId !== actor) throw stale();
       if (!matches(await readApprovedCaptainStanding(dshOrigin, bearer, "captain", actor, signal))) throw stale();
       const confirmed = await settlement.confirm();
-      return { value, expiresAt: Math.min(requireInitiating(), confirmed.expiresAt) };
-    } catch (error) {
-      // A dispatched write with an unconfirmed outcome must be reconciled
-      // against the same recipient/event, not repeated as a fresh operation.
+      expiresAt = Math.min(requireInitiating(), confirmed.expiresAt);
+      checkActive(signal);
+      if (!Number.isSafeInteger(expiresAt) || expiresAt <= Math.max(now(), expiryNow())) throw stale();
+    } catch (cause) {
       if (mutation) throw unknown();
-      throw error;
+      throw cause;
     }
+    if (!outcome.ok) {
+      const refusal = settleDshOwnerRefusal(outcome.refusal, expiresAt);
+      if (!refusal || refusal.settledExpiresAt === undefined || refusal.settledExpiresAt <= Math.max(now(), expiryNow())) throw unknown();
+      throw refusal;
+    }
+    return { value: outcome.value, expiresAt };
   }
   return { readCaptainAdmission, requestCaptainPhoneCode, verifyCaptainCode, leaveCaptainAdmission, withVerifiedCaptainOwner };
 }

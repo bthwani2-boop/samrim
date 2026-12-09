@@ -251,3 +251,89 @@ test("a fully renewed customer receipt replaces the old evidence without revivin
   assert.equal(reads,2);
   assert.equal(h.owner.confirmed(replacement),true);
 });
+
+
+test("deadline reached during final Identity observation denies a session and releases only the read",async t=>{
+  const pending=deferred(),signals=[];
+  const h=harness(t,{read:async signal=>{signals.push(signal);return signals.length===1?pending.promise:signedOut;}});
+  let mono=100,advance=false;
+  const wall=Date.now();
+  t.mock.method(performance,"now",()=>mono);
+  t.mock.method(Date,"now",()=>{if(advance){advance=false;mono=20100;}return wall;});
+  advance=true;
+  pending.resolve({enabled:true,session:session(wall+120000)});
+  await flush();
+  assert.equal(h.state.session,null);
+  assert.equal(h.owner.confirmed(h.state),false);
+  assert.equal(signals[0].aborted,true);
+  assert.equal(h.state.busy,false);
+  h.owner.refresh(h.state);
+  await flush();
+  assert.equal(signals.length,2);
+  assert.equal(h.state.enabled,true);
+});
+
+test("expiry during credential settlement cannot confirm authentication",async t=>{
+  const pending=deferred(),signals=[];
+  const h=harness(t,{verify:async(_ticket,_code,signal)=>{signals.push(signal);return pending.promise;}});
+  await flush();
+  let mono=100,advance=false;
+  const wall=Date.now();
+  t.mock.method(performance,"now",()=>mono);
+  t.mock.method(Date,"now",()=>{if(advance){advance=false;mono=20100;}return wall;});
+  h.owner.setPhone("777123456");h.owner.requestCode(h.state);await flush();
+  h.owner.setCode("123456");h.owner.verify(h.state);
+  const verified=session(wall+120000);
+  advance=true;
+  pending.resolve(verified);await flush();
+  assert.equal(signals[0].aborted,true);
+  assert.equal(h.owner.confirmed(h.state),false);
+  assert.equal(h.state.session,null);
+  assert.equal(h.state.busy,false);
+});
+
+test("timer retirement is part of final admission rather than an unobserved gap",async t=>{
+  const pending=deferred(),signals=[];
+  const h=harness(t,{read:async signal=>{signals.push(signal);return pending.promise;}});
+  let mono=100,advance=false;
+  t.mock.method(performance,"now",()=>mono);
+  const clear=globalThis.clearTimeout;
+  t.mock.method(globalThis,"clearTimeout",handle=>{clear(handle);if(advance){advance=false;mono=20100;}});
+  const verified=session();
+  advance=true;
+  pending.resolve({enabled:true,session:verified});await flush();
+  assert.equal(signals[0].aborted,true);
+  assert.equal(h.owner.confirmed(h.state),false);
+  assert.equal(h.state.session,null);
+  assert.equal(h.state.busy,false);
+});
+
+test("a foreground observation that retires its work cannot publish or confirm that generation",async t=>{
+  let interrupt=false,reads=0,owner,view,resolve;
+  owner=createCustomerIdentityGate(()=>{
+    if(interrupt){interrupt=false;owner.hide();}
+    return true;
+  },{
+    read:async()=>{reads++;return new Promise(done=>{resolve=done;});},
+    request:async()=>assert.fail("unexpected request"),
+    verify:async()=>assert.fail("unexpected verify"),
+    leave:async()=>assert.fail("unexpected sign-out"),
+  },next=>{view=next;});
+  t.after(owner.stop);
+  owner.sync();
+  const first=resolve;
+  interrupt=true;
+  first({enabled:true,session:session()});
+  await flush();
+  assert.equal(reads,1);
+  assert.equal(view.session,null);
+  assert.equal(owner.confirmed(view),false);
+  owner.sync();
+  resolve({enabled:true,session:session()});
+  await flush();
+  const admitted=view;
+  assert.equal(owner.confirmed(admitted),true);
+  interrupt=true;
+  assert.equal(owner.confirmed(admitted),false);
+  assert.equal(view.session,null);
+});

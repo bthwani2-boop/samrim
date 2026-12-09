@@ -4,22 +4,15 @@ import { dshOperations } from "./generated/dsh-operations.ts";
 import { isDateTime } from "./owner-datetime.ts";
 import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
+import { isNotificationId } from "./wire-values.ts";
 
 export type NotificationKind = "CAPTAIN_STANDING_APPROVED" | "CAPTAIN_STANDING_SUSPENDED" | "CAPTAIN_STANDING_REVOKED" | "ORDER_READY";
 export type NotificationItem = Readonly<{ id: string; kind: NotificationKind; occurredAt: string; read: boolean }>;
-export type NotificationPage = Readonly<{ actorId: string; items: NotificationItem[]; unreadCount: number; nextCursor?: string }>;
+export type NotificationPage = Readonly<{ actorId: string; items: readonly NotificationItem[]; unreadCount: number; nextCursor?: string }>;
 export type NotificationReadReceipt = Readonly<{ actorId: string; id: string; read: true }>;
 
 const pageSize = 20;
-const eventPrefix = "captain-standing-";
 
-export function isNotificationId(value: unknown): value is string {
-  if (typeof value !== "string") return false;
-  if (/^order-ready-[a-f0-9]{32}$/.test(value)) return true;
-  if (!/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
-  const version = BigInt(value.slice(eventPrefix.length));
-  return version >= 2n && version <= 9223372036854775807n;
-}
 
 function invalid(): never {
   throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
@@ -30,19 +23,15 @@ function isNotificationKind(id: string, value: unknown): value is NotificationKi
   return value === "CAPTAIN_STANDING_APPROVED" || value === "CAPTAIN_STANDING_SUSPENDED" || value === "CAPTAIN_STANDING_REVOKED";
 }
 
-function requireContext(actor: string, bearer: string): void {
-  if (!isIdentityActorId(actor) || !isIdentityCredential(bearer)) {
-    throw new DshPublicError(401, "UNAUTHENTICATED");
-  }
-}
-
+// All callers consume detached, immutable admitted DSH facts. Freezing
+// only the envelope would leave its event membership and facts writable.
 function parseItem(raw: unknown): NotificationItem {
   const item = captureJsonRecord(raw);
   if (!item || !exactJsonKeys(item, ["id", "kind", "occurredAt", "read"]) || !isNotificationId(item.id) ||
       !isNotificationKind(item.id, item.kind) || !isDateTime(item.occurredAt) ||
       !/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/.test(item.occurredAt) ||
       item.occurredAt.startsWith("0000") || typeof item.read !== "boolean") return invalid();
-  return { id: item.id, kind: item.kind, occurredAt: item.occurredAt, read: item.read };
+  return Object.freeze({ id: item.id, kind: item.kind, occurredAt: item.occurredAt, read: item.read });
 }
 
 export function parseNotificationPage(raw: unknown, actor: string, after?: string): NotificationPage {
@@ -70,22 +59,29 @@ export function parseNotificationPage(raw: unknown, actor: string, after?: strin
     items.push(item);
   }
 
-  // The owner's total and rows come from one repeatable-read snapshot.
-  // Only a first page without a continuation is the entire inbox.
-  const complete = after === undefined && !hasCursor;
-  if (unread > value.unreadCount || (complete && unread !== value.unreadCount)) return invalid();
-
-  const page: NotificationPage = { actorId: actor, items, unreadCount: value.unreadCount };
-  if (!hasCursor) return page;
-  if (items.length !== pageSize || !isNotificationId(value.nextCursor) || value.nextCursor !== items.at(-1)?.id) return invalid();
-  return { ...page, nextCursor: value.nextCursor };
+  // Only a complete first page covers every unread row in the owner snapshot.
+  if (unread > value.unreadCount ||
+      (after === undefined && !hasCursor && unread !== value.unreadCount)) return invalid();
+  let nextCursor: string | undefined;
+  if (hasCursor) {
+    if (items.length !== pageSize || !isNotificationId(value.nextCursor) || value.nextCursor !== items.at(-1)?.id) return invalid();
+    nextCursor = value.nextCursor;
+  }
+  return Object.freeze({ actorId: actor, items: Object.freeze(items), unreadCount: value.unreadCount,
+    ...(nextCursor === undefined ? {} : { nextCursor }) });
 }
 
 export function parseNotificationReadReceipt(raw: unknown, actor: string, id: string): NotificationReadReceipt {
   const value = captureJsonRecord(raw);
   if (!isIdentityActorId(actor) || !isNotificationId(id) || !value || !exactJsonKeys(value, ["actorId", "id", "read"]) ||
       value.actorId !== actor || value.id !== id || value.read !== true) return invalid();
-  return { actorId: actor, id, read: true };
+  return Object.freeze({ actorId: actor, id, read: true });
+}
+
+function requireContext(actor: string, bearer: string): void {
+  if (!isIdentityActorId(actor) || !isIdentityCredential(bearer)) {
+    throw new DshPublicError(401, "UNAUTHENTICATED");
+  }
 }
 
 function notificationPath(after?: string, includeOrderReadiness = false): string {
@@ -129,12 +125,11 @@ export async function markActorNotificationRead(origin: string, bearer: string, 
   }
 }
 
-/** The initiating family is a constraint. Identity grants only the selected
- * operation; DSH owns recipient authorization and the notification records. */
+/** The initiating family constrains access. Identity grants only the
+ * selected operation; DSH owns recipient authorization and all durable facts. */
 export function createBrowserActorNotifications(identityOrigin: string, dshOrigin: string, session: BrowserIdentitySession) {
   const { execute, session: admitted } = createBrowserDshAccess(identityOrigin, dshOrigin, session, ["captain", "customer"]);
   const { actorId, role } = admitted;
-
   return {
     list(signal: AbortSignal, after?: string, includeOrderReadiness = false) {
       if (role === "captain" && (includeOrderReadiness || after?.startsWith("order-ready-"))) throw new DshPublicError(400, "INVALID_REQUEST");

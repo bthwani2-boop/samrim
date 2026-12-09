@@ -51,11 +51,11 @@ A Merchant may have several Stores; DSH owns MARKETPLACE/DIRECT relation, the si
 
 Technical adapters own transport and provider mechanics, not business facts. DSH owns media relationships, publication eligibility, Order conversation/message meaning, discovery-content semantics and transactional notification intent and recipient read state. Notification projections consume authorized committed canonical events, including verified WLT and Identity facts, and cannot create or alter the originating owner's entitlement, grant, payment or Order. DSH governs notification recipient scope, intent, deduplication and readback. Provider delivery/device receipt is transport evidence only; delivery failure cannot undo a committed message or other business effect. Use [journey proof](journeys.md) for applicable projection and recovery evidence; no separate notification service, shadow inbox or parallel writer follows from adding a provider. External financial providers remain rails around WLT truth, never internal ledger owners.
 
-A distinct new persistence structure, service, engine, bus, mechanism or package requires demonstrated current responsibility not correctly expressible by its existing owner, evidence that reuse or extension is insufficient, and a unique fact, contract and writer within applicable authorized admission. Identity, DSH and WLT remain the three admitted business services; a future additional service requires explicit human admission of its domain boundary and reconciliation of affected owners, placement, contracts, consumers and verification before implementation. A different channel, Store relation, actor surface, team, model or provider is not a distinct responsibility. This is a necessity rule for structural expansion, not an additional capability-voting process for work within admitted owners. Bounded projections and adapters may be rebuilt from owner truth; controlled migration coexistence must preserve readback and remove the losing path under [safety](safety.md).
+A distinct new persistence structure, service, engine, bus, mechanism or package requires demonstrated current responsibility not correctly expressible by its existing owner, evidence that reuse or extension is insufficient, and a unique fact, contract and writer within applicable authorized admission. Identity, DSH and WLT are the currently implemented business owner set, not a permanent service-count ceiling. Under the [standing development authorization](README.md#capability-admission--continuous-engineering-and-evidence-based-readiness), executors may independently admit and implement a new necessary service boundary when the above necessity and distinct ownership are demonstrated. Reconcile affected domain governance, placement, native workspace and runtime admission, contracts, consumers and verification with the new boundary as part of its complete implementation; no separate human approval for ordinary development, no duplicated existing owner, no bypass of protected runtime or production authority. A different channel, Store relation, actor surface, team, model or provider is not a distinct responsibility. This is a necessity rule for structural expansion, not an additional capability-voting process for work within admitted owners. Bounded projections and adapters may be rebuilt from owner truth; controlled migration coexistence must preserve readback and remove the losing path under [safety](safety.md).
 
 ## Cross-owner consistency and boundaries
 
-- **Direct owner access; zero application BFF — human decision 2026-12-02.** Customer, Merchant, Captain and Control Panel are presentation clients of the original Identity, DSH and WLT APIs through their public contracts/SDKs. **WLT is the authoritative financial read/write service for all four surfaces.** Each surface must support the financial reads and transactional commands required by its admitted capabilities, subject to the current actor's operation-specific authority and resource scope; the caller requests an effect, WLT alone authorizes and records it. No application or other service may write WLT persistence directly. Read-only admission is an interim capability boundary, not a permanent restriction on a surface or WLT. Follow [finance](finance.md) for business semantics and the [WLT development and runtime admission decision](engineering.md#local-development-data-lifecycle) for actual write admission; missing commands are implementation gaps, not authority to activate unaccepted operations. Application-host business/API forwarding, session-credential relays and replacement proxies/adapters performing those responsibilities are not target architecture. Identity owns session issuance, rotation and revocation; each receiving owner owns admission of direct requests and its operation-specific authorization, resource scope, validation and effect. Browser transport must preserve credential isolation and security at the actual owner trust boundary; native clients retain their direct owner contract. An existing BFF is transitional removal debt, not an architecture exemption. Do not introduce or expand it; preserve necessary protections until the complete affected consumer transition is proven under [safety](safety.md#software-and-supply-chain-safeguards), then delete the replaced route, source and references. Do not expose credentials, bypass security or use a renamed intermediary to satisfy the removal count. Presentation rendering and native network/TLS routing do not confer business authority or a new application API.
+- **Direct owner access; zero application BFF — human decision 2026-12-02.** Customer, Merchant, Captain and Control Panel are presentation clients of the original admitted owner APIs (currently Identity, DSH and WLT) through their public contracts/SDKs. **WLT is the authoritative financial read/write service for all four surfaces.** Each surface must support the financial reads and transactional commands required by its admitted capabilities, subject to the current actor's operation-specific authority and resource scope; the caller requests an effect, WLT alone authorizes and records it. No application or other service may write WLT persistence directly. Read-only admission is an interim capability boundary, not a permanent restriction on a surface or WLT. Follow [finance](finance.md) for business semantics and the [WLT development and runtime admission decision](engineering.md#local-development-data-lifecycle) for actual write admission; missing commands are implementation gaps, not authority to activate unaccepted operations. Application-host business/API forwarding, session-credential relays and replacement proxies/adapters performing those responsibilities are not target architecture. Identity owns session issuance, rotation and revocation; each receiving owner owns admission of direct requests and its operation-specific authorization, resource scope, validation and effect. Browser transport must preserve credential isolation and security at the actual owner trust boundary; native clients retain their direct owner contract. An existing BFF is transitional removal debt, not an architecture exemption. Do not introduce or expand it; preserve necessary protections until the complete affected consumer transition is proven under [safety](safety.md#software-and-supply-chain-safeguards), then delete the replaced route, source and references. Do not expose credentials, bypass security or use a renamed intermediary to satisfy the removal count. Presentation rendering and native network/TLS routing do not confer business authority or a new application API.
 - Never use another owner's database as an integration interface. Each owner controls its durable persistence and migration history under [SQL-01](engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades). A justified, bounded, explicitly owned read projection may consume authorized owner facts but never write them.
 - Every owner validates the current actor, Store scope, agreement, availability, expected version and other applicable invariants at its actual operation. Authoritative checkout price/eligibility is revalidated; neither client preview nor historical read grants a future write.
 - The semantic owner defines each shared contract value once: identity/type, exact representation, accepted domain, units/precision, absence/error meaning and permitted state transitions. Preserve identifiers and historical references verbatim; consumers cannot trim, normalize, reinterpret or widen them. Where a route or capability has a narrower admitted domain, specify it as that operation's constraint without redefining the underlying owner identity. Align actual OpenAPI, Go, SQL, generated clients and application readers/writers with the owner semantics; enforce independently at the relevant trust and persistence boundaries rather than introduce a universal validation engine.
@@ -98,6 +98,49 @@ The core owns and executes its required data, permissions, business rules, trans
 Prefer deterministic owner operations and established queries; admit model-assisted enhancements only when a demonstrated outcome warrants them. AI is an optional bounded aid, not a business owner, authority, consent or transaction. Provider integrations and tools consume the original owner contracts; they cannot establish alternative data, mutation, policy or financial authority. Assign any necessary conversation, preference or technical consumption state to one demonstrated owner with explicit purpose and lifecycle; do not create speculative storage, service or workflow engines.
 
 Any consequential price, inventory, purchase, financial, permission or customer-facing effect requires actual owner action authority, validation, version, idempotency and durable readback. Automatic actions require express bounded admission, deterministic policy, audit, stop/recovery and negative tests. Model and provider choices follow actual outcome, cost and risk evidence, not a fixed stack. Apply [optional model, tool and resource safeguards](safety.md#optional-model-tool-and-resource-safeguards) and [engineering acceptance](engineering.md#capability-scoped-implementation-acceptance-before-global-cutover). No parallel business or engineering workflow.
+
+## Canonical architecture diagram (C4 boundary)
+
+*Target contract and ownership boundaries only — not proof of deployed runtime or global acceptance.*
+
+```mermaid
+flowchart LR
+  subgraph Surfaces["Actor-Facing Surfaces (Presentation Only — Zero BFF)"]
+    Cust["Customer (Web / Android)"]
+    Merch["Merchant (Web / Android)"]
+    Capt["Captain (Web / Android)"]
+    Oper["Operator Control Panel (Web)"]
+  end
+
+  subgraph Owners["Canonical Business Owners (Direct Admitted Contracts)"]
+    ID["Identity Owner\nActors, Sessions, Roles, Grants"]
+    DSH["DSH Owner\nStores, Catalog, Cart, Quote, Orders, Fulfillment, HR"]
+    WLT["WLT Owner\nAgreements, Ledger, Allocation, COD, Settlement"]
+  end
+
+  subgraph Persistence["Isolated Owner Persistence (No Cross-Owner SQL)"]
+    DB_ID[("Identity PostgreSQL")]
+    DB_DSH[("DSH PostgreSQL")]
+    DB_WLT[("WLT PostgreSQL")]
+  end
+
+  Rails["External Financial Rails\n(WireMock in Dev / Approved Providers)"]
+
+  Cust --> ID & DSH & WLT
+  Merch --> ID & DSH & WLT
+  Capt --> ID & DSH & WLT
+  Oper --> ID & DSH & WLT
+
+  DSH -. "Verify Actor / Grant" .-> ID
+  WLT -. "Verify Actor / Grant" .-> ID
+  WLT -. "Verify Store Standing & Intent" .-> DSH
+  DSH -. "Request Payment Allocation / Readback" .-> WLT
+
+  ID --> DB_ID
+  DSH --> DB_DSH
+  WLT --> DB_WLT
+  WLT --> Rails
+```
 
 ## Acceptance boundary
 

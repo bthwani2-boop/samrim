@@ -96,8 +96,17 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 	if err := mountStoreRoutes(routes, db, schema, identity, c.availability, c.merchant); err != nil {
 		return nil, fmt.Errorf("DSH protected Store capabilities cannot start: %w", err)
 	}
+	if c.availability || c.merchant {
+		if err := mountMerchantFulfillmentRoutes(routes, db, schema, identity); err != nil {
+			return nil, fmt.Errorf("DSH Merchant fulfillment routes cannot start: %w", err)
+		}
+	}
 	if c.availability {
-		privatePrefixes = append(privatePrefixes, "/v1/stores/", "/v1/operators/cities/")
+		stageTargets := orders.NewStageTargetHandler(db, schema, identity)
+		routes.Handle("GET "+orders.StageTargetPath, stageTargets)
+		routes.Handle("PATCH "+orders.StageTargetPath, orders.NewStageTargetApprovalHandler(db, schema, identity))
+		routes.Handle(orders.StageTargetPath, stageTargets)
+		privatePrefixes = append(privatePrefixes, "/v1/stores/", "/v1/operators/cities/", "/v1/operators/order-stage-targets/")
 	}
 	if c.captain {
 		repo, err := captainstanding.NewPostgresRepository(db, schema)
@@ -115,6 +124,10 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 		inbox := notifications.NewHandler(identity, notificationStore)
 		routes.Handle(notifications.InboxPath, inbox)
 		routes.Handle(notifications.InboxPath+"/", inbox)
+		if err := mountCaptainFulfillmentRoutes(routes, db, schema, identity); err != nil {
+			return nil, fmt.Errorf("DSH Captain fulfillment routes cannot start: %w", err)
+		}
+		privatePrefixes = append(privatePrefixes, "/v1/captains/me/")
 		if c.interest {
 			interestRepo, err := captainstanding.NewPostgresInterestRepository(db, schema)
 			if err != nil {

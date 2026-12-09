@@ -1,3 +1,6 @@
+import { isIdentityActorId } from "@bthwani/identity";
+import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
+
 /** Bound the UTF-8 representation without allocating an encoded copy or
  * requiring browser-only globals in native clients. Lone surrogates have
  * no valid UTF-8 representation and must not be silently replaced.
@@ -66,4 +69,55 @@ export function isDshInt64VersionCursor(value: unknown): value is string {
 /** Version cursors for projections whose wire versions are safe JS integers. */
 export function isDshSafeVersionCursor(value: unknown): value is string {
   return isDshInt64VersionCursor(value) && BigInt(value) <= BigInt(Number.MAX_SAFE_INTEGER);
+}
+
+const idRule = /^addr-[a-f0-9]{32}$/;
+export function isCustomerAddressId(value: unknown): value is string {
+  return typeof value === "string" && idRule.test(value);
+}
+
+const employeeId = /^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$/;
+export function isCompanyEmployeeId(value: unknown): value is string {
+  return typeof value === "string" && employeeId.test(value);
+}
+
+// Order stage selectors shared by the owner client and its browser transport.
+export const orderInitialStages = ["CREATED", "MERCHANT_ACCEPTED", "PREPARING"] as const;
+export const orderReadyStages = {
+  BTHWANI_CAPTAIN: "READY_FOR_DISPATCH",
+  PARTNER_CAPTAIN: "READY_FOR_STORE_CAPTAIN",
+  CUSTOMER_PICKUP: "READY_FOR_PICKUP",
+} as const;
+type OrderStageMode = keyof typeof orderReadyStages;
+export type OrderStage = (typeof orderInitialStages)[number] | (typeof orderReadyStages)[OrderStageMode];
+export function isOrderStageScope(mode: unknown, stage: unknown): boolean {
+  return typeof mode === "string" && Object.hasOwn(orderReadyStages, mode) &&
+    ((orderInitialStages as readonly unknown[]).includes(stage) || stage === orderReadyStages[mode as OrderStageMode]);
+}
+
+const eventPrefix = "captain-standing-";
+export function isNotificationId(value: unknown): value is string {
+  if (typeof value !== "string") return false;
+  if (/^order-ready-[a-f0-9]{32}$/.test(value)) return true;
+  if (!/^captain-standing-[1-9][0-9]{0,18}$/.test(value)) return false;
+  const version = BigInt(value.slice(eventPrefix.length));
+  return version >= 2n && version <= 9223372036854775807n;
+}
+
+export function isOrderId(value: unknown): value is string {
+  return typeof value === "string" && value.length === 38 && /^order-[a-f0-9]{32}$/.test(value);
+}
+
+export function isCaptainStandingActorId(value: unknown): value is string {
+  return isIdentityActorId(value) && value !== "." && value !== ".." && !/[/\\]/.test(value);
+}
+
+export function publicationReviewCursorStoreId(
+  cursor: unknown, city: string, relation: StoreRelation,
+): string | undefined {
+  if (typeof cursor !== "string" || !isPublicId(city) || !isStoreRelation(relation)) return;
+  const prefix = `${city}.${relation}.`;
+  if (!cursor.startsWith(prefix)) return;
+  const storeId = cursor.slice(prefix.length);
+  return isPublicId(storeId) ? storeId : undefined;
 }

@@ -26,6 +26,7 @@ validate_compose_model() {
     def owner($name; $port; $published; $dependencies):
       .image == ("bthwani/"+$name+":live") and .pull_policy == "never" and
       .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile","target":"live"} and
+      .restart == "no" and
       (.develop | if .watch[0].exec == {"command":null} then del(.watch[0].exec) else . end) ==
         {"watch":[{"path":("../services/"+$name),"action":"rebuild"}]} and
       .user == "65532:65532" and .read_only == true and
@@ -40,7 +41,6 @@ validate_compose_model() {
     .name == "bthwani-live" and
     (.services | exact_keys(["postgres","identity","dsh","wlt","mailpit","payment-mock"])) and
     all(.services[];
-      .restart == "unless-stopped" and
       .privileged != true and .network_mode == null and .pid == null and .ipc == null and
       .devices == null and .device_cgroup_rules == null and .cap_add == null and
       .volumes_from == null and .container_name == null and .extra_hosts == null and
@@ -56,6 +56,7 @@ validate_compose_model() {
     (.secrets | exact_keys(["postgres_admin"])) and
     .secrets.postgres_admin == {"name":($model.name+"_postgres_admin"),"environment":"POSTGRES_ADMIN_PASSWORD"} and
     (.services.postgres |
+      .restart == "unless-stopped" and
       (.image | test("^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$")) and
       .build == null and .develop == null and (.profiles // [] | length) == 0 and
       (.ports // [] | length) == 0 and (.networks | exact_keys(["database"])) and
@@ -92,11 +93,12 @@ validate_compose_model() {
       .environment.WLT_IDENTITY_ORIGIN == "http://identity:3302" and
       .environment.WLT_DSH_ORIGIN == "http://dsh:8080") and
     (.services.mailpit |
+      .restart == "unless-stopped" and
       .profiles == ["phone"] and (.image | test("^axllent/mailpit:[^@]+@sha256:[a-f0-9]{64}$")) and
       .build == null and .develop == null and (.networks | exact_keys(["api"])) and trust("mailpit") and
       loopback_port("3236";8025) and .command == ["--smtp-require-tls",
         "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
-    (.services["payment-mock"] | del(.logging,.restart) == {
+    (.services["payment-mock"] | .restart == "unless-stopped" and del(.logging,.restart) == {
       "profiles":["payment-test"],"image":"bthwani/payment-mock:dev",
       "pull_policy":"never","user":"1000:1000","cap_drop":["ALL"],
       "security_opt":["no-new-privileges:true"],"networks":{"payment-test":null},
@@ -271,7 +273,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
   }
   mutations=(
     '.services.postgres.restart = "no"'
-    '.services.identity.restart = "no"'
+    '.services.identity.restart = "unless-stopped"'
     '.services.dsh.restart = "on-failure"'
     '.services.wlt.restart = "always"'
     '.services.mailpit.restart = "no"'
@@ -322,7 +324,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.networks.database.name = "retained_database"'
     '.services.identity.image = "bthwani/identity:dev"'
     '.services.dsh.build.target = "committed"'
-    '.services.wlt.develop.watch[0].path = "../services/dsh"'
+    'del(.services.wlt.develop)'
     '.services.identity.ports[0].published = "3201"'
     '.services.dsh.environment.DSH_DB_HOST = "retained"'
     '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
@@ -337,8 +339,8 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.wlt.environment.WLT_BROWSER_ORIGINS = "*"'
     '.services.wlt.environment.WLT_BROWSER_ORIGINS = "http://localhost:8081"'
     '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
-    '.services.wlt.develop.watch[0].ignore = ["backend/"]'
-    '.services.identity.develop.watch[0].exec = {"command":["unexpected"]}'
+    '.services.dsh.develop.watch[0].path = "../services/wlt"'
+    '.services.identity.develop.watch[0].action = "sync+restart"'
     '.services.mailpit.ports[0].protocol = "udp"'
     '.secrets.postgres_admin.name = "retained_postgres_admin"'
   )

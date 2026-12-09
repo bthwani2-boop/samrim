@@ -267,7 +267,8 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 0, 200, 1},
 		{"GET", OperatorCaptainsPath, "listOperatorCaptainStandings", "", 1, 403, 0},
 		{"GET", operatorCaptainPrefix + "captain-a/standing", "getOperatorCaptainStanding", "", 2, 403, 0},
-		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 2, 503, 1},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 2, 403, 0},
+		{"PATCH", operatorCaptainPrefix + "captain-a/standing", "changeCaptainStandingByAuthorizedOperator", `{"status":"APPROVED","expectedVersion":1,"operationId":"operation-123","reason":"review"}`, 3, 503, 1},
 	} {
 		t.Run(fmt.Sprintf("%s/%s/%d", tc.method, tc.operation, tc.denyAt), func(t *testing.T) {
 			calls := 0
@@ -301,8 +302,11 @@ func TestOperatorReviewBrowserGrantBoundToMatchedOperation(t *testing.T) {
 			w := httptest.NewRecorder()
 			handler.ServeHTTP(w, req)
 			wantCalls := 2
-			if tc.denyAt == 1 {
-				wantCalls = 1
+			if tc.method == http.MethodPatch {
+				wantCalls = 3
+			}
+			if tc.denyAt != 0 {
+				wantCalls = tc.denyAt
 			}
 			if w.Code != tc.want || repo.changes != tc.changes || calls != wantCalls {
 				t.Fatalf("status=%d calls=%d changes=%d body=%s", w.Code, calls, repo.changes, w.Body)
@@ -391,6 +395,7 @@ func TestBrowserOperatorReviewAdmitsOwnerActorEncoding(t *testing.T) {
 					wantPre, wantActual, wantCalls, wantOrigin = 204, 200, 2, origin
 					if method == "PATCH" {
 						wantChanges = 1
+						wantCalls = 3
 					}
 				}
 				if w.Code != wantPre || calls != 0 || w.Header().Get("Access-Control-Allow-Origin") != wantOrigin {

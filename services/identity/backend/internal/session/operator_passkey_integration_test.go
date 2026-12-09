@@ -419,8 +419,12 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			t.Fatalf("old access survived recovery: %v", err)
 		}
 	}
-	for _, d := range [][32]byte{oldRefresh, maxRefresh} {
-		if _, err = owner.RotatePersistent(ctx, d, nil); !errors.Is(err, ErrUnauthorized) {
+	for _, credential := range []struct {
+		digest [32]byte
+		family string
+	}{{oldRefresh, oldFamily.FamilyID}, {maxRefresh, maxFamily.FamilyID}} {
+		expected := &SessionContext{ActorID: actor, Role: "operator", FamilyID: credential.family}
+		if _, err = owner.RotatePersistent(ctx, credential.digest, expected); !errors.Is(err, ErrUnauthorized) {
 			t.Fatalf("old refresh survived recovery: %v", err)
 		}
 	}
@@ -599,7 +603,7 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 			{"catalog", []string{"listOperatorCatalogVerticals", "changeOperatorCatalogVertical", "listOperatorCatalogCategories", "changeOperatorCatalogCategory", "listOperatorSharedCatalogProducts", "createOperatorSharedCatalogDraft"}},
 			{"merchant", []string{"listOperatorStorePublicationReview"}},
 			{"operations", []string{"listOperatorCaptainInterest", "markOperatorCaptainInterestContacted", "listOperatorCaptainStandings", "getOperatorCaptainStanding", "changeCaptainStandingByAuthorizedOperator", "getStoreOperationalAvailability", "updateStoreOperationalAvailability"}},
-			{"platform_policies", []string{"getCityStoreOperationalPolicy", "replaceCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "replaceCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "replaceCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "changeOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"}},
+			{"platform_policies", []string{"getCityStoreOperationalPolicy", "listCityStoreOperationalPolicyHistory", "getCityDeliveryPolicy", "previewCityDeliveryPolicy", "getCityFulfillmentPolicy", "getOperatorStoreRegistrationPolicy", "listOperatorStoreRegistrationPolicyHistory"}},
 		}
 		allOperations := append([]string{}, ops...)
 		for _, f := range families {
@@ -652,6 +656,55 @@ func TestOperatorPasskeyRealWebAuthnSignatureSQL(t *testing.T) {
 				resolve(grant, op, 200)
 			}
 		}
+		// Composed policy grants require both independent current permissions.
+		for _, domain := range []struct {
+			scope      string
+			operations []string
+		}{
+			{"operations", []string{"replaceCityStoreOperationalPolicy", "replaceCityDeliveryPolicy", "replaceCityFulfillmentPolicy", "readOrderStageTarget"}},
+			{"merchant", []string{"changeOperatorStoreRegistrationPolicy"}},
+		} {
+			setScope := func(scope, state string) {
+				t.Helper()
+				if _, err := db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state=$2 WHERE actor_id=$1 AND permission=$3", actor, state, scope); err != nil {
+					t.Fatal(err)
+				}
+			}
+			for _, op := range domain.operations {
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			setScope("platform_policies", "ACTIVE")
+			for _, op := range domain.operations {
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			setScope("platform_policies", "REVOKED")
+			setScope(domain.scope, "ACTIVE")
+			for _, op := range domain.operations {
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			setScope("platform_policies", "ACTIVE")
+			grants := map[string]string{}
+			for _, op := range domain.operations {
+				grants[op] = issue(op)
+				resolve(grants[op], op, 200)
+			}
+			setScope(domain.scope, "REVOKED")
+			for op, grant := range grants {
+				resolve(grant, op, 403)
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			setScope(domain.scope, "ACTIVE")
+			for _, op := range domain.operations {
+				grants[op] = issue(op)
+			}
+			setScope("platform_policies", "REVOKED")
+			for op, grant := range grants {
+				resolve(grant, op, 403)
+				request("POST", BrowserOwnerGrantPath, nil, cookies, expected, op, 403)
+			}
+			setScope(domain.scope, "REVOKED")
+		}
+
 		// A real permission withdrawal invalidates grants without changing the actor's session.
 		if _, err = db.ExecContext(ctx, "UPDATE "+q("operator_permissions")+" SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", actor); err != nil {
 			t.Fatal(err)

@@ -14,7 +14,7 @@ test("every Captain SPA page uses its descriptive title for focused Web navigati
     assert.ok(title?.startsWith("بثواني — "), `${route}: descriptive title missing`);
     assert.ok(!titles.has(title), `${route}: duplicate title`);
     titles.add(title);
-    assert.match(source, /import \{ WebDocumentTitle \} from "@bthwani\/tamagui-config\/navigation";/, route);
+    assert.match(source, /import \{ WebDocumentTitle \} from "@bthwani\/expo-experience\/navigation";/, route);
     assert.doesNotMatch(source, /generateMetadata|expo-router\/server/, route);
     assert.match(source, /<WebDocumentTitle title=\{pageTitle\} \/>/, route);
   }

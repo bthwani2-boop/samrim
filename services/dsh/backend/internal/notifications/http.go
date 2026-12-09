@@ -19,7 +19,7 @@ type Identity interface {
 }
 type Store interface {
 	List(context.Context, identityaccess.VerifiedActor, string, bool) (Page, error)
-	MarkRead(context.Context, identityaccess.VerifiedActor, string) (Receipt, error)
+	MarkRead(context.Context, identityaccess.VerifiedActor, string, func(context.Context) error) (Receipt, error)
 }
 type Handler struct {
 	identity Identity
@@ -176,30 +176,40 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		identityFailure(w, err)
 		return
 	}
-	if ctx.Err() != nil {
-		fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
-		return
+	// Reuse the same resolved route credential for every observation.
+	// A replacement principal is not the originally admitted recipient.
+	confirmRecipient := func(ctx context.Context) error {
+		current, err := actorFor(ctx, resolve, bearer)
+		if err != nil {
+			return err
+		}
+		if current != actor {
+			return identityaccess.ErrForbidden
+		}
+		return nil
 	}
 	var value any
 	if id == "" {
 		value, err = h.store.List(ctx, actor, after, includeOrders)
 	} else {
-		value, err = h.store.MarkRead(ctx, actor, id)
+		value, err = h.store.MarkRead(ctx, actor, id, confirmRecipient)
+	}
+	// An authority rejection inside the owner transaction is known to
+	// precede commit. It must not be described as a committed/unknown
+	// operation, and it must never publish an acknowledgement receipt.
+	var denied *recipientAuthorityError
+	if errors.As(err, &denied) {
+		identityFailure(w, denied.cause)
+		return
 	}
 
-	// A response must not outlive the verified recipient or request
-	// lifetime. Once a write is attempted, loss of confirmation is unknown.
-	current, verifyErr := actorFor(ctx, resolve, bearer)
-	if ctx.Err() != nil {
-		verifyErr = ErrUnavailable
-	}
-	if verifyErr != nil || current != actor {
-		if id != "" {
+	// Every private result, including absence, requires a fresh observation.
+	// An acknowledgement may already be durable at this boundary.
+	if verifyErr := confirmRecipient(ctx); verifyErr != nil {
+		if id != "" && !errors.Is(err, ErrInvalid) && !errors.Is(err, ErrNotFound) {
 			fail(w, http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
-		} else if verifyErr != nil {
-			identityFailure(w, verifyErr)
 		} else {
-			fail(w, http.StatusForbidden, "FORBIDDEN")
+			identityFailure(w, verifyErr)
 		}
 		return
 	}
@@ -218,7 +228,7 @@ func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	if id == "" {
 		page, ok := value.(Page)
-		if !ok || page.ActorID != actor.Subject || page.Items == nil {
+		if !ok || !page.validFor(actor, after, includeOrders) {
 			fail(w, http.StatusServiceUnavailable, "OWNER_UNAVAILABLE")
 			return
 		}

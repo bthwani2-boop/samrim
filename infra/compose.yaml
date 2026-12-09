@@ -9,7 +9,8 @@ x-logging: &logging
     max-file: "3"
 
 x-owner: &owner
-  restart: unless-stopped
+  # A failed owner admission is not a transient restart signal.
+  restart: "no"
   read_only: true
   cap_drop: [ALL]
   security_opt: [no-new-privileges:true]

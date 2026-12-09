@@ -1,5 +1,5 @@
 "use client";
-import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { type BrowserOperatorWorkspaceAccess, operatorOperationScopesPresent } from "@bthwani/identity";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { loadPolicyCities } from "../../../../src/features/policies/policy-city-directory";
 import StoreRegistrationPolicyEditor from "../../../../src/features/policies/store-registration-policy-editor";
@@ -7,14 +7,15 @@ import { OperatorOwnerView } from "../../../../src/features/session/operator-own
 
 
 async function load(_input: null, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  const access = { ...browserAccess.session, grants: browserAccess.grants };
-  if (!access?.grants.includes("platform_policies")) {
+  const { session } = browserAccess;
+  if (!operatorOperationScopesPresent(browserAccess, "getOperatorStoreRegistrationPolicy")) {
     return <WorkspaceUnavailable title="سياسة قبول المتاجر"
-      description="يتطلب تعديل قبول المتاجر جلسة سارية وصلاحية إدارة السياسات."
+      description="تتطلب قراءة سياسة قبول المتاجر جلسة سارية وصلاحية قراءة السياسات."
       reason="access-unverified" />;
   }
   const directory = await loadPolicyCities(signal);
-  return <StoreRegistrationPolicyEditor key={JSON.stringify([access.actorId, access.familyId])} session={browserAccess.session} directory={directory} />;
+  return <StoreRegistrationPolicyEditor key={JSON.stringify([session.actorId, session.familyId])} session={session}
+    canChange={operatorOperationScopesPresent(browserAccess, "changeOperatorStoreRegistrationPolicy")} directory={directory} />;
 }
 
 export default function Page() { return <OperatorOwnerView input={null} load={load} />; }

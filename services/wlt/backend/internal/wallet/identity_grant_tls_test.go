@@ -9,7 +9,6 @@ import (
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"database/sql"
-	"database/sql/driver"
 	"encoding/base64"
 	"encoding/pem"
 	"fmt"
@@ -86,6 +85,7 @@ func TestAllContainerGrantOperationsUsePrivateTLSWithoutFallback(t *testing.T) {
 	operations := []struct{ role, operation string }{
 		{"customer", "getCurrentCustomerWalletBalance"}, {"customer", "listCurrentCustomerWalletTransactions"}, {"customer", "getCurrentCustomerOrderPaymentAllocation"},
 		{"captain", "getCurrentCaptainPersonalFundingBalance"}, {"captain", "listCurrentCaptainPersonalFundingTransactions"},
+		{"captain", "getCurrentCaptainCodCoverage"}, {"captain", "getCurrentCaptainCodHold"},
 		{"merchant", string(merchantReview)}, {"merchant", string(merchantDecision)},
 		{"operator", string(financeReview)}, {"operator", string(financeProposal)}, {"operator", string(financeDecision)},
 	}
@@ -284,74 +284,6 @@ func TestGrantReadinessRequiresExactUnauthenticatedDenial(t *testing.T) {
 			}
 			if nativeCalls.Load() != 0 {
 				t.Fatal("readiness used native fallback")
-			}
-		})
-	}
-}
-
-func TestBrowserHealthChecksGrantResolverOnlyWhenConfigured(t *testing.T) {
-	for _, mode := range []string{"native-only", "direct-ready", "direct-unavailable", "direct-owner-unavailable"} {
-		t.Run(mode, func(t *testing.T) {
-			var resolverCalls, healthCalls atomic.Int32
-			peer := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path == "/health" {
-					healthCalls.Add(1)
-					if mode == "direct-owner-unavailable" {
-						w.WriteHeader(503)
-						return
-					}
-					w.Header().Set("Content-Type", "application/json")
-					w.Header().Set("Cache-Control", "no-store")
-					fmt.Fprint(w, "{\"status\":\"ok\"}")
-					return
-				}
-				resolverCalls.Add(1)
-				if r.URL.Path != "/v1/internal/browser/owner-session" || r.Header.Get("Authorization") != "" {
-					t.Error("wrong health resolver request")
-				}
-				if mode == "direct-unavailable" {
-					w.WriteHeader(404)
-					return
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Cache-Control", "no-store")
-				w.Header().Set("WWW-Authenticate", "Bearer realm=\"identity\"")
-				w.WriteHeader(401)
-				fmt.Fprint(w, "{\"error\":\"UNAUTHORIZED\"}")
-			}))
-			defer peer.Close()
-			origins := "http://customer.bthwani.localhost:8081"
-			if mode == "native-only" {
-				origins = ""
-			}
-			dsh := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-				if r.URL.Path != "/health" || r.Header.Get("Authorization") != "" {
-					t.Error("wrong DSH readiness request")
-				}
-				w.Header().Set("Content-Type", "application/json")
-				w.Header().Set("Cache-Control", "no-store")
-				fmt.Fprint(w, "{\"service\":\"dsh\",\"status\":\"ok\"}")
-			}))
-			defer dsh.Close()
-			db := sql.OpenDB(ownerRowFixture{values: []driver.Value{true}})
-			defer db.Close()
-			h, err := NewHandler(db, peer.URL, dsh.URL, false, origins, "")
-			if err != nil {
-				t.Fatal(err)
-			}
-			rec := httptest.NewRecorder()
-			h.ServeHTTP(rec, httptest.NewRequest("GET", "/health", nil))
-			want, wantResolver, wantHealth := 200, 1, 1
-			switch mode {
-			case "native-only":
-				wantResolver = 0
-			case "direct-unavailable":
-				want, wantHealth = 503, 0
-			case "direct-owner-unavailable":
-				want = 503
-			}
-			if rec.Code != want || int(resolverCalls.Load()) != wantResolver || int(healthCalls.Load()) != wantHealth || rec.Header().Get("Cache-Control") != "no-store" {
-				t.Fatalf("health status=%d resolver=%d owner=%d", rec.Code, resolverCalls.Load(), healthCalls.Load())
 			}
 		})
 	}

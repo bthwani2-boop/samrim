@@ -45,6 +45,38 @@ func validateMerchantCatalogDraft(input MerchantCatalogDraftChange) (MerchantCat
 	return input, price, nil
 }
 
+func catalogDraftFingerprint(storeID string, input MerchantCatalogDraftChange) (string, error) {
+	payload, err := json.Marshal(struct {
+		StoreID string                     `json:"storeId"`
+		Input   MerchantCatalogDraftChange `json:"input"`
+	}{StoreID: storeID, Input: input})
+	if err != nil {
+		return "", ErrInvalidCatalogChange
+	}
+	hash := sha256.Sum256(payload)
+	return hex.EncodeToString(hash[:]), nil
+}
+
+func lockCatalogProductName(ctx context.Context, tx *sql.Tx, verticalID, name string) error {
+	_, err := tx.ExecContext(ctx, `SELECT pg_catalog.pg_advisory_xact_lock(pg_catalog.hashtextextended(
+		'dsh.catalog-product-name:' || $1 || ':' || lower(pg_catalog.normalize(btrim($2), 'NFC')), 0))`, verticalID, name)
+	if err != nil {
+		return storeaccess.ErrStoreOwnerUnavailable
+	}
+	return nil
+}
+
+func lockMerchantCatalogProductName(ctx context.Context, tx *sql.Tx, storeID, name string) (string, error) {
+	var verticalID string
+	if err := tx.QueryRowContext(ctx, "SELECT vertical_id FROM stores WHERE id=$1 FOR SHARE", storeID).Scan(&verticalID); err != nil {
+		return "", storeaccess.ErrStoreOwnerUnavailable
+	}
+	if err := lockCatalogProductName(ctx, tx, verticalID, name); err != nil {
+		return "", err
+	}
+	return verticalID, nil
+}
+
 func (s *Catalog) catalogDraftSnapshot(ctx context.Context, tx *sql.Tx, storeID, offerID, scope string) (MerchantCatalogOffer, error) {
 	var item MerchantCatalogOffer
 	item.StoreID = storeID
@@ -121,15 +153,10 @@ func (s *Catalog) createCatalogDraft(ctx context.Context, resolve storeaccess.Me
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
 	}
-	payload, err := json.Marshal(struct {
-		StoreID string                     `json:"storeId"`
-		Input   MerchantCatalogDraftChange `json:"input"`
-	}{StoreID: storeID, Input: input})
+	fingerprint, err := catalogDraftFingerprint(storeID, input)
 	if err != nil {
-		return MerchantCatalogDraftResult{}, ErrInvalidCatalogChange
+		return MerchantCatalogDraftResult{}, err
 	}
-	hash := sha256.Sum256(payload)
-	fingerprint := hex.EncodeToString(hash[:])
 	tx, err := s.beginCatalogCommand(ctx, actorID, storeID)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err
@@ -175,6 +202,14 @@ func (s *Catalog) recordCatalogCreation(ctx context.Context, tx *sql.Tx, actorID
 }
 
 func (s *Catalog) createCatalogDraftTx(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
+	if _, err := lockMerchantCatalogProductName(ctx, tx, storeID, input.Name); err != nil {
+		return MerchantCatalogDraftResult{}, err
+	}
+	return s.createCatalogDraftTxLocked(ctx, tx, actorID, storeID, input, price, fingerprint)
+}
+
+// The caller holds the Store/vertical name lock across admission and insert.
+func (s *Catalog) createCatalogDraftTxLocked(ctx context.Context, tx *sql.Tx, actorID, storeID string, input MerchantCatalogDraftChange, price int64, fingerprint string) (MerchantCatalogDraftResult, error) {
 	offerID, replay, err := s.findCatalogCreation(ctx, tx, actorID, storeID, input.OperationID, fingerprint)
 	if err != nil {
 		return MerchantCatalogDraftResult{}, err

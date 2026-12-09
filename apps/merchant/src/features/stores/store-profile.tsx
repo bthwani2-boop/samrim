@@ -1,8 +1,8 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as recoveryPort } from "@bthwani/expo-experience/recovery-storage";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { ActivityIndicator, Pressable, Text, TextInput, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
-import { merchantCommandStorage as recoveryPort } from "../mutation-recovery/command-storage";
 import { createStoreProfileController } from "./store-profile-controller";
 import { readStoreProfile, saveStoreProfile } from "./store-profile-transport";
 

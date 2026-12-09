@@ -148,3 +148,134 @@ test("binding Identity evidence arms the earliest deadline and retains its clock
   assert.equal(captured.aborted,true);
   pending.resolve("late");
 });
+
+test("Customer settlement is classified only after cleanup of the original lifetime", async t => {
+  for (const invalidation of ["elapsed", "rollback", "nonfinite", "cancelled"]) {
+    for (const refusal of [false, true]) {
+      await t.test(`${invalidation}:${refusal ? "refusal" : "receipt"}`, async t => {
+        let mono = 100, ownedSignal, check;
+        const caller = new AbortController();
+        const failure = new Error("owner refusal");
+        t.mock.method(performance, "now", () => mono);
+        const remove = AbortSignal.prototype.removeEventListener;
+        t.mock.method(AbortSignal.prototype, "removeEventListener", function (...args) {
+          remove.apply(this, args);
+          if (this !== ownedSignal) return;
+          if (invalidation === "cancelled") caller.abort();
+          else mono = invalidation === "elapsed" ? 1100 : invalidation === "rollback" ? 99 : NaN;
+        });
+        const result = await runCustomerOwnerOperation(caller.signal, 1000, async (signal, current) => {
+          ownedSignal = signal;
+          check = current;
+          if (refusal) throw failure;
+          return "receipt";
+        }, fail);
+        assert.equal(result.interrupted, true);
+        assert.equal(ownedSignal.aborted, true);
+        assert.throws(check, { name: "AbortError" });
+      });
+    }
+  }
+});
+
+
+test("elapsed time during the final Identity observation cannot admit a receipt or refusal", async t => {
+  for (const refusal of [false, true]) {
+    await t.test(refusal ? "refusal" : "receipt", async t => {
+      const wall = Date.now();
+      let mono = 100, advance = false, ownedSignal;
+      const remove = AbortSignal.prototype.removeEventListener;
+      t.mock.method(performance, "now", () => mono);
+      t.mock.method(Date, "now", () => {
+        if (advance) { advance = false; mono = 1100; }
+        return wall;
+      });
+      t.mock.method(AbortSignal.prototype, "removeEventListener", function (...args) {
+        remove.apply(this, args);
+        if (this === ownedSignal) advance = true;
+      });
+      const result = await runCustomerOwnerOperation(live(), 1000, async signal => {
+        ownedSignal = signal;
+        if (refusal) throw new Error("owner refusal");
+        return "receipt";
+      }, fail);
+      assert.equal(result.interrupted, true);
+      assert.equal(ownedSignal.aborted, true);
+    });
+  }
+});
+
+test("elapsed time during the last predispatch Identity observation denies dispatch", async t => {
+  const wall = Date.now();
+  let mono = 100, observations = 0, dispatched = 0;
+  t.mock.method(performance, "now", () => mono);
+  t.mock.method(Date, "now", () => {
+    if (++observations === 4) mono = 1100;
+    return wall;
+  });
+  const result = await runCustomerOwnerOperation(live(), 1000, async () => {
+    dispatched++;
+    return "receipt";
+  }, fail);
+  assert.equal(dispatched, 0);
+  assert.equal(result.interrupted, true);
+});
+
+test("elapsed time during the trailing budget sample cannot extend finite evidence", async t => {
+  const wall = Date.now();
+  let mono = 100, finishing = false, samples = 0, ownedSignal;
+  const remove = AbortSignal.prototype.removeEventListener;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => {
+    if (finishing && ++samples === 3) mono = 200;
+    return mono;
+  });
+  t.mock.method(AbortSignal.prototype, "removeEventListener", function (...args) {
+    remove.apply(this, args);
+    if (this === ownedSignal) finishing = true;
+  });
+  const result = await runCustomerOwnerOperation(live(), 1000, async (signal, _check, _now, constrain) => {
+    ownedSignal = signal;
+    constrain(wall + 100);
+    return "receipt";
+  }, (_cause, interrupted, expired) => ({ interrupted, expired }));
+  assert.deepEqual(result, { interrupted: true, expired: false });
+  assert.equal(ownedSignal.aborted, true);
+});
+
+test("invalid final expiry is not authoritative proof of a known expired session", async t => {
+  const wall = Date.now();
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => 100);
+  const classify = (_cause, interrupted, expired) => ({ interrupted, expired });
+  for (const expiry of [NaN, Infinity, -Infinity, undefined]) {
+    assert.deepEqual(await runCustomerOwnerOperation(live(), 1000, async () => expiry,
+      classify, value => value), { interrupted: true, expired: false });
+  }
+  assert.deepEqual(await runCustomerOwnerOperation(live(), 1000, async () => wall,
+    classify, value => value), { interrupted: true, expired: true });
+});
+
+test("a retired timer callback cannot abort the current bounded exchange", async t => {
+  t.mock.timers.enable({ apis: ["setTimeout"] });
+  const schedule = globalThis.setTimeout;
+  const callbacks = [];
+  t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) => {
+    callbacks.push(fn);
+    return schedule(fn, delay, ...args);
+  });
+  const wall = Date.now();
+  let ownedSignal;
+  const result = await runCustomerOwnerOperation(live(), 1000, async (signal, check, _now, constrain) => {
+    ownedSignal = signal;
+    constrain(wall + 500);
+    assert.equal(callbacks.length, 2);
+    callbacks[0]();
+    check();
+    assert.equal(signal.aborted, false);
+    return "receipt";
+  }, fail);
+  assert.equal(result, "receipt");
+  callbacks[1]();
+  assert.equal(ownedSignal.aborted, false);
+});

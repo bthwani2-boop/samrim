@@ -1,13 +1,10 @@
-"use client";
-
-
 import {
   type CityFulfillmentMode, type CityFulfillmentPolicy, type CityFulfillmentPolicyChange, isCityFulfillmentPolicyChange,
   type StoreRelation,
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { Alert, Button, Card, Checkbox, Input, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton, OperatorCard } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import { fulfillmentPolicyRecovery, readFulfillmentPolicy, reconcileFulfillmentPolicy } from "./fulfillment-policy-command";
 
@@ -22,8 +19,8 @@ function modeLabel(mode: CityFulfillmentMode) {
 }
 
 /** The parent keys each visit by the verified Operator, city and relation. */
-export default function FulfillmentPolicyEditor({ session, city, relation, disabled }: Readonly<{
-  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean;
+export default function FulfillmentPolicyEditor({ session, city, relation, disabled, canChange }: Readonly<{
+  session: BrowserIdentitySession; city: string; relation: StoreRelation; disabled: boolean; canChange: boolean;
 }>) {
   const actorId = session.actorId;
   const [policy, setPolicy] = useState<CityFulfillmentPolicy | null>(null);
@@ -101,11 +98,11 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
   const draft = policy ? { operationId: "draft-policy", expectedVersion: policy.version, allowedModes: modes, reason } : null;
   const changed = policy !== null &&
     (policy.version === 0 || policy.allowedModes.length !== modes.length || policy.allowedModes.some(mode => !modes.includes(mode)));
-  const canEdit = recoveryReady && !disabled && !busy && !pending && policy !== null;
+  const canEdit = canChange && recoveryReady && !disabled && !busy && !pending && policy !== null;
   const canSave = canEdit && changed && isCityFulfillmentPolicyChange(draft);
 
   async function save() {
-    if (disabled || !recoveryReady || busy || active.current || (!pending && !canSave)) return;
+    if (!canChange || disabled || !recoveryReady || busy || active.current || (!pending && !canSave)) return;
     const recovering = pending !== null;
     const command = pending ?? (draft ? { ...draft, operationId: crypto.randomUUID() } : null);
     if (!command || !isCityFulfillmentPolicyChange(command)) return;
@@ -147,35 +144,46 @@ export default function FulfillmentPolicyEditor({ session, city, relation, disab
     }
   }
 
-  return <Card size="small" title={relation === "DIRECT" ? "المتاجر المباشرة" : "متاجر السوق"} data-scope={scope}>
-    <Space direction="vertical" style={{ width: "100%" }}>
-      {!pending && <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void read()}>
+  return <div data-scope={scope}><OperatorCard size="small" title={relation === "DIRECT" ? "المتاجر المباشرة" : "متاجر السوق"}>
+    <div className="op-stack">
+      {!canChange && <OperatorAlert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية العمليات والسياسات." />}
+      {!pending && <div><OperatorButton disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void read()}>
         قراءة طرق التنفيذ الحالية
-      </Button>}
+      </OperatorButton></div>}
       {policy && !pending && <>
-        <Typography.Paragraph>الإصدار الحالي: {policy.version}</Typography.Paragraph>
-        {policy.version === 0 ? <Alert type="info" title="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
+        <p>الإصدار الحالي: {policy.version}</p>
+        {policy.version === 0 ? <OperatorAlert type="info" title="لا توجد سياسة مهيأة؛ لا توجد طرق مسموحة حاليًا." /> :
           <>
-            <Typography.Paragraph>آخر تعديل: {policy.changedByActor} — {policy.updatedAt}</Typography.Paragraph>
-            <Typography.Paragraph>السبب: {policy.reason}</Typography.Paragraph>
+            <p>آخر تعديل: {policy.changedByActor} — {policy.updatedAt}</p>
+            <p>السبب: {policy.reason}</p>
           </>}
-        <Typography.Text strong>طرق التنفيذ المسموح بها في المدينة</Typography.Text>
-        <Checkbox.Group options={[...options]} value={modes} disabled={!canEdit}
-          onChange={value => setModes(value)} />
-        {modes.length === 0 && <Alert type="warning" title="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
-        <Input.TextArea aria-label="سبب تعديل طرق التنفيذ" value={reason} rows={2}
+        <strong>طرق التنفيذ المسموح بها في المدينة</strong>
+        <fieldset className="op-stack op-stack--sm" style={{ border: 0, margin: 0, padding: 0 }}>
+          {options.map(option => (
+            <label key={option.value} className="op-check">
+              <input type="checkbox" checked={modes.includes(option.value)} disabled={!canEdit}
+                onChange={event => {
+                  if (event.target.checked) setModes(current => current.includes(option.value) ? current : [...current, option.value]);
+                  else setModes(current => current.filter(item => item !== option.value));
+                }} />
+              <span>{option.label}</span>
+            </label>
+          ))}
+        </fieldset>
+        {modes.length === 0 && <OperatorAlert type="warning" title="الحفظ بقائمة فارغة يعني عدم السماح بأي طريقة لهذه العلاقة." />}
+        <textarea className="op-textarea" aria-label="سبب تعديل طرق التنفيذ" value={reason} rows={2}
           disabled={!canEdit} onChange={event => setReason(event.target.value)} />
-        <Button type="primary" disabled={!canSave} onClick={() => void save()}>اعتماد طرق التنفيذ لدى DSH</Button>
+        <div><OperatorButton variant="primary" disabled={!canSave} onClick={() => void save()}>اعتماد طرق التنفيذ لدى DSH</OperatorButton></div>
       </>}
       {pending && <>
-        <Alert type="warning" title="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
-        <Typography.Paragraph>الإصدار السابق: {pending.expectedVersion}</Typography.Paragraph>
-        <Typography.Paragraph>الطرق: {pending.allowedModes.length ? pending.allowedModes.map(modeLabel).join("، ") : "لا توجد طرق مسموحة"}</Typography.Paragraph>
-        <Typography.Paragraph>السبب: {pending.reason}</Typography.Paragraph>
-        <Button disabled={disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</Button>
+        <OperatorAlert type="warning" title="عملية سابقة بانتظار التحقق من المالك" description={pending.operationId} />
+        <p>الإصدار السابق: {pending.expectedVersion}</p>
+        <p>الطرق: {pending.allowedModes.length ? pending.allowedModes.map(modeLabel).join("، ") : "لا توجد طرق مسموحة"}</p>
+        <p>السبب: {pending.reason}</p>
+        <div><OperatorButton disabled={!canChange || disabled || busy || !recoveryReady} loading={busy} onClick={() => void save()}>إعادة نفس العملية والتحقق</OperatorButton></div>
       </>}
-      {message && <Alert type="success" role="status" title={message} />}
-      {failure && <Alert type="error" role="alert" title={failure} />}
-    </Space>
-  </Card>;
+      {message && <OperatorAlert type="success" title={message} />}
+      {failure && <OperatorAlert type="error" title={failure} />}
+    </div>
+  </OperatorCard></div>;
 }

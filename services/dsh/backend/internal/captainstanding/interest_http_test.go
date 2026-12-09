@@ -26,9 +26,12 @@ func (r *memoryInterestRepo) Insert(_ context.Context, submission InterestSubmis
 func (r *memoryInterestRepo) List(_ context.Context, filter InterestFilter) (InterestPage, error) {
 	return InterestPage{Items: r.entries}, nil
 }
-func (r *memoryInterestRepo) MarkContacted(_ context.Context, id int64, actorID string) (Interest, error) {
+func (r *memoryInterestRepo) MarkContacted(ctx context.Context, id int64, actorID string, confirm func(context.Context) error) (Interest, error) {
 	for i := range r.entries {
 		if r.entries[i].ID == id {
+			if err := checkCommitAuthority(ctx, confirm); err != nil {
+				return Interest{}, err
+			}
 			r.entries[i].Contacted = true
 			return r.entries[i], nil
 		}
@@ -283,11 +286,12 @@ func TestCaptainInterestBrowserReviewPrivacyAndMutationSettlement(t *testing.T) 
 		contacted                             bool
 	}{
 		{"read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 0, 200, 2, false},
-		{"contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 0, 200, 2, true},
+		{"contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 0, 200, 3, true},
 		{"wrong purpose", "PATCH", "listOperatorCaptainInterest", origin, grant, "operator", 0, 401, 1, false},
 		{"revoked", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 1, 403, 1, false},
 		{"revoked after read", "GET", "listOperatorCaptainInterest", origin, grant, "operator", 2, 403, 2, false},
-		{"revoked after contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 2, 503, 2, true},
+		{"revoked before contact commit", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 2, 403, 2, false},
+		{"revoked after contact", "PATCH", "markOperatorCaptainInterestContacted", origin, grant, "operator", 3, 503, 3, true},
 		{"foreign role", "GET", "listOperatorCaptainInterest", origin, grant, "merchant", 0, 403, 1, false},
 		{"native credential", "GET", "listOperatorCaptainInterest", origin, testfixture.Bearer("operator-test-token"), "operator", 0, 403, 0, false},
 		{"foreign origin", "GET", "listOperatorCaptainInterest", "http://foreign.localhost:13000", grant, "operator", 0, 403, 0, false},

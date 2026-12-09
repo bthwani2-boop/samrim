@@ -5,12 +5,13 @@ import { DshPublicError } from "./owner-error.ts";
 import { createBrowserDshAccess, privateOwnerRequest } from "./private-owner-request.ts";
 import { isDshOperationId, isPublicId, utf8Within } from "./wire-values.ts";
 
-export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; sourceIssue?: "INVALID_ROW" }>;
+export type MerchantCatalogImportRow = Readonly<{ row: number; name: string; priceYer: string; stockUnits: string; offerId?: string; expectedVersion?: number; createDraft?: true; sourceIssue?: "INVALID_ROW" }>;
 export type MerchantCatalogImportChange = Readonly<{ sourceSha256: string; rows: readonly MerchantCatalogImportRow[] }>;
 const heldReasons = ["UNSELECTED", "DUPLICATE", "INVALID_VALUES", "AMBIGUOUS_OR_CHANGED", "INELIGIBLE", "STALE_VERSION_OR_NAME"] as const;
 type HeldReason = typeof heldReasons[number];
 export type MerchantCatalogImportOutcome = Readonly<{ row: number } & (
   { status: "ACCEPTED"; reason: "UPDATED"; offerId: string; resultVersion: number } |
+  { status: "ACCEPTED"; reason: "CREATED"; offerId: string; resultVersion: 1 } |
   { status: "HELD"; reason: HeldReason; offerId?: never; resultVersion?: never } |
   { status: "FAILED"; reason: "OPERATION_CONFLICT"; offerId?: never; resultVersion?: never }
 )>;
@@ -34,7 +35,7 @@ function boundedText(value: unknown, max: number): value is string {
 function rowFrom(raw: unknown, index: number): MerchantCatalogImportRow | undefined {
   const value = captureJsonRecord(raw);
   if (!value) return undefined;
-  const { row, name, priceYer, stockUnits, offerId, expectedVersion, sourceIssue } = value;
+  const { row, name, priceYer, stockUnits, offerId, expectedVersion, createDraft, sourceIssue } = value;
   if (row !== index + 2 || !boundedText(name, 4096) || !boundedText(priceYer, 128) || !boundedText(stockUnits, 128)) return undefined;
   const base = { row, name, priceYer, stockUnits };
   const keys = ["row", "name", "priceYer", "stockUnits"];
@@ -44,6 +45,10 @@ function rowFrom(raw: unknown, index: number): MerchantCatalogImportRow | undefi
   if (offerId !== undefined) {
     return isPublicId(offerId) && integer(expectedVersion, 1, Number.MAX_SAFE_INTEGER - 1) &&
       exactJsonKeys(value, [...keys, "offerId", "expectedVersion"]) ? Object.freeze({ ...base, offerId, expectedVersion }) : undefined;
+  }
+  if (createDraft !== undefined) {
+    return createDraft === true && expectedVersion === undefined && exactJsonKeys(value, [...keys, "createDraft"])
+      ? Object.freeze({ ...base, createDraft }) : undefined;
   }
   return exactJsonKeys(value, keys) ? Object.freeze(base) : undefined;
 }
@@ -89,6 +94,10 @@ function outcomeFrom(raw: unknown, expectedRow: number): MerchantCatalogImportOu
   if (!value) invalidReceipt();
   const { row, status, reason, offerId, resultVersion } = value;
   if (row !== expectedRow || typeof reason !== "string") invalidReceipt();
+  if (status === "ACCEPTED" && reason === "CREATED" && exactJsonKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
+    isPublicId(offerId) && resultVersion === 1) {
+    return Object.freeze({ row, status, reason, offerId, resultVersion: 1 });
+  }
   if (status === "ACCEPTED" && reason === "UPDATED" && exactJsonKeys(value, ["row", "status", "reason", "offerId", "resultVersion"]) &&
     isPublicId(offerId) && integer(resultVersion, 2, Number.MAX_SAFE_INTEGER)) {
     return Object.freeze({ row, status, reason, offerId, resultVersion });
@@ -112,12 +121,14 @@ function selectedOfferCounts(rows: readonly MerchantCatalogImportRow[]): Readonl
 
 function matchesManifestOutcome(outcome: MerchantCatalogImportOutcome, row: MerchantCatalogImportRow, counts: ReadonlyMap<string, number>): boolean {
   if (row.sourceIssue === "INVALID_ROW") return outcome.status === "HELD" && outcome.reason === "INVALID_VALUES";
-  const selected = row.offerId !== undefined;
+  const selected = row.offerId !== undefined || row.createDraft === true;
   if (row.offerId !== undefined && (counts.get(row.offerId) ?? 0) > 1)
     return outcome.status === "HELD" && (outcome.reason === "DUPLICATE" || outcome.reason === "INVALID_VALUES");
   switch (outcome.status) {
     case "ACCEPTED":
-      return selected && outcome.offerId === row.offerId && row.expectedVersion !== undefined && outcome.resultVersion === row.expectedVersion + 1;
+      if (row.createDraft === true)
+        return outcome.reason === "CREATED" && outcome.resultVersion === 1;
+      return outcome.reason === "UPDATED" && selected && outcome.offerId === row.offerId && row.expectedVersion !== undefined && outcome.resultVersion === row.expectedVersion + 1;
     case "FAILED": return selected;
     case "HELD":
       switch (outcome.reason) {

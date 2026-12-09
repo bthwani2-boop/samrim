@@ -1,5 +1,5 @@
 import type { MerchantOwnedStore } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Pressable, Text, View } from "react-native";
 import type { MerchantWorkspaceAccess } from "../access/entry-access";
 import CommercialAgreement from "./commercial-agreement";

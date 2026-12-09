@@ -17,6 +17,7 @@ import (
 	"strings"
 	"sync/atomic"
 	"testing"
+	"time"
 )
 
 func TestOwnerTransportRejectsAmbientProxy(t *testing.T) {
@@ -598,4 +599,48 @@ func fixtureOwnerPeers(t *testing.T, origin string) ownerPeers {
 		t.Fatal(err)
 	}
 	return peers
+}
+
+type delayedOwnerProjection struct {
+	delay   time.Duration
+	entered bool
+}
+
+func (p *delayedOwnerProjection) UnmarshalJSON(_ []byte) error {
+	p.entered = true
+	time.Sleep(p.delay)
+	return nil
+}
+
+func TestOwnerObservationIncludesProjection(t *testing.T) {
+	owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		w.Header().Set("Cache-Control", "no-store")
+		_, _ = io.WriteString(w, "{\"status\":\"ok\"}")
+	}))
+	defer owner.Close()
+	for _, tc := range []struct {
+		name                       string
+		parent, budget, projection time.Duration
+		want                       int
+	}{
+		{"current projection", 3 * time.Second, time.Second, 0, http.StatusOK},
+		{"owner budget expires during projection", 3 * time.Second, 250 * time.Millisecond, 500 * time.Millisecond, 0},
+		{"parent budget expires during projection", 250 * time.Millisecond, 3 * time.Second, 500 * time.Millisecond, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx, cancel := context.WithTimeout(t.Context(), tc.parent)
+			defer cancel()
+			client := ownerHTTPClient(time.Second, tc.budget, false)
+			defer client.CloseIdleConnections()
+			projected := delayedOwnerProjection{delay: tc.projection}
+			status, err := requestOwnerDocument(ctx, client, owner.URL, "", &projected, smallOwnerReplyLimit, identityHealthDocument)
+			if !projected.entered {
+				t.Fatalf("did not reach projection: status=%d err=%v", status, err)
+			}
+			if status != tc.want || (err == nil) != (tc.want == http.StatusOK) {
+				t.Fatalf("owner observation settled outside its lifetime: status=%d err=%v want=%d", status, err, tc.want)
+			}
+		})
+	}
 }

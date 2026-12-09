@@ -1,5 +1,5 @@
 import type { CheckoutRecipientPurpose } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Pressable, Text, TextInput, View } from "react-native";
 
 type Draft = Readonly<{ purpose: CheckoutRecipientPurpose; name: string; phone: string; instructions: string }>;

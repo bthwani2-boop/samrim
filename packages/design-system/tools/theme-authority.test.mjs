@@ -105,26 +105,28 @@ test("both browser projections expose the same semantic variables without render
 });
 
 test("Operator and mobile renderers consume the one semantic authority", () => {
-  const layout = read("apps/control-panel/app/layout.tsx");
+  const html = read("apps/control-panel/index.html");
+  const entry = read("apps/control-panel/app/main.tsx");
   const provider = read("apps/control-panel/src/providers/operator-appearance-provider.tsx");
-  assert.match(layout, /import "@bthwani\/design-system\/theme\.css"/);
+  assert.match(html, /<html lang="ar" dir="rtl" data-theme="light">/);
+  assert.match(entry, /import "@bthwani\/design-system\/theme\.css"/);
   assert.match(provider, /from "@bthwani\/design-system\/theme"/);
-  assert.match(provider, /direction="rtl"/);
-  assert.match(provider, /locale=\{arEG\}/);
-  const renderer = read("packages/tamagui-config/src/index.ts");
+  assert.doesNotMatch(provider, /from "(?:antd|@ant-design\/)/);
+  assert.equal(exists("apps/control-panel/src/providers/operator-theme.ts"), false, "Retired Ant theme projection must remain absent");
+  const operatorPkg = JSON.parse(read("apps/control-panel/package.json"));
+  assert.equal(operatorPkg.dependencies.antd, undefined);
+  assert.equal(operatorPkg.dependencies.next, undefined);
+  const renderer = read("packages/expo-experience/src/index.ts");
   assert.match(renderer, /from "@bthwani\/design-system\/theme"/);
-  assert.match(renderer, /import \{ animations \} from "\.\/animations"/);
-  assert.match(renderer, /^\s+animations,/m);
-  assert.doesNotMatch(renderer, /\.\.\.defaultConfig\.themes\s*,/);
-  assert.match(read("packages/tamagui-config/src/animations.ts"), /from "@tamagui\/config\/animations-css"/);
-  assert.match(read("packages/tamagui-config/src/animations.native.ts"), /from "@tamagui\/config\/animations-rn"/);
-  assert.equal(exists("packages/tamagui-config/src/animations.web.ts"), false, "Web and SSR must share the same animation owner");
-  const appearance = read("packages/tamagui-config/src/appearance.tsx");
+  assert.doesNotMatch(renderer, /from "(?:@tamagui\/|tamagui)/);
+  assert.equal(exists("packages/tamagui-config/package.json"), false, "Retired Tamagui package must remain absent");
+  const appearance = read("packages/expo-experience/src/appearance.tsx");
   assert.doesNotMatch(appearance, /if\s*\(\s*!ready\s*\)\s*return null/);
-  assert.doesNotMatch(appearance, /from "@expo\/ui"/);
+  assert.doesNotMatch(appearance, /from "(?:@tamagui\/|tamagui)/);
   for (const app of ["customer", "merchant", "captain"]) {
     const pkg = JSON.parse(read("apps/" + app + "/package.json"));
-    assert.equal(pkg.dependencies["@bthwani/tamagui-config"], "workspace:*");
+    assert.equal(pkg.dependencies["@bthwani/expo-experience"], "workspace:*");
+    assert.equal(pkg.dependencies["@bthwani/tamagui-config"], undefined);
     assert.equal(pkg.dependencies["@bthwani/design-system"], undefined);
   }
 });

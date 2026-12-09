@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
 import {test} from "node:test";
-import {merchantCatalogImport,parseMerchantCatalogImportResult,validMerchantCatalogImportChange} from "./catalog-import.ts";
+import {merchantCatalogImport,parseMerchantCatalogImportResult,prepareMerchantCatalogImport,validMerchantCatalogImportChange} from "./catalog-import.ts";
 
 const fixtureBearer = Buffer.alloc(32, 7).toString("base64url");
 const actor="merchant-a",store="store-a",run="run-0001",sourceSha256="a".repeat(64);
@@ -39,6 +39,23 @@ test("manifest and result validation reject ambiguous or foreign owner facts",()
   for(const bad of [{...change,rows:[{...change.rows[0],row:3}]},{...change,rows:[{...change.rows[0],expectedVersion:0}]},{...change,rows:[{...change.rows[0],priceYer:1}]},{...change,rows:[{...change.rows[0],unexpected:true}]}])assert.equal(validMerchantCatalogImportChange(bad),false);
   assert.deepEqual(parseMerchantCatalogImportResult(complete,actor,store,run),complete);
   for(const bad of [{...complete,actorId:"merchant-b"},{...complete,storeId:"store-b"},{...complete,runId:"run-0002"},{...complete,offset:1},{...complete,outcomes:complete.outcomes.slice(0,1)},{...complete,outcomes:[{...complete.outcomes[0],resultVersion:1},complete.outcomes[1]]},{...complete,outcomes:[complete.outcomes[0],{...complete.outcomes[1],offerId:"of-foreign"}]}])assert.throws(()=>parseMerchantCatalogImportResult(bad,actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+});
+
+test("explicit new drafts have a distinct manifest and version-one receipt",()=>{
+  const creation={sourceSha256,rows:[{row:2,name:"New item",priceYer:"50",stockUnits:"0",createDraft:true}]};
+  assert.equal(validMerchantCatalogImportChange(creation),true);
+  for(const bad of [
+    {...creation,rows:[{...creation.rows[0],createDraft:false}]},
+    {...creation,rows:[{...creation.rows[0],expectedVersion:1}]},
+    {...creation,rows:[{...creation.rows[0],offerId:"of-old",expectedVersion:1}]},
+    {...creation,rows:[{...creation.rows[0],sourceIssue:"INVALID_ROW"}]},
+  ]) assert.equal(validMerchantCatalogImportChange(bad),false);
+  const result={...initial,total:1,processed:1,accepted:1,outcomes:[{row:2,status:"ACCEPTED",reason:"CREATED",offerId:"of-new",resultVersion:1}]};
+  assert.deepEqual(parseMerchantCatalogImportResult(result,actor,store,run),result);
+  assert.throws(()=>parseMerchantCatalogImportResult({...result,outcomes:[{...result.outcomes[0],resultVersion:2}]},actor,store,run),{code:"OWNER_RESPONSE_INVALID"});
+  const start=prepareMerchantCatalogImport(actor,store,run,"PUT",creation);
+  const updatedInstead={...result,outcomes:[{row:2,status:"ACCEPTED",reason:"UPDATED",offerId:"of-new",resultVersion:2}]};
+  assert.throws(()=>start.acceptResult(updatedInstead),{code:"OPERATION_RESULT_UNKNOWN"});
 });
 test("client binds generated operation and exact manifest, keeps same run on read/advance",async()=>{
   const original=globalThis.fetch,calls=[];

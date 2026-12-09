@@ -2,11 +2,11 @@ import {
   type CustomerCartChange, DshCartError, readCurrentCustomerCart,
   readCurrentCustomerCartMerchandiseEstimate, replaceCurrentCustomerCart,
 } from "@bthwani/dsh";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { IdentityClientError } from "@bthwani/identity";
 import { readNativeCustomerAdmission } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { createCartTransport } from "./cart-operations";
 
 async function execute<T>(actor: string, signal: AbortSignal,

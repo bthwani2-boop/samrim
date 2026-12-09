@@ -1,4 +1,4 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import * as Clipboard from "expo-clipboard";
 import { useLayoutEffect, useMemo, useSyncExternalStore } from "react";
 import { Linking, Platform, Pressable, Share, Text, View } from "react-native";

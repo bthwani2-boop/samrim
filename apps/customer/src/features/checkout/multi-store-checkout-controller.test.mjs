@@ -166,3 +166,90 @@ test("native undefined family is explicit, and foreign receipts cannot be select
   assert.deepEqual(f.calls[0].slice(0,3),["verify",actor,undefined]);
   assert.equal(f.view.state.kind,"ready");
 });
+
+test("a ready publication can immediately navigate and its settlement cannot release the successor read",async t=>{
+  const pending=deferred(),calls=[],views=[];
+  let visit;
+  visit=openMultiStoreCheckout({isCurrent:()=>true,admitExpiry:()=>true},{
+    list:async(_signal,after,who,fam)=>{
+      calls.push([after,who,fam]);
+      return after?pending.promise:receipt();
+    },
+    verify:async()=>{throw Error("not due");},
+  },view=>{
+    views.push(view);
+    if(view.state.kind==="ready"&&!view.state.after)visit.next(view.state);
+  });
+  t.after(visit.dispose);
+  await flush();
+  assert.deepEqual(calls,[[undefined,undefined,undefined],[a.storeId,actor,family]]);
+  assert.equal(views.at(-1).state.kind,"loading");
+  pending.resolve(receipt([b],undefined));
+  await flush();
+  assert.deepEqual(views.at(-1).state.page.carts,[b]);
+});
+
+test("a refusal publication can immediately retry the same cursor without losing its read",async t=>{
+  const calls=[],views=[];
+  let visit;
+  visit=openMultiStoreCheckout({isCurrent:()=>true,admitExpiry:()=>true},{
+    list:async(_signal,after,who,fam)=>{
+      calls.push([after,who,fam]);
+      if(calls.length===1)throw new DshPublicError(503,"OWNER_UNAVAILABLE");
+      return receipt();
+    },
+    verify:async()=>{throw Error("not due");},
+  },view=>{
+    views.push(view);
+    if(view.state.kind==="unavailable")visit.retry(view.state,()=>assert.fail("unexpected reopen"));
+  });
+  t.after(visit.dispose);
+  await flush();
+  assert.deepEqual(calls,[[undefined,undefined,undefined],[undefined,undefined,undefined]]);
+  assert.equal(views.at(-1).state.kind,"ready");
+});
+
+test("retirement publishes withdrawal before an abort observer can open a successor visit",async t=>{
+  const pending=deferred(),views=[];
+  let owner;
+  let reads=0;
+  owner=createPrivatePresentationScope(()=>true,scope=>{
+    const visit=openMultiStoreCheckout(scope,{
+      list:async(signal)=>{
+        if(++reads===1){
+          signal.addEventListener("abort",()=>owner.sync(),{once:true});
+          return pending.promise;
+        }
+        return receipt([b],undefined);
+      },
+      verify:async()=>{throw Error("not due");},
+    },view=>views.push(view));
+    return visit.dispose;
+  });
+  t.after(()=>owner.dispose());
+  owner.sync();
+  owner.hide();
+  assert.equal(reads,2);
+  assert.equal(views.at(-1).state.kind,"loading");
+  pending.resolve(receipt());
+  await flush();
+  assert.deepEqual(views.at(-1).state.page.carts,[b]);
+});
+
+test("selection projection is detached, and a later page cannot introduce an unseen store",async t=>{
+  const f=fixture(t);
+  await flush();
+  const first=f.view.state;
+  f.visit.select(first,new Map([[a.storeId,choice]]));
+  f.view.selected.clear();
+  f.visit.next(first);
+  await flush();
+  assert.equal(f.view.selected.get(a.storeId),choice);
+  const current=f.view.state;
+  const unseen={...choice,storeId:"unseen"};
+  f.visit.select(current,new Map([[a.storeId,choice],[unseen.storeId,unseen]]));
+  assert.equal(f.view.selected.size,1);
+  const second={...choice,storeId:b.storeId};
+  f.visit.select(current,new Map([[a.storeId,choice],[b.storeId,second]]));
+  assert.equal(f.view.selected.size,2);
+});

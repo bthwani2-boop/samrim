@@ -18,17 +18,17 @@ func NewPersistentSessionHandler(owner PersistentOwner) http.Handler {
 const PersistentStartPath = "/v1/sessions/persistent"
 const PersistentRefreshPath = "/v1/sessions/refresh"
 
-// The optional context constrains refresh-family rotation and retirement.
+// The exact family context constrains refresh-family rotation and retirement.
 // It never supplies a principal or grants authority. Decode one ASCII header.
 func persistentFamilyContext(r *http.Request) (*SessionContext, bool) {
 	values := r.Header.Values("X-Session-Context")
-	if len(values) == 0 {
-		return nil, true
+	if r.URL.Path != PersistentRefreshPath {
+		return nil, len(values) == 0
 	}
-	if r.URL.Path != PersistentRefreshPath || (r.Method != http.MethodDelete && r.Method != http.MethodPost) {
+	if (r.Method != http.MethodDelete && r.Method != http.MethodPost) || len(values) == 0 {
 		return nil, false
 	}
-	return parseSessionContext(values, false)
+	return parseSessionContext(values, true)
 }
 
 func (h *persistentHTTP) ServeHTTP(w http.ResponseWriter, r *http.Request) {

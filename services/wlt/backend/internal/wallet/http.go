@@ -3,6 +3,7 @@ package wallet
 import (
 	"context"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"time"
 )
@@ -26,7 +27,7 @@ func newWalletReadRoutes(peers ownerPeers, balance balanceReader, history histor
 			if err != nil {
 				return nil, err
 			}
-			if !decimalYER.MatchString(value.Posted) || !decimalYER.MatchString(value.Available) ||
+			if !financialdomain.ValidDecimalYER(value.Posted) || !financialdomain.ValidDecimalYER(value.Available) ||
 				len(value.Available) > len(value.Posted) ||
 				(len(value.Available) == len(value.Posted) && value.Available > value.Posted) {
 				return nil, errors.New("invalid wallet balance")
@@ -51,7 +52,7 @@ func newWalletReadRoutes(peers ownerPeers, balance balanceReader, history histor
 			if err != nil {
 				return nil, err
 			}
-			if !decimalYER.MatchString(posted) {
+			if !financialdomain.ValidDecimalYER(posted) {
 				return nil, errors.New("invalid Captain personal funding")
 			}
 			return struct {

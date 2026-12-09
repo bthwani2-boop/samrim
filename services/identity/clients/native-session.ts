@@ -1,86 +1,29 @@
-import { exactJsonKeys, parseJSONDocument } from "@bthwani/http-json";
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, sessionExpiryMilliseconds as identitySessionExpiryMilliseconds, isIdentityActorId, isIdentityCredential, sessionFrom } from "./identity-evidence.ts";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
-import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityStore, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
+import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityBinding, type NativeIdentityStore, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { establishPersistentIdentitySession, type readPersistentIdentityRole, requireLivePersistentGrant, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
 import { verifyMerchantAdmission } from "./role-admission.ts";
-import { confirmIdentityRevocation, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
+import { confirmIdentityRevocation, createNativeIdentitySettlement, isIdentitySessionDenied, readVerifiedIdentitySession, revokeVerifiedIdentitySession } from "./sessions.ts";
 
-type Binding = Readonly<{ origin: string; actorId: string }>;
+export { parseNativeIdentityBinding };
 
-// Stored bindings are untrusted representations of the original owner context.
-// Validate the document before projecting it; JSON.parse alone loses duplicate keys.
-export function parseNativeIdentityBinding(raw: string, origin: string | null | undefined): Binding | null {
-  try {
-    const document = parseJSONDocument(raw, "integer");
-    if (document === null || typeof document !== "object" || Array.isArray(document)) return null;
-    const value = document as Record<string, unknown>;
-    if (!exactJsonKeys(value, ["origin", "actorId"]) || typeof value.origin !== "string" ||
-        value.origin !== origin || !isIdentityActorId(value.actorId)) return null;
-    return { origin: value.origin, actorId: value.actorId };
-  } catch {
-    return null;
-  }
-}
-
-// One observation-only settlement foundation for every installed native role.
-// The app supplies its exact installed-snapshot check and the original owner
-// observation. Neither the peer result nor a local clock can renew authority.
-export function createNativeIdentitySettlement(
-  receipt: VerifiedIdentitySession,
-  signal: AbortSignal,
-  now: () => number,
-  requireInstalled: () => Promise<unknown>,
-  verify: () => Promise<VerifiedIdentitySession>,
-) {
-  function admit(value: unknown): VerifiedIdentitySession {
-    try { return sessionFrom(value, now); } catch { throw stale(); }
-  }
-  const initial = admit(receipt);
-  const firstExpiry = identitySessionExpiryMilliseconds(initial.sessionExpiresAt);
-  function requireLifetime(expiresAt: number | null, evidence = initial): number {
-    const observed = identitySessionClock(evidence)();
-    if (signal.aborted || !Number.isFinite(observed) || observed < 0 || expiresAt === null || expiresAt <= observed) throw stale();
-    return expiresAt;
-  }
-  async function requireCurrent() {
-    requireLifetime(firstExpiry);
-    await requireInstalled();
-    requireLifetime(firstExpiry);
-  }
-  async function confirm() {
-    await requireCurrent();
-    let latest: VerifiedIdentitySession;
-    try {
-      latest = admit(await verify());
-    } catch (error) {
-      // An exact owner refusal must still belong to the initiating snapshot.
-      if (isIdentitySessionDenied(error)) await requireCurrent();
-      throw error;
-    }
-    const latestExpiry = identitySessionExpiryMilliseconds(latest.sessionExpiresAt);
-    if (latest.role !== initial.role || latest.actorId !== initial.actorId ||
-        latestExpiry === null || firstExpiry === null) throw stale();
-    let session: VerifiedIdentitySession;
-    try { session = constrainIdentitySessionLifetime(initial, latest); }
-    catch { throw stale(); }
-    const expiresAt = Math.min(firstExpiry, latestExpiry);
-    requireLifetime(expiresAt, session);
-    await requireInstalled();
-    requireLifetime(expiresAt, session);
-    return Object.freeze({ session, expiresAt });
-  }
-  return { requireCurrent, confirm };
-}
+type Binding = NativeIdentityBinding;
 
 type Current = Awaited<ReturnType<typeof readPersistentIdentityRole>>;
 const unavailable = () => new IdentityClientError(503, "OWNER_UNAVAILABLE");
 const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
+
+function nativeSessionPresentation(session: VerifiedIdentitySession) {
+  const { actorId, role, sessionExpiresAt } = session;
+  const view = Object.freeze({ actorId, role, sessionExpiresAt });
+  identitySessionClock(view, identitySessionClock(session));
+  return view;
+}
 
 // One native Identity sequencing primitive. Each credential namespace owns
 // its own instance; callers keep independent storage and observation lanes.
@@ -160,7 +103,10 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
 
   async function read(signal: AbortSignal) {
     if (!configuredOrigin) return { enabled: false, session: null };
-    return serial(async () => ({ enabled: true, session: (await readCurrent(signal))?.session ?? null }));
+    return serial(async () => {
+      const current = await readCurrent(signal);
+      return { enabled: true, session: current ? nativeSessionPresentation(current.session) : null };
+    });
   }
   async function requestCode(phone: string, signal: AbortSignal) {
     return serial(async () => {
@@ -196,24 +142,50 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
           verified = constrainIdentitySessionLifetime(await readVerifiedIdentitySession(owner(), bearer, signal), issued);
         }
         if (verified.role !== role) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
-        binding = { origin: owner(), actorId: verified.actorId };
-        const grant = await establishPersistentIdentitySession(owner(), bearer, signal);
+        const installedBearer = bearer;
+        const grant = await establishPersistentIdentitySession(owner(), installedBearer, signal);
         refresh = grant.refreshToken;
+        binding = { origin: owner(), actorId: verified.actorId, familyId: grant.familyId };
         requireLivePersistentGrant(grant);
         signal.throwIfAborted();
+        const publicationFailure = () => role === "merchant" ? unknown() : stale();
+        const receipt = Object.freeze({ ...verified, familyId: grant.familyId });
+        // The settlement owns the original receipt, local generation and
+        // owner observation. Credential issuance and storage acknowledgement
+        // alone cannot prove current authority after an asynchronous effect.
+        const settlement = createNativeIdentitySettlement(receipt, signal, expiryNow,
+          async () => {
+            if (!sameNativeCredentialSnapshot(expected, await credentials.read())) throw stale();
+          },
+          () => readVerifiedIdentitySession(owner(), installedBearer, signal));
         expected = await credentials.change(expected, "binding", JSON.stringify(binding));
-        expected = await credentials.change(expected, "bearer", bearer);
+        expected = await credentials.change(expected, "bearer", installedBearer);
         expected = await credentials.change(expected, "refresh", refresh);
         signal.throwIfAborted();
-        const expiry = identitySessionExpiryMilliseconds(verified.sessionExpiresAt);
-        if (expiry === null || expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
+        requireLivePersistentGrant(grant);
+        try { await settlement.requireCurrent(); }
+        catch { signal.throwIfAborted(); throw publicationFailure(); }
         requireLivePersistentGrant(grant);
         expected = await credentials.release(expected);
         acknowledged = true;
         requireLivePersistentGrant(grant);
         signal.throwIfAborted();
-        if (expiry <= Math.max(expiryNow(), identitySessionClock(verified)())) throw role === "merchant" ? unknown() : stale();
-        return verified;
+        let confirmed: Awaited<ReturnType<typeof settlement.confirm>>;
+        try { confirmed = await settlement.confirm(); }
+        catch (cause) {
+          // The OTP was consumed and the local generation is acknowledged.
+          // Do not translate a new owner denial into a bad phone proof, nor
+          // compensate the installed family on a failed final observation.
+          signal.throwIfAborted();
+          if (isIdentitySessionDenied(cause) || (cause instanceof IdentityClientError && cause.code === "OWNER_RESPONSE_STALE")) {
+            throw publicationFailure();
+          }
+          throw unknown();
+        }
+        requireLivePersistentGrant(grant);
+        signal.throwIfAborted();
+        if (confirmed.expiresAt <= identitySessionClock(confirmed.session)()) throw publicationFailure();
+        return nativeSessionPresentation(confirmed.session);
       } catch (cause) {
         if (acknowledged) throw cause;
         // Preserve quarantine and any received family when cleanup is uncertain.
@@ -222,7 +194,13 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         const receivedRefresh = refresh;
         let confirmed = true;
         try {
-          if (receivedRefresh) await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), receivedRefresh, AbortSignal.timeout(2000)));
+          if (receivedRefresh) {
+            const receivedBinding = binding;
+            if (!receivedBinding?.familyId) throw unknown();
+            const context = { actorId: receivedBinding.actorId, role, familyId: receivedBinding.familyId };
+            await confirmIdentityRevocation(() => revokePersistentIdentitySession(owner(), receivedRefresh,
+              context, AbortSignal.timeout(2000)));
+          }
           if (receivedAccess) await confirmIdentityRevocation(() => revokeVerifiedIdentitySession(owner(), receivedAccess, AbortSignal.timeout(2000)));
         } catch { confirmed = false; }
         // Never compensate local state that no longer belongs to this
@@ -253,6 +231,7 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
         try {
           const verified = await readVerifiedIdentitySession(owner(), saved.access, signal);
           if (verified.role !== role || verified.actorId !== saved.binding?.actorId ||
+            (saved.binding.familyId !== undefined && verified.familyId !== saved.binding.familyId) ||
             expectedActorId === null || verified.actorId !== expectedActorId) throw changed();
         } catch (cause) {
           if (!isIdentitySessionDenied(cause) ||

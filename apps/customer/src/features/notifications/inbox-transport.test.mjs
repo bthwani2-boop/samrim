@@ -20,6 +20,7 @@ test("direct browser inbox never adopts a replacement family or dispatches throu
   t.after(() => previous ? Object.defineProperty(globalThis, "location", previous) : Reflect.deleteProperty(globalThis, "location"));
   let familyId = firstFamily;
   let replaceAfterWrite = false;
+  let refuse = false;
   const operations = [];
   const calls = [];
   const verified = session();
@@ -36,6 +37,7 @@ test("direct browser inbox never adopts a replacement family or dispatches throu
     assert.equal(init.credentials, "omit");
     assert.equal(init.body, undefined);
     calls.push([url, init.method]);
+    if (refuse) return Response.json({ error: "FORBIDDEN" }, { status: 403, headers: { "Cache-Control": "no-store" } });
     if (init.method === "GET") {
       assert.equal(url, dsh + ownerPath + "?includeOrderReadiness=1");
       return reply({ actorId, items: [item], unreadCount: 1 });
@@ -61,6 +63,18 @@ test("direct browser inbox never adopts a replacement family or dispatches throu
   replaceAfterWrite = false;
   const newVisit = createCustomerNotificationTransport();
   assert.deepEqual((await newVisit.read(signal())).value.items, [item]);
+  assert.equal((await newVisit.acknowledge(signal(), actorId, id)).value.read, true);
+  refuse = true;
+  for (const request of [() => newVisit.read(signal(), actorId), () => newVisit.acknowledge(signal(), actorId, id)]) {
+    await assert.rejects(request(), error => {
+      assert.equal(error.status, 403);
+      assert.equal(error.code, "FORBIDDEN");
+      assert.ok(error.settledExpiresAt > Date.now());
+      assert.ok(error.settledExpiresAt <= Date.parse(verified.sessionExpiresAt));
+      return true;
+    });
+  }
+  refuse = false;
   assert.equal((await newVisit.acknowledge(signal(), actorId, id)).value.read, true);
 });
 

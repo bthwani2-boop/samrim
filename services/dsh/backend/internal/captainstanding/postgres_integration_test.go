@@ -233,7 +233,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if len(expected) != 0 {
 		t.Fatal("missing event")
 	}
-	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2"); !errors.Is(err, notifications.ErrNotFound) {
+	if _, err = inbox.MarkRead(ctx, outsider, "captain-standing-2", context.Context.Err); !errors.Is(err, notifications.ErrNotFound) {
 		t.Fatalf("foreign ack %v", err)
 	}
 	if _, err = inbox.List(ctx, outsider, "captain-standing-2", false); !errors.Is(err, notifications.ErrInvalid) {
@@ -245,7 +245,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		ackWG.Add(1)
 		go func(i int) {
 			defer ackWG.Done()
-			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2")
+			receipt, e := inbox.MarkRead(ctx, recipient, "captain-standing-2", context.Context.Err)
 			if e == nil && (!receipt.Read || receipt.ActorID != pending.ActorID || receipt.ID != "captain-standing-2") {
 				e = fmt.Errorf("invalid receipt %+v", receipt)
 			}
@@ -267,7 +267,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&first); err != nil {
 		t.Fatal(err)
 	}
-	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2"); err != nil {
+	if _, err = inbox.MarkRead(ctx, recipient, "captain-standing-2", context.Context.Err); err != nil {
 		t.Fatal(err)
 	}
 	if err = independent.QueryRowContext(ctx, query, pending.ActorID).Scan(&second); err != nil || !second.Equal(first) {
@@ -279,7 +279,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	if _, err = db.ExecContext(ctx, "DELETE FROM "+queryBase+"actor_notifications WHERE recipient_actor_id=$1", pending.ActorID); err == nil {
 		t.Fatal("intent deletion accepted")
 	}
-	paging, err := repo.Apply(ctx, "notification-paging-s02")
+	paging, err := repo.Apply(ctx, "notification-paging-s02", context.Context.Err)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -288,7 +288,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		if i%2 == 1 {
 			status = Suspended
 		}
-		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.Subject}); err != nil {
+		if _, err = repo.Change(ctx, Change{ActorID: paging.ActorID, Status: status, ExpectedVersion: int64(i + 1), OperationID: fmt.Sprintf("notify-page-%03d", i), Reason: "synthetic pagination", ActingActorID: identity.actor.Subject}, context.Context.Err); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -309,7 +309,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		seen[item.ID] = true
 	}
 
-	racer, err := repo.Apply(ctx, "captain-race-s02")
+	racer, err := repo.Apply(ctx, "captain-race-s02", context.Context.Err)
 	if err != nil || racer.Version != 1 {
 		t.Fatalf("concurrency fixture: %+v %v", racer, err)
 	}
@@ -323,7 +323,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 				ActorID: racer.ActorID, Status: action, ExpectedVersion: 1,
 				OperationID: fmt.Sprintf("captain-race-%03d", index), Reason: "synthetic simultaneous review",
 				ActingActorID: "operations-reviewer-s02",
-			})
+			}, context.Context.Err)
 		}(i, status)
 	}
 	wg.Wait()
@@ -348,7 +348,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 	// The owner query and cursor must agree on the same byte order.
 	ordered := []string{"order-A", "order-a", "order-aa", "order-z", "order-ت", "order-\ue000", "order-\U0001f600"}
 	for i := len(ordered) - 1; i >= 0; i-- {
-		if _, err := repo.Apply(ctx, ordered[i]); err != nil {
+		if _, err := repo.Apply(ctx, ordered[i], context.Context.Err); err != nil {
 			t.Fatalf("keyset fixture: %v", err)
 		}
 	}
@@ -369,6 +369,42 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 		}
 		cursor = page.NextCursor
 	}
+	t.Run("authority-before-commit", func(t *testing.T) {
+		customer := identityaccess.VerifiedActor{Subject: "authority-before-apply-s02", Role: identityaccess.CustomerRole}
+		operator := identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
+		denied := &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized}
+		res := interestCall(NewHTTPHandler(NewService(denied, repo)), http.MethodPost, CaptainApplicationPath, "", "synthetic-authority")
+		if res.Code != http.StatusUnauthorized || denied.resolves != 2 || !strings.Contains(res.Body.String(), "UNAUTHORIZED") {
+			t.Errorf("withdrawn applicant: status=%d observations=%d", res.Code, denied.resolves)
+		}
+		if value, e := independentRepo.Read(ctx, customer.Subject); !errors.Is(e, ErrNotEligible) {
+			t.Errorf("withdrawn applicant committed: %+v %v", value, e)
+		}
+		target, e := repo.Apply(ctx, "authority-before-decision-s02", context.Context.Err)
+		if e != nil {
+			t.Fatal(e)
+		}
+		denied = &transitionAuthority{initial: operator, next: operator, revokePermission: true}
+		path := OperatorCaptainsPath + "/" + target.ActorID + "/standing"
+		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-before-decision-001","reason":"synthetic permission withdrawal"}`
+		res = interestCall(NewHTTPHandler(NewService(denied, repo)), http.MethodPatch, path, body, "synthetic-authority")
+		if res.Code != http.StatusForbidden || denied.resolves != 2 || !strings.Contains(res.Body.String(), "FORBIDDEN") {
+			t.Errorf("withdrawn decision: status=%d observations=%d", res.Code, denied.resolves)
+		}
+		if value, e := independentRepo.Read(ctx, target.ActorID); e != nil || value != target {
+			t.Errorf("withdrawn decision committed: %+v %v", value, e)
+		}
+		for _, table := range []string{"captain_standing_commands", "captain_standing_audit", "actor_notifications"} {
+			key := "actor_id"
+			if table == "actor_notifications" {
+				key = "recipient_actor_id"
+			}
+			var n int
+			if e := independent.QueryRowContext(ctx, "SELECT count(*) FROM "+queryBase+table+" WHERE "+key+"=$1", target.ActorID).Scan(&n); e != nil || n != 0 {
+				t.Errorf("withdrawn decision durable effects %s: %d %v", table, n, e)
+			}
+		}
+	})
 	t.Run("authority-loss-durable", func(t *testing.T) {
 		customer := identityaccess.VerifiedActor{Subject: "authority-loss-s02", Role: identityaccess.CustomerRole}
 		operator := identityaccess.VerifiedActor{Subject: "operations-reviewer-s02", Role: identityaccess.OperatorRole}
@@ -376,11 +412,11 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 			t.Helper()
 			res := interestCall(NewHTTPHandler(NewService(authority, repo)), method, path, body, "synthetic-authority")
 			if res.Code != status || strings.TrimSpace(res.Body.String()) != fmt.Sprintf("{\"error\":%q}", code) ||
-				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != 2 {
+				res.Header().Get("Cache-Control") != "no-store" || authority.resolves != authority.transitionAt() {
 				t.Fatalf("authority loss: %s %s status=%d body=%s resolutions=%d", method, path, res.Code, res.Body, authority.resolves)
 			}
 		}
-		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized},
+		expectError(http.MethodPost, CaptainApplicationPath, "", &transitionAuthority{initial: customer, nextError: identityaccess.ErrUnauthorized, at: 3},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
 		persisted, e := independentRepo.Read(ctx, customer.Subject)
 		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Pending || persisted.Version != 1 {
@@ -394,7 +430,7 @@ func TestCaptainStandingRealPostgresOwnerLifecycle(t *testing.T) {
 				http.StatusForbidden, "FORBIDDEN")
 		}
 		body := `{"status":"APPROVED","expectedVersion":1,"operationId":"authority-decision-001","reason":"synthetic authority transition"}`
-		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true},
+		expectError(http.MethodPatch, path, body, &transitionAuthority{initial: operator, next: operator, revokePermission: true, at: 3},
 			http.StatusServiceUnavailable, "OPERATION_RESULT_UNKNOWN")
 		persisted, e = independentRepo.Read(ctx, customer.Subject)
 		if e != nil || persisted.ActorID != customer.Subject || persisted.Status != Approved || persisted.Version != 2 {

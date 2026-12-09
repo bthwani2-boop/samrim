@@ -1,5 +1,5 @@
 import type { CustomerAddress, DeliveryServiceability } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Link } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
@@ -32,24 +32,35 @@ export default function DeliveryAddressReview(props: ReviewProps) {
 
 function DeliveryAddressReviewEntry({ actorId, storeId, familyId, onSelectionChange, showFeePreview = true, reload }: ReviewProps & { reload: () => void }) {
   const [snapshot, setSnapshot] = useState<{ scope: PrivatePresentationScope; view: DeliveryAddressReviewViewState } | null>(null);
-  const entry = useRef<ReturnType<typeof openDeliveryAddressReview> | null>(null);
+  const entry = useRef<{ scope: PrivatePresentationScope; visit?: ReturnType<typeof openDeliveryAddressReview> } | null>(null);
 
   usePrivatePresentation(useCallback(scope => {
+    // Reserve the view binding before the controller can publish or invoke
+    // a parent callback. A retired visit cannot clear a successor's state.
+    const binding: NonNullable<typeof entry.current> = { scope };
+    entry.current = binding;
     const visit = openDeliveryAddressReview(scope, { actorId, storeId, familyId }, transport,
-      view => setSnapshot({ scope, view }), onSelectionChange);
-    entry.current = visit;
+      view => { if (entry.current === binding) setSnapshot({ scope, view }); },
+      selection => { if (entry.current === binding) onSelectionChange?.(selection); });
+    if (entry.current === binding) binding.visit = visit;
+    else visit.dispose();
     return () => {
-      entry.current = null;
-      visit.dispose();
-      setSnapshot(null);
+      try { visit.dispose(); }
+      finally {
+        if (entry.current === binding) {
+          entry.current = null;
+          setSnapshot(null);
+        }
+      }
     };
   }, [actorId, storeId, familyId, onSelectionChange]));
 
-  const view = snapshot?.scope.isCurrent() ? snapshot.view : emptyDeliveryAddressReview;
+  const view = snapshot && entry.current?.scope === snapshot.scope && snapshot.scope.isCurrent()
+    ? snapshot.view : emptyDeliveryAddressReview;
   return <DeliveryAddressReviewView {...view} showFeePreview={showFeePreview}
-    select={async address => { await entry.current?.select(address); }}
-    more={async () => { await entry.current?.more(); }}
-    reload={() => { entry.current?.dispose(); reload(); }} />;
+    select={async address => { await entry.current?.visit?.select(address); }}
+    more={async () => { await entry.current?.visit?.more(); }}
+    reload={() => { entry.current?.visit?.dispose(); reload(); }} />;
 }
 
 type ReviewViewProps = DeliveryAddressReviewViewState & Readonly<{

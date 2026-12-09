@@ -1,32 +1,26 @@
 "use client";
 
-import { createBrowserOperatorOrderPreparation, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation } from "@bthwani/dsh";
+import { createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation, type OrderStageTarget } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Link from "next/link";
+import { Link } from "react-router";
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
 import { parseOrderSelection } from "./order-selection";
+import { StageTargetSummary, stageLabels } from "./stage-target-summary";
 
-const stageLabels: Record<OrderPreparation["stage"], string> = {
-  CREATED: "تم إنشاء الطلب",
-  MERCHANT_ACCEPTED: "قبله التاجر",
-  PREPARING: "قيد التجهيز",
-  READY_FOR_DISPATCH: "جاهز للإرسال",
-  READY_FOR_STORE_CAPTAIN: "جاهز لكابتن المتجر",
-  READY_FOR_PICKUP: "جاهز للاستلام",
-};
-
-type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>;
+type Input = Readonly<{ searchParams: Record<string, string | string[] | undefined> }>;
 
 async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!access.grants.includes("operations")) {
     return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
-  const selection = parseOrderSelection(await searchParams);
+  const selection = parseOrderSelection(searchParams);
+  const canReadStageTarget = access.grants.includes("platform_policies");
   let snapshot: OrderPreparation | undefined;
+  let stageTarget: OrderStageTarget | undefined;
   let notice = "";
   if (selection.kind === "invalid") {
     notice = "أدخل معرّف المتجر ومعرّف الطلب الصحيحين.";
@@ -44,6 +38,14 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         notice = "لم يُعثر على الطلب في المتجر المحدد.";
       } else {
         notice = "تعذّرت قراءة مرحلة التجهيز من خدمة الطلبات.";
+      }
+    }
+    if (snapshot && canReadStageTarget && dshDevelopmentBrowserOrigin) {
+      try {
+        const readStageTarget = createBrowserOperatorOrderStageTarget(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, access.session);
+        stageTarget = (await readStageTarget(signal, snapshot.fulfillmentMode, snapshot.stage)).value;
+      } catch {
+        signal.throwIfAborted();
       }
     }
   }
@@ -71,9 +73,21 @@ async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAcc
         <h2>مرحلة التجهيز المؤكدة</h2>
         <p><code dir="ltr">{snapshot.orderId}</code> — {stageLabels[snapshot.stage]}</p>
       </section> : null}
+      {snapshot && canReadStageTarget ? <section aria-labelledby="stage-target-heading">
+        <h2 id="stage-target-heading">سياسة وقت المرحلة الحالية</h2>
+        <p>تخص هذه السياسة نوع تنفيذ الطلب والمرحلة المعروضة. مهلة الطلب نفسه تعتمد على السياسة النافذة عند بدء مرحلته.</p>
+        {stageTarget ? <StageTargetSummary target={stageTarget} /> :
+          <p role="status">تعذّرت قراءة سياسة وقت المرحلة من خدمة الطلبات.</p>}
+      </section> : null}
       <ul className={styles.sectionGrid}>
+        {canReadStageTarget && <li>
+          <Link className={styles.sectionCard} to="/operations/stage-targets">
+            <strong>سياسات توقيت مراحل الطلب</strong>
+            <span>قراءة السياسة الحالية أو إصدار سابق حسب نوع التنفيذ والمرحلة.</span>
+          </Link>
+        </li>}
         <li>
-          <Link prefetch={false} className={styles.sectionCard} href="/operations/store-availability">
+          <Link className={styles.sectionCard} to="/operations/store-availability">
             <strong>جدول وإتاحة متجر</strong>
             <span>التحقق من ساعات التشغيل والإيقاف المؤقت ووقت التجهيز عبر DSH.</span>
           </Link>

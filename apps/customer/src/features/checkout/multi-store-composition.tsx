@@ -1,10 +1,10 @@
 import { type CustomerCartDirectory, type CustomerCheckoutIntentPage, type CustomerCheckoutIntentReceipt, checkoutCompositionMaxChildren } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { Link } from "expo-router";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import { type CompositionRecovery, createCheckoutCompositionRecovery } from "./checkout-composition-recovery";
 import { exchangeCheckoutComposition } from "./checkout-composition-transport";
 import { listCheckoutIntents } from "./checkout-intent-transport";

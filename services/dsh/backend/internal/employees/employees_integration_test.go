@@ -7,6 +7,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -171,21 +172,56 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		id).Scan(&records, &audits); err != nil || records != 1 || audits != 1 {
 		t.Fatalf("durable records=%d audits=%d: %v", records, audits, err)
 	}
-	if _, err := readback.ExecContext(t.Context(), "UPDATE "+schema+".employee_registration_audit SET recorded_at=now() WHERE employee_id=$1", id); err == nil {
-		t.Fatal("registration audit was mutable")
+	// The owner API and the underlying database must admit the same atomic
+	// registration invariant. A privileged fixture cannot create an orphan
+	// or rewrite immutable evidence, either.
+	if !t.Run("RegistrationAuditAtomicity", func(t *testing.T) {
+		assertSQLState := func(query, state string, args ...any) {
+			t.Helper()
+			_, err := readback.ExecContext(t.Context(), query, args...)
+			var failure interface{ SQLState() string }
+			if !errors.As(err, &failure) || failure.SQLState() != state {
+				t.Fatalf("expected SQLSTATE %s, got %v", state, err)
+			}
+		}
+		assertSQLState("INSERT INTO "+schema+".employees(employer_kind,employer_id,display_name,department,job_title,start_date) VALUES ('COMPANY','bthwani','Orphan','Ops','Staff','2026-01-01')", "23503")
+		assertSQLState(`WITH created AS (INSERT INTO `+schema+`.employees
+			(employer_kind,employer_id,display_name,department,job_title,start_date)
+			VALUES ('MERCHANT','merchant-a','Foreign audit','Ops','Staff','2026-01-01') RETURNING id)
+			INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			SELECT 'MERCHANT','merchant-b',id,'fixture-author','00000000-0000-0000-0000-000000000097',decode(repeat('00',32),'hex') FROM created`, "23503")
+		assertSQLState(`INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			VALUES ('COMPANY','bthwani',$1,'hr-current','00000000-0000-0000-0000-000000000096',decode(repeat('00',32),'hex'))`, "23505", id)
+		assertSQLState("UPDATE "+schema+".employee_registration_audit SET recorded_at=now() WHERE employee_id=$1", "P0001", id)
+		assertSQLState("DELETE FROM "+schema+".employee_registration_audit WHERE employee_id=$1", "P0001", id)
+		assertSQLState("TRUNCATE "+schema+".employee_registration_audit CASCADE", "P0001")
+		var total, paired int
+		if err := readback.QueryRowContext(t.Context(), `SELECT
+			(SELECT count(*) FROM `+schema+`.employees),
+			(SELECT count(*) FROM `+schema+`.employees e JOIN `+schema+`.employee_registration_audit a
+			ON a.employee_id=e.id AND a.employer_kind=e.employer_kind AND a.employer_id=e.employer_id)`).Scan(&total, &paired); err != nil || total != 1 || paired != 1 {
+			t.Fatalf("registration pairing after rejected writes: total=%d paired=%d err=%v", total, paired, err)
+		}
+	}) {
+		t.FailNow()
 	}
 	const merchantID = "00000000-0000-0000-0000-000000000002"
-	_, err = readback.ExecContext(t.Context(), `INSERT INTO `+schema+`.employees
+	// Synthetic foreign-employer prerequisites, not owner API success receipts.
+	// Their registration evidence must still obey the actual storage contract.
+	_, err = readback.ExecContext(t.Context(), `WITH created AS (
+		INSERT INTO `+schema+`.employees
 		(id, employer_kind, employer_id, display_name, department, job_title, start_date)
 		VALUES ($1,'MERCHANT','merchant-a','Other organization','Support','Staff','2026-01-01'),
-		       ('00000000-0000-0000-0000-000000000003','COMPANY','other-company','Other company','Support','Staff','2026-01-01')`, merchantID)
-	if err != nil {
-		t.Fatal(err)
-	}
-	// Prove the audit scope against an actual other-employer event, not just an absent event.
-	if _, err = readback.ExecContext(t.Context(), `INSERT INTO `+schema+`.employee_registration_audit
+		       ('00000000-0000-0000-0000-000000000003','COMPANY','other-company','Other company','Support','Staff','2026-01-01')
+		RETURNING id, employer_kind, employer_id)
+		INSERT INTO `+schema+`.employee_registration_audit
 		(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
-		VALUES ('MERCHANT','merchant-a',$1,'merchant-author','00000000-0000-0000-0000-000000000002',decode(repeat('00',32),'hex'))`, merchantID); err != nil {
+		SELECT employer_kind,employer_id,id,
+			CASE WHEN employer_kind='MERCHANT' THEN 'merchant-author' ELSE 'other-company-author' END,
+			id,decode(repeat('00',32),'hex') FROM created`, merchantID)
+	if err != nil {
 		t.Fatal(err)
 	}
 	auditPath := root + "/" + id + "/registration-audit"
@@ -321,6 +357,101 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 	expect("GET", aRoot+"/"+bCreated["id"], "merchant-a", "", 404)
 	expect("GET", bRoot+"/"+bCreated["id"], "merchant-b", "", 200)
 
+	// Every employee operation must use the same admitted owner transaction,
+	// including final employer confirmation. A pooled session containing a
+	// temporary namespace is not admitted even if the owner tables exist.
+	if !t.Run("EmployeeOwnerNamespaceAdmission", func(t *testing.T) {
+		probe, err := ownerschema.OpenFromEnvironment()
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer probe.Close()
+		probe.SetMaxOpenConns(1)
+		probe.SetMaxIdleConns(1)
+		testfixture.RequireRegressionPrincipal(t, t.Context(), probe)
+		if _, err = probe.ExecContext(t.Context(), "CREATE TEMP TABLE employee_namespace_probe(id integer)"); err != nil {
+			t.Fatal(err)
+		}
+		var temporary bool
+		if err = probe.QueryRowContext(t.Context(), "SELECT pg_catalog.pg_my_temp_schema()<>0").Scan(&temporary); err != nil || !temporary {
+			t.Fatalf("temporary namespace not established: %v", err)
+		}
+		protected, err := MountRoutes(http.NewServeMux(), t.Context(), probe, schema, identity)
+		if err != nil {
+			t.Fatal(err)
+		}
+		for _, scope := range []struct{ kind, employer, store, path, actor, id, body string }{
+			{"COMPANY", "bthwani", "", root, "hr-current", id, data},
+			{"MERCHANT", "merchant-a", "staff-store-a", aRoot, "merchant-a", created, merchantPost},
+		} {
+			t.Run(scope.kind, func(t *testing.T) {
+				dir := directory{db: probe, schema: schema, scope: employerScope{kind: scope.kind, id: scope.employer, storeID: scope.store}}
+				if err := dir.verifyScope(t.Context()); err == nil {
+					t.Error("temporary namespace admitted employer readback")
+				}
+				operation := strings.Replace(scope.body, "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000098", 1)
+				change := `{"expectedVersion":1,"profile":{"displayName":"namespace probe","department":"Operations","jobTitle":"Coordinator"},"reason":"synthetic namespace proof"}`
+				for _, tc := range []struct{ method, path, body string }{
+					{"GET", scope.path, ""},
+					{"GET", scope.path + "/" + scope.id, ""},
+					{"GET", scope.path + "/" + scope.id + "/registration-audit", ""},
+					{"GET", scope.path + "/" + scope.id + "/profile-changes", ""},
+					{"POST", scope.path, operation},
+					{"PATCH", scope.path + "/" + scope.id, change},
+				} {
+					req := httptest.NewRequest(tc.method, tc.path, strings.NewReader(tc.body))
+					req.Header.Set("Authorization", "Bearer "+employeeTestBearer(scope.actor))
+					if tc.method != "GET" {
+						req.Header.Set("Content-Type", "application/json")
+					}
+					w := httptest.NewRecorder()
+					protected.ServeHTTP(w, req)
+					if w.Code != http.StatusServiceUnavailable {
+						t.Errorf("%s %s admitted inadmissible connection: %d", tc.method, scope.kind, w.Code)
+					}
+				}
+				var writes, version, changes int
+				if err := readback.QueryRowContext(t.Context(), "SELECT count(*) FROM "+schema+".employee_registration_audit WHERE employer_kind=$1 AND employer_id=$2 AND operation_id='00000000-0000-0000-0000-000000000098'", scope.kind, scope.employer).Scan(&writes); err != nil || writes != 0 {
+					t.Errorf("unexpected registration effect: %d %v", writes, err)
+				}
+				if err := readback.QueryRowContext(t.Context(), "SELECT profile_version,(SELECT count(*) FROM "+schema+".employee_profile_changes WHERE employee_id=$1) FROM "+schema+".employees WHERE id=$1", scope.id).Scan(&version, &changes); err != nil || version != 1 || changes != 0 {
+					t.Errorf("unexpected profile effect: version=%d changes=%d %v", version, changes, err)
+				}
+			})
+		}
+	}) {
+		t.FailNow()
+	}
+
+	// The conflict is itself private operation evidence. A withdrawn session
+	// must not discover that its earlier operation ID has a different payload.
+	if !t.Run("RegistrationConflictAuthority", func(t *testing.T) {
+		for _, scope := range []struct {
+			path, body, actor string
+			role              identityaccess.ActorRole
+		}{
+			{root, data, "hr-current", identityaccess.OperatorRole},
+			{aRoot, merchantPost, "merchant-a", identityaccess.MerchantRole},
+		} {
+			changed := strings.Replace(scope.body, "منسق", "مشرف", 1)
+			transition := &employeeConflictTransition{actor: identityaccess.VerifiedActor{Subject: scope.actor, Role: scope.role}}
+			protected, err := MountRoutes(http.NewServeMux(), t.Context(), db, schema, transition)
+			if err != nil {
+				t.Fatal(err)
+			}
+			req := httptest.NewRequest(http.MethodPost, scope.path, strings.NewReader(changed))
+			req.Header.Set("Authorization", "Bearer "+employeeTestBearer(scope.actor))
+			req.Header.Set("Content-Type", "application/json")
+			w := httptest.NewRecorder()
+			protected.ServeHTTP(w, req)
+			if w.Code != http.StatusUnauthorized || transition.calls.Load() != 3 || strings.Contains(w.Body.String(), "EMPLOYEE_OPERATION_REUSED") {
+				t.Errorf("private conflict escaped current authority: role=%s status=%d calls=%d", scope.role, w.Code, transition.calls.Load())
+			}
+		}
+	}) {
+		t.FailNow()
+	}
+
 	// A revocation before the owner commit must roll back both the
 	// employment record and immutable registration audit.
 	revokedData := strings.Replace(merchantPost, "00000000-0000-0000-0000-000000000001", "00000000-0000-0000-0000-000000000099", 1)
@@ -371,7 +502,13 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		if _, err := readback.ExecContext(t.Context(), "UPDATE "+schema+".employees SET end_date='2027-01-01' WHERE id IN ($1,$2)", id, merchantID); err != nil {
 			t.Fatal(err)
 		}
-		if _, err := readback.ExecContext(t.Context(), "INSERT INTO "+schema+".employees(id,employer_kind,employer_id,display_name,department,job_title,start_date) SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'COMPANY','bthwani','Synthetic '||n,'Ops','Staff','2026-01-01' FROM generate_series(100,130) n"); err != nil {
+		if _, err := readback.ExecContext(t.Context(), `WITH created AS (
+			INSERT INTO `+schema+`.employees(id,employer_kind,employer_id,display_name,department,job_title,start_date)
+			SELECT ('00000000-0000-4000-8000-'||lpad(n::text,12,'0'))::uuid,'COMPANY','bthwani','Synthetic '||n,'Ops','Staff','2026-01-01'
+			FROM generate_series(100,130) n RETURNING id,employer_kind,employer_id)
+			INSERT INTO `+schema+`.employee_registration_audit
+			(employer_kind,employer_id,employee_id,acting_actor_id,operation_id,request_hash)
+			SELECT employer_kind,employer_id,id,'pagination-fixture',id,decode(repeat('00',32),'hex') FROM created`); err != nil {
 			t.Fatal(err)
 		}
 		for _, tc := range []struct {
@@ -456,8 +593,11 @@ func TestCompanyEmployeeDirectoryPostgres(t *testing.T) {
 		for i := 0; i < 8; i++ {
 			w := <-results
 			var event profileEvent
-			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.Version != 2 || event.After != change.Profile || event.Reason != change.Reason || event.Before.DisplayName != original.DisplayName {
+			if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &event) != nil || event.Version != 2 || event.After != change.Profile || event.Reason != change.Reason || event.EmployeeID != id || event.ChangedByActorID != "hr-current" || event.Before != (profileFields{DisplayName: original.DisplayName, Department: original.Department, JobTitle: original.JobTitle}) {
 				t.Fatalf("concurrent receipt %d %s", w.Code, w.Body)
+			}
+			if _, err := time.Parse(time.RFC3339Nano, event.RecordedAt); err != nil {
+				t.Fatalf("invalid recorded event time: %v", err)
 			}
 			if i == 0 {
 				first = event
@@ -566,4 +706,19 @@ func (i *merchantEmployeeWriteTransition) ResolveCurrentSession(context.Context,
 }
 func (*merchantEmployeeWriteTransition) RequireOperatorPermission(context.Context, string, string, string) error {
 	return identityaccess.ErrForbidden
+}
+
+type employeeConflictTransition struct {
+	actor identityaccess.VerifiedActor
+	calls atomic.Int32
+}
+
+func (i *employeeConflictTransition) ResolveCurrentSession(context.Context, string) (identityaccess.VerifiedActor, error) {
+	if i.calls.Add(1) >= 3 {
+		return identityaccess.VerifiedActor{}, identityaccess.ErrUnauthorized
+	}
+	return i.actor, nil
+}
+func (*employeeConflictTransition) RequireOperatorPermission(context.Context, string, string, string) error {
+	return nil
 }

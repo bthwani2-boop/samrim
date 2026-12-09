@@ -4,7 +4,7 @@ import {
   employeeRegistrationErrorOutcome, normalizeEmployeeProfileChange, normalizeEmployeeRegistrationDraft, openEmployeeRegistrationRecovery, parseEmployeeProfileChangeReceipt,
   settleEmployeeRegistration, validEmployeeRegistration,
 } from "@bthwani/dsh";
-import { IdentityClientError } from "@bthwani/identity";
+import { IdentityClientError, identitySessionClock, identitySessionExpiryMilliseconds } from "@bthwani/identity";
 import { type MerchantStoreVisit, type MerchantWorkspaceAccess, merchantStoreVisit, sameMerchantStoreVisit } from "../access/entry-access";
 import type * as EmployeeTransport from "./employee-transport";
 
@@ -13,7 +13,7 @@ type DirectoryView = Readonly<{
   items: readonly EmployeeRecord[];
   cursor: string | null;
   endState: EmployeeEndState | undefined;
-  detail: Awaited<ReturnType<typeof EmployeeTransport.readEmployeeDetail>> | null;
+  detail: Awaited<ReturnType<typeof EmployeeTransport.readEmployeeDetail>>["value"] | null;
   profileDraft: EmployeeProfileChange | null;
   profileOutcome: ProfileOutcome | null;
   profileHistory: EmployeeProfileHistory | null;
@@ -28,8 +28,8 @@ type DirectoryView = Readonly<{
   locked: boolean;
 }>;
 type Request = { controller: AbortController; kind: "read" | "write" };
-type Session = { scope: MerchantStoreVisit; controller: AbortController; request: Request | null; refresh: boolean };
-type Binding = { source: MerchantWorkspaceAccess; endState: EmployeeEndState | undefined };
+type Session = { scope: MerchantStoreVisit; controller: AbortController; request: Request | null; refresh: boolean; validUntil: number; expiryTimer?: ReturnType<typeof setTimeout> };
+type Binding = { source: MerchantWorkspaceAccess; endState: EmployeeEndState | undefined; reconcile: () => Promise<void> | undefined };
 const emptyDraft: EmployeeRegistrationDraft = { displayName: "", department: "", jobTitle: "", startDate: "" };
 const initialView: DirectoryView = {
   items: [], cursor: null, endState: undefined, detail: null, foreground: false, ready: false, busy: false,
@@ -69,7 +69,31 @@ export function createEmployeeDirectoryController({
   function current(s: Session, r?: Request) {
     const admitted = scope();
     return session === s && sameMerchantStoreVisit(s.scope, admitted) && s.scope.session === admitted?.session &&
-      !s.controller.signal.aborted && (!r || s.request === r && !r.controller.signal.aborted);
+      !s.controller.signal.aborted && s.validUntil > identitySessionClock(s.scope.session)() && (!r || s.request === r && !r.controller.signal.aborted);
+  }
+  // All private directory projections retain the original Identity clock.
+  // A fresh complete page can replace old evidence; a composed read cannot.
+  function acceptRead<T>(s: Session, r: Request, receipt: Readonly<{ value: T; expiresAt: number }>, replace = false): T {
+    const now = identitySessionClock(s.scope.session);
+    const expiry = Math.min(identitySessionExpiryMilliseconds(s.scope.session.sessionExpiresAt) ?? 0,
+      receipt.expiresAt, replace ? Infinity : s.validUntil);
+    if (!current(s, r) || !Number.isSafeInteger(receipt.expiresAt) || !(expiry > now())) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    clearTimeout(s.expiryTimer);
+    s.validUntil = expiry;
+    function elapsed() {
+      if (session !== s || s.validUntil !== expiry) return;
+      const remaining = expiry - now();
+      if (remaining > 0) {
+        s.expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.ceil(remaining)));
+        return;
+      }
+      if (binding) binding.endState = view.endState;
+      const stillAdmitted = sameMerchantStoreVisit(s.scope, scope());
+      retire({ ...initialView, foreground: stillAdmitted, endState: view.endState, directoryError: stillAdmitted ? readUnavailable : "" });
+    }
+    s.expiryTimer = setTimeout(elapsed, Math.min(2_147_483_647, Math.max(0, Math.ceil(expiry - now()))));
+    if (!current(s, r)) throw new DshPublicError(0, "OWNER_RESPONSE_STALE");
+    return receipt.value;
   }
   function publish(s: Session, changes: Partial<DirectoryView>) {
     if (!current(s)) return false;
@@ -79,11 +103,20 @@ export function createEmployeeDirectoryController({
   function admitted(expected: DirectoryView) {
     return session && current(session) && expected === view && view.ready && !session.request ? session : null;
   }
-  function begin(s: Session, kind: Request["kind"], retainDetail = false) {
-    const r = { controller: new AbortController(), kind };
+  // A request owns its slot before any notification or abort callback can
+  // reenter. A newer read may replace an older read, never a dispatched write.
+  function begin(s: Session, kind: Request["kind"], retainDetail = false, replaceRead = false) {
+    if (!current(s)) return null;
+    const previous = s.request;
+    if (previous && (!replaceRead || previous.kind !== "read" || kind !== "read")) return null;
+    const r: Request = { controller: new AbortController(), kind };
     s.request = r;
-    publish(s, { busy: true, ...(retainDetail ? {} : hiddenDetail) });
-    return r;
+    try {
+      publish(s, { busy: true, ...(retainDetail ? {} : hiddenDetail) });
+    } finally {
+      previous?.controller.abort();
+    }
+    return current(s, r) ? r : null;
   }
   function clearRead(s: Session, r: Request) {
     if (!current(s, r)) return;
@@ -93,13 +126,15 @@ export function createEmployeeDirectoryController({
   function hideOnReadFailure(s: Session) {
     publish(s, { ...hiddenDirectory, draft: emptyDraft, locked: false, recovery: null, directoryError: readUnavailable });
   }
-  async function load(s: Session, endState: EmployeeEndState | undefined, cursor?: string) {
-    if (!current(s) || s.request) return;
-    const r = begin(s, "read");
-    publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
+  async function load(s: Session, endState: EmployeeEndState | undefined, cursor?: string, replaceRead = false) {
+    const r = begin(s, "read", false, replaceRead);
+    if (!r) return;
     try {
+      publish(s, { ...(cursor ? {} : hiddenDirectory), endState, directoryError: "" });
       if (!current(s, r)) return;
-      const page = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState, s.scope.session);
+      const receipt = await readEmployees(actorId, storeId, r.controller.signal, cursor, endState, s.scope.session);
+      if (!current(s, r)) return;
+      const page = acceptRead(s, r, receipt, !cursor);
       if (current(s, r)) publish(s, { items: cursor ? [...view.items, ...page.items] : page.items, cursor: page.nextCursor, ready: true });
     } catch {
       if (current(s, r)) hideOnReadFailure(s);
@@ -109,20 +144,18 @@ export function createEmployeeDirectoryController({
   }
   async function refresh() {
     const s = session;
-    if (!s || !current(s)) return;
+    if (!s || !current(s)) { await binding?.reconcile(); return; }
     if (s.request?.kind === "write") {
       s.refresh = true;
       publish(s, hiddenDirectory);
       return;
     }
-    s.request?.controller.abort();
-    s.request = null;
-    await load(s, view.endState);
+    await load(s, view.endState, undefined, true);
   }
   async function restore(s: Session) {
     if (!current(s)) return;
     try {
-      const recovery = await openEmployeeRegistrationRecovery(recoveryPort, "merchant", actorId);
+      const recovery = await openEmployeeRegistrationRecovery(recoveryPort, "merchant", actorId, s.controller.signal);
       // A directory denial that occurred during restore may not be undone by it.
       if (!view.directoryError) publish(s, { recovery });
     } catch {
@@ -135,6 +168,7 @@ export function createEmployeeDirectoryController({
   function retire(next: DirectoryView) {
     const previous = session;
     session = null;
+    clearTimeout(previous?.expiryTimer);
     try { notify(next); }
     finally {
       previous?.controller.abort();
@@ -143,7 +177,7 @@ export function createEmployeeDirectoryController({
   }
   function bindWorkspace(source: MerchantWorkspaceAccess) {
     if (binding) throw new Error("Employee directory already mounted");
-    const owned: Binding = { source, endState: undefined };
+    const owned: Binding = { source, endState: undefined, reconcile };
     binding = owned;
     let unsubscribe: (() => void) | undefined;
     function reconcile() {
@@ -154,11 +188,23 @@ export function createEmployeeDirectoryController({
       }
       if (binding !== owned || session) return;
       const admitted = scope();
-      if (!admitted) return;
-      const s: Session = { scope: admitted, controller: new AbortController(), request: null, refresh: false };
+      if (!admitted) {
+        if (view.foreground) notify(initialView);
+        return;
+      }
+      const s: Session = { scope: admitted, controller: new AbortController(), request: null, refresh: false, validUntil: Infinity };
       session = s;
       notify({ ...initialView, foreground: true, endState: owned.endState });
-      if (current(s)) void Promise.all([load(s, owned.endState), restore(s)]);
+      if (current(s)) return Promise.all([load(s, owned.endState), restore(s)]).then(() => undefined, () => {
+        // Retire only the failed visit and its requests; a newer admission
+        // may already own the directory after a reentrant notification.
+        if (binding !== owned || session !== s) return;
+        retire({ ...initialView, foreground: true, endState: owned.endState, directoryError: readUnavailable });
+      });
+    }
+    function reconcileFromSource() {
+      // Source notifications cannot await. The admission owns its rejection.
+      void reconcile();
     }
     function stop() {
       if (binding !== owned) return;
@@ -167,8 +213,8 @@ export function createEmployeeDirectoryController({
       finally { unsubscribe?.(); }
     }
     try {
-      unsubscribe = source.subscribe(reconcile);
-      reconcile();
+      unsubscribe = source.subscribe(reconcileFromSource);
+      reconcileFromSource();
       return stop;
     } catch (error) {
       stop();
@@ -194,11 +240,16 @@ export function createEmployeeDirectoryController({
     const s = admitted(expected);
     if (!s || !view.items.some(item => item.id === id)) return;
     const r = begin(s, "read");
+    if (!r) return;
     try {
       if (!current(s, r)) return;
-      const detail = await readEmployeeDetail(actorId, storeId, id, r.controller.signal, s.scope.session);
+      const detailReceipt = await readEmployeeDetail(actorId, storeId, id, r.controller.signal, s.scope.session);
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, undefined, s.scope.session);
+      const detail = acceptRead(s, r, detailReceipt);
+      if (!current(s, r)) return;
+      const historyReceipt = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, undefined, s.scope.session);
+      if (!current(s, r)) return;
+      const history = acceptRead(s, r, historyReceipt);
       if (current(s, r)) {
         if (!historyMatchesEmployee(history, detail.employee)) {
           hideOnReadFailure(s);
@@ -245,6 +296,7 @@ export function createEmployeeDirectoryController({
     if (!s || !change || !expected.detail) return;
     const id = expected.detail.employee.id;
     const r = begin(s, "write", true);
+    if (!r) return;
     publish(s, { profileDraft: change, message: "" });
     let result: ProfileOutcome = "confirmed";
     try {
@@ -279,9 +331,12 @@ export function createEmployeeDirectoryController({
     if (!s || !expected.detail || (beforeVersion !== undefined && beforeVersion !== expected.profileHistory?.nextBeforeVersion)) return;
     const id = expected.detail.employee.id;
     const r = begin(s, "read", true);
+    if (!r) return;
     try {
       if (!current(s, r)) return;
-      const history = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion, s.scope.session);
+      const historyReceipt = await readEmployeeHistory(actorId, storeId, id, r.controller.signal, beforeVersion, s.scope.session);
+      if (!current(s, r)) return;
+      const history = acceptRead(s, r, historyReceipt);
       if (!current(s, r)) return;
       const change = expected.profileOutcome === "unknown" ? expected.profileDraft : null;
       const matchingVersion = change && history.items.find(event => event.version === change.expectedVersion + 1);
@@ -318,6 +373,7 @@ export function createEmployeeDirectoryController({
     const s = admitted(expected);
     if (!s || !expected.recovery || !canSave(expected)) return;
     const r = begin(s, "write");
+    if (!r) return;
     publish(s, { message: "", outcome: null });
     let reload = false;
     try {

@@ -1,10 +1,8 @@
-"use client";
-
 import type { PublicPage, PublicStore, PublicVertical } from "@bthwani/dsh";
 import { dshDevelopmentBrowserOrigin, isPublicId, listPublicCities, listPublicStores, listPublicVerticals, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import { Alert, Button, Flex, Input, Tag } from "antd";
-import Link from "next/link";
+import { Link } from "react-router";
+import { OperatorAlert, OperatorButton, OperatorTag } from "../../components/operator-ui";
 import { publicSearchInputTitle } from "../navigation/public-search-query";
 import styles from "../operator-shell/operator-shell.module.css";
 import { OperatorOwnerView } from "../session/operator-owner-view";
@@ -85,7 +83,7 @@ type MarketOverviewProps = Readonly<{
   canVisitCatalog: boolean;
   canViewPublicMarket?: boolean;
 } & (
-  | { action?: "/workspace" | "/merchants" | "/marketing"; searchParams: Promise<Record<string, string | string[] | undefined>> }
+  | { action?: "/workspace" | "/merchants" | "/marketing"; searchParams: Record<string, string | string[] | undefined> }
   | { action: "/catalog/products"; storePicker: StoreBrowse | null }
 )>;
 
@@ -98,7 +96,7 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
   const productStores = props.action === "/catalog/products" ? props.storePicker : null;
   const city = props.action === "/catalog/products"
     ? props.storePicker?.city ?? null
-    : parseOperatorHomeCity(await props.searchParams);
+    : parseOperatorHomeCity(props.searchParams);
   function productStoresHref(cursor?: string) {
     const query = new URLSearchParams({ city: city ?? "" });
     if (productStores?.query) query.set("storeQ", productStores.query);
@@ -148,35 +146,35 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
       <h2 id="operator-public-market-heading">{products ? "اختيار متجر منشور" : "لمحة السوق المنشور"}</h2>
       {!products && <p style={{ color: "var(--color-secondary)" }}>بيانات المتاجر المنشورة للقراءة فقط، وليست مؤشرات الطلبات أو الإيرادات.</p>}
       <form method="get" action={action}>
-        <Flex wrap="wrap" align="end" gap={12}>
+        <div className="op-row" style={{ alignItems: "flex-end", gap: 12 }}>
           <label htmlFor="operator-market-city" style={{ display: "grid", gap: 6, flex: "1 1 180px", minWidth: 0 }}>
             مدينة منشورة
-            <Input id="operator-market-city" type="text" name="city" list="operator-home-cities" defaultValue={city ?? ""}
+            <input className="op-input" id="operator-market-city" type="text" name="city" list="operator-home-cities" defaultValue={city ?? ""}
               required pattern={publicIdInputPattern} maxLength={64} placeholder="اختر مدينة أو أدخل معرّفها"
-              size="large" dir="ltr" />
+              dir="ltr" />
             {cities && <datalist id="operator-home-cities">
               {cities.items.map(item => <option key={item} value={item} />)}
             </datalist>}
           </label>
           {products && <label htmlFor="operator-market-store-query" style={{ display: "grid", gap: 6, flex: "1 1 180px", minWidth: 0 }}>
             اسم المتجر
-            <Input id="operator-market-store-query" name="storeQ" pattern={publicSearchInputPattern} title={publicSearchInputTitle}
-              defaultValue={productStores?.query ?? ""} size="large" />
+            <input className="op-input" id="operator-market-store-query" name="storeQ" pattern={publicSearchInputPattern} title={publicSearchInputTitle}
+              defaultValue={productStores?.query ?? ""} />
           </label>}
-          <Button htmlType="submit" type="primary" size="large">
+          <OperatorButton type="submit" variant="primary">
             {products ? "البحث عن متجر" : "عرض السوق"}
-          </Button>
-        </Flex>
+          </OperatorButton>
+        </div>
       </form>
-      <Flex vertical gap={8} style={{ marginBlock: 12 }}>
-        {citiesError && <Alert type="error" showIcon title={citiesError} />}
+      <div className="op-stack op-stack--sm" style={{ marginBlock: 12 }}>
+        {citiesError && <OperatorAlert type="error" title={citiesError} />}
         {cities && <span role="status" style={{ color: "var(--color-secondary)" }}>مدن الصفحة: {cities.items.length}
           {cities.nextCursor ? " — توجد صفحات أخرى؛ القائمة ليست شاملة." : ""}
         </span>}
-        {city && storesError && <Alert type="error" showIcon title={storesError} />}
-        {city && storesError && products && productStores?.cursor && <Button href={productStoresHref()}>أول صفحة</Button>}
-        {city && verticalsError && <Alert type="error" showIcon title={verticalsError} />}
-      </Flex>
+        {city && storesError && <OperatorAlert type="error" title={storesError} />}
+        {city && storesError && products && productStores?.cursor && <Link className="op-btn" to={productStoresHref()}>أول صفحة</Link>}
+        {city && verticalsError && <OperatorAlert type="error" title={verticalsError} />}
+      </div>
       {city && !products && marketFacts(city, reads)}
       {city && stores && (
         <div>
@@ -186,18 +184,18 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
             <ul className={styles.sectionGrid}>
               {stores.items.map(store => <li className={styles.sectionCard} key={store.id}>
                 <strong>{store.name}</strong>
-                <span><Tag>{orderabilityLabels[store.orderabilityStatus]}</Tag></span>
+                <span><OperatorTag>{orderabilityLabels[store.orderabilityStatus]}</OperatorTag></span>
                 <span>نوع النشاط: {store.verticalId}</span>
                 {canVisitCatalog && isPublicId(store.id) && (
-                  <Button href={`${action === "/catalog/products" ? action : "/catalog"}?store=${encodeURIComponent(store.id)}`}>
+                  <Link className="op-btn" to={`${action === "/catalog/products" ? action : "/catalog"}?store=${encodeURIComponent(store.id)}`}>
                     عرض العروض المنشورة
-                  </Button>
+                  </Link>
                 )}
               </li>)}
             </ul>}
           {products && (productStores?.cursor || stores.nextCursor) ? <nav aria-label="صفحات المتاجر">
-            {productStores?.cursor && <Link prefetch={false} href={productStoresHref()}>أول صفحة</Link>}
-            {stores.nextCursor && <Link prefetch={false} href={productStoresHref(stores.nextCursor)}>الصفحة التالية</Link>}
+            {productStores?.cursor && <Link to={productStoresHref()}>أول صفحة</Link>}
+            {stores.nextCursor && <Link to={productStoresHref(stores.nextCursor)}>الصفحة التالية</Link>}
           </nav> : null}
           {!products && stores.nextCursor && <p>توجد متاجر أخرى؛ المعروض ليس إجمالي المدينة.</p>}
         </div>
@@ -218,8 +216,8 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
         </div>
       )}
       {city && (canVisitStores || canVisitCatalog) && <nav aria-label="الانتقال إلى أقسام السوق" style={{ display: "flex", flexWrap: "wrap", gap: "1rem", marginBlock: "1rem" }}>
-        {canVisitStores && <Link prefetch={false} href={`/merchants/public-stores?city=${city}`}>استعراض المتاجر</Link>}
-        {canVisitCatalog && <Link prefetch={false} href={`/catalog/categories?city=${city}`}>استعراض أنواع النشاط</Link>}
+        {canVisitStores && <Link to={`/merchants/public-stores?city=${city}`}>استعراض المتاجر</Link>}
+        {canVisitCatalog && <Link to={`/catalog/categories?city=${city}`}>استعراض أنواع النشاط</Link>}
       </nav>}
     </section>
   );

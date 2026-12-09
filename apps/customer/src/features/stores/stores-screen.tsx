@@ -1,6 +1,6 @@
 import { listMarketplaceOffers, listPublicStores, listPublicVerticals, type MarketplaceOffer, normalizePublicSearch, type PublicPage, type PublicStore, type PublicVertical } from "@bthwani/dsh";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
-import { createRadioGroup } from "@bthwani/tamagui-config/radio-group";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
 import { Link, useLocalSearchParams, useRouter } from "expo-router";
 import * as React from "react";
 import { ActivityIndicator, Text as NativeText, Platform, Pressable, ScrollView, TextInput, View } from "react-native";
@@ -35,12 +35,45 @@ function message(code?: string) {
 type Props = Readonly<{ variant?: "home" | "directory" }>;
 
 export default function PublicStoresScreen({ variant = "directory" }: Props) {
+  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; chooseCity?: string | string[] }>();
+  const { scope, searchRejected } = readStoreBrowseScope(params, INITIAL_CITY);
+  if (searchRejected) return <RejectedDirectorySearch variant={variant} />;
+  return <AdmittedStoresScreen variant={variant} scope={scope} chooseCity={params.chooseCity === "1"} />;
+}
+
+function RejectedDirectorySearch({ variant }: { variant: NonNullable<Props["variant"]> }) {
+  const { theme } = useMobileAppearance();
+  const router = useRouter();
+  return (
+    <SafeAreaView edges={variant === "home" ? ["top", "left", "right"] : ["top", "bottom", "left", "right"]}
+      style={{ flex: 1, backgroundColor: theme.background }}>
+      <View style={{ width: "100%", maxWidth: 1120, alignSelf: "center", padding: 16, gap: 16 }}>
+        <NativeText role="heading" aria-level={1} style={{ color: theme.color, fontSize: 26, fontWeight: "800" }}>
+          {variant === "home" ? "بثواني" : "تصفّح السوق"}
+        </NativeText>
+        <NativeText testID="stores-search-error" accessibilityRole="alert" style={{ color: theme.dangerText }}>
+          {INVALID_PUBLIC_SEARCH_MESSAGE}
+        </NativeText>
+        <Pressable accessibilityRole="button" testID="stores-clear-rejected-search"
+          onPress={() => router.setParams({ q: undefined })}
+          style={{ minHeight: 44, padding: 12, alignItems: "center", justifyContent: "center",
+            borderWidth: 1, borderColor: theme.borderColor, borderRadius: 10, backgroundColor: theme.surface }}>
+          <NativeText style={{ color: theme.interactiveText, fontWeight: "700" }}>مسح البحث غير الصالح</NativeText>
+        </Pressable>
+      </View>
+    </SafeAreaView>
+  );
+}
+
+function AdmittedStoresScreen({ variant, scope, chooseCity }: Readonly<{
+  variant: NonNullable<Props["variant"]>;
+  scope: ReturnType<typeof readStoreBrowseScope>["scope"];
+  chooseCity: boolean;
+}>) {
   const { theme } = useMobileAppearance();
   const api = customerOwnerConfiguration.publicDshOrigin;
   const router = useRouter();
-  const params = useLocalSearchParams<{ city?: string | string[]; q?: string | string[]; vertical?: string | string[]; mode?: string | string[]; chooseCity?: string | string[] }>();
-  const { city: cityId, q: query, vertical = "", mode = "stores" } = readStoreBrowseScope(params, INITIAL_CITY);
-  const chooseCity = params.chooseCity === "1";
+  const { city: cityId, q: query, vertical = "", mode = "stores" } = scope;
   const [showCityPicker, setShowCityPicker] = React.useState(chooseCity);
   const [draft, setDraft] = React.useState({ query, value: query });
   const draftQuery = draft.query === query ? draft.value : query;

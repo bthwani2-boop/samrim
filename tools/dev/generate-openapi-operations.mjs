@@ -112,7 +112,24 @@ const dshBrowserOwnerOperations = new Set([
   ["GET", "/v1/carts", "listCurrentCustomerCarts"],
   ["GET", "/v1/customers/me/orders", "listCurrentCustomerOrders"],
   ["GET", "/v1/stores/{storeID}/orders/{orderID}/preparation", "readOrderPreparation"],
+  ["GET", "/v1/operators/order-stage-targets/{mode}/{stage}", "readOrderStageTarget"],
+  ["PATCH", "/v1/operators/order-stage-targets/{mode}/{stage}", "approveOrderStageTarget"],
   ["GET", "/v1/captains/me/standing", "getCurrentCaptainStanding"],
+  ["GET", "/v1/captains/me/active-assignment", "getCurrentCaptainActiveAssignment"],
+  ["GET", "/v1/captains/me/dispatch-offers", "listCurrentCaptainDispatchOffers"],
+  ["POST", "/v1/captains/me/dispatch-offers/{offerID}/accept", "acceptCurrentCaptainDispatchOffer"],
+  ["POST", "/v1/captains/me/dispatch-offers/{offerID}/decline", "declineCurrentCaptainDispatchOffer"],
+  ["POST", "/v1/stores/{storeID}/orders/{orderID}/handoff-confirmations", "confirmMerchantStoreOrderHandoff"],
+  ["POST", "/v1/captains/me/assignments/{assignmentID}/pickup", "completeCurrentCaptainOrderPickup"],
+  ["POST", "/v1/captains/me/assignments/{assignmentID}/delivery-outcome", "recordCurrentCaptainDeliveryOutcome"],
+  ["POST", "/v1/stores/{storeID}/orders/{orderID}/customer-pickup", "completeMerchantStoreCustomerPickup"],
+  ["POST", "/v1/stores/{storeID}/captain-invitations", "inviteMerchantStoreCaptain"],
+  ["GET", "/v1/captains/me/store-invitations", "listCurrentCaptainStoreInvitations"],
+  ["POST", "/v1/captains/me/store-invitations/{invitationID}/accept", "acceptCurrentCaptainStoreInvitation"],
+  ["POST", "/v1/captains/me/store-invitations/{invitationID}/decline", "declineCurrentCaptainStoreInvitation"],
+  ["GET", "/v1/captains/me/store-memberships", "listCurrentCaptainStoreMemberships"],
+  ["POST", "/v1/captains/me/store-memberships/{storeID}/leave", "leaveCurrentCaptainStoreMembership"],
+  ["PATCH", "/v1/stores/{storeID}/captain-memberships/{captainActorId}", "changeMerchantStoreCaptainMembership"],
   ["GET", "/v1/operators/verticals", "listOperatorCatalogVerticals"],
   ["PUT", "/v1/operators/verticals/{verticalID}", "changeOperatorCatalogVertical"],
   ["GET", "/v1/operators/verticals/{verticalID}/categories", "listOperatorCatalogCategories"],
@@ -145,6 +162,8 @@ const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/wallets/me/order-payment-allocations/{checkoutID}", "getCurrentCustomerOrderPaymentAllocation"],
   ["GET", "/v1/captains/me/personal-funding", "getCurrentCaptainPersonalFundingBalance"],
   ["GET", "/v1/captains/me/personal-funding/transactions", "listCurrentCaptainPersonalFundingTransactions"],
+  ["GET", "/v1/captains/me/cod-coverage", "getCurrentCaptainCodCoverage"],
+  ["GET", "/v1/captains/me/cod-holds/{assignmentID}", "getCurrentCaptainCodHold"],
 ].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
   [JSON.stringify(["GET", "/v1/browser/operators/{actorId}/permissions", "reviewBrowserOriginalOperatorPermissions"]), [{ BrowserOperatorAccess: [] }]],
@@ -297,7 +316,44 @@ function readOwnerContract(owner, base) {
         }
       }
       if (operation.deprecated && method !== "get") assert.ok(Object.keys(responses).some(code => /^4\d\d$/.test(code)), "Retired mutation lacks refusal: " + id);
-      rows.push({ id, method: verb, path: route });
+      // The browser transport projects request shape from the same operation,
+      // rather than maintaining an independent endpoint/query allowlist.
+      let browserRequest;
+      if (owner === "dsh" && ownerGrant) {
+        const parameters = new Map();
+        for (const level of [value.parameters ?? [], operation.parameters ?? []]) {
+          assert.ok(Array.isArray(level), "Invalid operation parameters: " + id);
+          const local = new Set();
+          for (const raw of level) {
+            let parameter = raw, source = target;
+            const visited = new Set();
+            while (isObject(parameter) && Object.hasOwn(parameter, "$ref")) {
+              assert.ok(!visited.has(parameter), "Cyclic parameter reference: " + id);
+              visited.add(parameter);
+              const resolved = reference(source, parameter.$ref);
+              parameter = resolved.value;
+              source = resolved.target;
+            }
+            assert.ok(isObject(parameter) && ["path", "query"].includes(parameter.in) &&
+              typeof parameter.name === "string" && /^[A-Za-z][A-Za-z0-9]*$/.test(parameter.name),
+              "Unsupported browser request parameter: " + id);
+            const key = parameter.in + ":" + parameter.name;
+            assert.ok(!local.has(key), "Duplicate browser request parameter: " + id);
+            local.add(key);
+            parameters.set(key, parameter);
+          }
+        }
+        const query = [...parameters.values()].filter(p => p.in === "query");
+        assert.ok(query.every(p => (p.style === undefined || p.style === "form") &&
+          (p.required === undefined || typeof p.required === "boolean")),
+          "Unsupported browser query serialization: " + id);
+        const body = operation.requestBody;
+        assert.ok(body === undefined || (isObject(body) && body.required === true &&
+          isObject(body.content?.["application/json"]?.schema)), "Unsupported browser request body: " + id);
+        browserRequest = { body: body !== undefined, query: query.map(p => p.name).sort(compare),
+          requiredQuery: query.filter(p => p.required).map(p => p.name).sort(compare) };
+      }
+      rows.push({ id, method: verb, path: route, ...(browserRequest === undefined ? {} : { browserRequest }) });
     }
   }
   for (const [name, document] of documents) {
@@ -329,15 +385,18 @@ function readGrantPolicy(main, documents) {
   const rows = [], seen = new Set();
   const allowedRoles = ["customer", "merchant", "captain", "operator"];
   for (const group of parameter.schema.oneOf) {
-    const destination = group["x-bthwani-destination"], roles = group["x-bthwani-roles"], permission = group["x-bthwani-operator-permission"];
+    const destination = group["x-bthwani-destination"], roles = group["x-bthwani-roles"], permissions = group["x-bthwani-operator-permissions"];
     assert.ok(group.type === "string" && ["dsh", "wlt"].includes(destination) &&
       Array.isArray(roles) && roles.length && new Set(roles).size === roles.length && roles.every(role => allowedRoles.includes(role)) &&
-      (roles.includes("operator") ? ["operations","merchant","catalog","finance","hr","platform_policies"].includes(permission) : permission === "") &&
+      !Object.hasOwn(group, "x-bthwani-operator-permission") &&
+      Array.isArray(permissions) && new Set(permissions).size === permissions.length &&
+      permissions.every(permission => ["operations","merchant","catalog","finance","hr","platform_policies"].includes(permission)) &&
+      (roles.includes("operator") ? permissions.length > 0 : permissions.length === 0) &&
       Array.isArray(group.enum) && group.enum.length, "Invalid grant group");
     for (const id of group.enum) {
       assert.ok(typeof id === "string" && /^[A-Za-z][A-Za-z0-9_]*$/.test(id) && !seen.has(id), "Duplicate or invalid grant operation: " + id);
       seen.add(id);
-      rows.push({id, destination, roles, permission});
+      rows.push({id, destination, roles, permissions});
     }
   }
   for (const [destination, floor] of [["dsh", dshBrowserOwnerOperations], ["wlt", wltBrowserOwnerOperations]]) {
@@ -370,10 +429,17 @@ function render(owner, { rows, digest, grants }) {
     "",
     "export const " + (owner === "identity" ? "browserOwnerOperations" : owner + "BrowserGrantRoles") + " = {",
     ...grants.map(row => "  " + row.id + ": " + (owner === "identity"
-      ? JSON.stringify({ destination: row.destination, roles: row.roles, permission: row.permission })
+      ? JSON.stringify({ destination: row.destination, roles: row.roles, permissions: row.permissions })
       : JSON.stringify(row.roles)) + ","),
     "} as const;",
     "",
+    ...(owner === "dsh" ? [
+      "export const dshBrowserRequestShapes = {",
+      ...rows.filter(row => row.browserRequest !== undefined).map(row =>
+        "  " + row.id + ": " + JSON.stringify(row.browserRequest) + ","),
+      "} as const;",
+      "",
+    ] : []),
   ].join("\n");
 }
 
@@ -475,10 +541,19 @@ function renderGrantGo(owner, grants) {
     lines.push("\tcase " + JSON.stringify(row.id) + ":");
     lines.push(identity
       ? "\t\treturn ownerGrantOperation{destination: " + JSON.stringify(row.destination) + ", id: operation, roles: []string{" +
-        row.roles.map(role => JSON.stringify(role)).join(", ") + "}, permission: " + JSON.stringify(row.permission) + "}, true"
+        row.roles.map(role => JSON.stringify(role)).join(", ") + "}, permissions: []string{" + row.permissions.map(permission => JSON.stringify(permission)).join(", ") + "}}, true"
       : "\t\treturn " + ["customer","captain","merchant","operator"].map(role => String(row.roles.includes(role))).join(", "));
   }
   lines.push("\tdefault:", identity ? "\t\treturn ownerGrantOperation{}, false" : "\t\treturn false, false, false, false", "\t}", "}", "");
+  if (!identity) {
+    lines.push("// OperatorPermissionsForOperation projects Identity's exact required scopes for native admission.",
+      "func OperatorPermissionsForOperation(operation string) []string {", "\tswitch operation {");
+    for (const row of grants.filter(row => row.roles.includes("operator"))) {
+      lines.push("\tcase " + JSON.stringify(row.id) + ":",
+        "\t\treturn []string{" + row.permissions.map(permission => JSON.stringify(permission)).join(", ") + "}");
+    }
+    lines.push("\tdefault:", "\t\treturn nil", "\t}", "}", "");
+  }
   return lines.join("\n");
 }
 

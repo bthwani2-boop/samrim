@@ -1,4 +1,4 @@
-import { WebDocumentTitle } from "@bthwani/tamagui-config/navigation";
+import { WebDocumentTitle } from "@bthwani/expo-experience/navigation";
 import OrderScreen from "../../../src/features/orders/order-screen";
 import type { OrderTarget } from "../../../src/features/orders/order-view";
 

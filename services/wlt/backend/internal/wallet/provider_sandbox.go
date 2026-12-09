@@ -4,6 +4,7 @@ import (
 	"context"
 	"database/sql"
 	"errors"
+	"github.com/bthwani2-boop/samrim/services/wlt/backend/internal/financialdomain"
 	"net/http"
 	"strconv"
 	"time"
@@ -48,7 +49,7 @@ func (e sandboxProviderEvidence) confirmedFee(reference, actor string, amount in
 	} else if role != "customer" {
 		return 0, errors.New("invalid sandbox funding role")
 	}
-	fee, feeOK := parseInt64YER(e.FeeYer)
+	fee, feeOK := financialdomain.ParseInt64YER(e.FeeYer)
 	if e.Reference != reference || e.ActorID != actor || e.Purpose != purpose ||
 		e.AmountYer != strconv.FormatInt(amount, 10) || e.Currency != "YER" ||
 		!feeOK || fee > amount {

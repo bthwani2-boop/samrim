@@ -54,8 +54,9 @@ func TestPersistentHTTPAdmissionAndOwnerDecisions(t *testing.T) {
 	access, _ := testToken(111)
 	refresh, _ := testToken(112)
 	now := time.Now().UTC().Truncate(time.Second)
-	grant := PersistentGrant{RefreshToken: refresh, RefreshExpiresAt: now.Add(time.Hour)}
-	rotation := PersistentRotation{AccessToken: access, SessionExpiresAt: now.Add(time.Minute), RefreshToken: refresh, RefreshExpiresAt: now.Add(time.Hour)}
+	const family = "01234567-89ab-4def-8123-456789abcdef"
+	grant := PersistentGrant{FamilyID: family, RefreshToken: refresh, RefreshExpiresAt: now.Add(time.Hour)}
+	rotation := PersistentRotation{FamilyID: family, AccessToken: access, SessionExpiresAt: now.Add(time.Minute), RefreshToken: refresh, RefreshExpiresAt: now.Add(time.Hour)}
 	for _, tc := range []struct {
 		name, method, path, operation string
 		mutate                        func(*http.Request)
@@ -95,6 +96,10 @@ func TestPersistentHTTPAdmissionAndOwnerDecisions(t *testing.T) {
 			req.Header.Set("Authorization", "Bearer "+token)
 			req.Header.Set("X-Actor-ID", "forged-other-account")
 			req.Header.Set("X-Role", "operator")
+			if tc.path == PersistentRefreshPath {
+				req.Header.Set("X-Session-Context", "customer:fixture-customer:"+family)
+				f.expected = &SessionContext{ActorID: "fixture-customer", Role: "customer", FamilyID: family}
+			}
 			if tc.mutate != nil {
 				tc.mutate(req)
 			}
@@ -211,17 +216,19 @@ func TestPersistentFamilyContextAdmission(t *testing.T) {
 		ownerErr     error
 		status       int
 	}{
-		{"expired access not required", "DELETE", []string{"customer:fixture-%D8%B9"}, &SessionContext{ActorID: "fixture-\u0639", Role: "customer"}, nil, 204},
-		{"wrong actor or role", "DELETE", []string{"customer:other"}, &SessionContext{ActorID: "other", Role: "customer"}, ErrPersistentContextChanged, 409},
+		{"missing exact context", "DELETE", nil, nil, nil, 400},
+		{"actor and role without family", "POST", []string{"customer:a"}, nil, nil, 400},
+		{"expired access not required", "DELETE", []string{"customer:fixture-%D8%B9:" + family}, &SessionContext{ActorID: "fixture-\u0639", Role: "customer", FamilyID: family}, nil, 204},
+		{"wrong actor with exact family", "DELETE", []string{"customer:other:" + family}, &SessionContext{ActorID: "other", Role: "customer", FamilyID: family}, ErrPersistentContextChanged, 409},
 		{"duplicate context", "DELETE", []string{"customer:a", "customer:b"}, nil, nil, 400},
 		{"bad encoding", "DELETE", []string{"customer:%FF"}, nil, nil, 400},
 		{"coalesced values", "DELETE", []string{"customer:a,customer:b"}, nil, nil, 400},
-		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb"}, &SessionContext{ActorID: "a,b", Role: "customer"}, nil, 204},
+		{"escaped comma is data", "DELETE", []string{"customer:a%2Cb:" + family}, &SessionContext{ActorID: "a,b", Role: "customer", FamilyID: family}, nil, 204},
 		{"invalid role", "DELETE", []string{"unknown:a"}, nil, nil, 400},
 		{"empty actor", "DELETE", []string{"customer:"}, nil, nil, 400},
 		{"exact native rotation", "POST", []string{"customer:a:" + family}, &SessionContext{ActorID: "a", Role: "customer", FamilyID: family}, ErrPersistentContextChanged, 409},
 		{"exact native retirement", "DELETE", []string{"customer:a:" + family}, &SessionContext{ActorID: "a", Role: "customer", FamilyID: family}, ErrPersistentContextChanged, 409},
-		{"rotation is narrowed by actor and role", "POST", []string{"customer:a"}, &SessionContext{ActorID: "a", Role: "customer"}, ErrPersistentContextChanged, 409},
+		{"same actor and role with a different family", "POST", []string{"customer:a:11234567-89ab-4def-8123-456789abcdef"}, &SessionContext{ActorID: "a", Role: "customer", FamilyID: "11234567-89ab-4def-8123-456789abcdef"}, ErrPersistentContextChanged, 409},
 		{"rotation rejects duplicate context", "POST", []string{"customer:a", "customer:b"}, nil, nil, 400},
 		{"rotation rejects malformed context", "POST", []string{"customer:%FF"}, nil, nil, 400},
 	} {

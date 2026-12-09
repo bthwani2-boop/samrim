@@ -1,11 +1,13 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-  evaluateDeliveryServiceability, getCustomerAddress, isCustomerAddressId,
+  evaluateDeliveryServiceability, getCustomerAddress,
   listCustomerAddresses, normalizeCustomerAddressChange, parseCustomerAddress, parseCustomerAddressPage,
   parseCustomerAddressResult, parseDeliveryServiceability, saveCustomerAddress,
   validCustomerAddressChange,
 } from "./customer-addresses.ts";
+
+import { isCustomerAddressId } from "./wire-values.ts";
 
 const bearer = Buffer.alloc(32, 14).toString("base64url");
 const origin = "http://127.0.0.1:3202";

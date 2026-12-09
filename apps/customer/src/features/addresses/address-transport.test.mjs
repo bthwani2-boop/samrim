@@ -166,6 +166,27 @@ test("missing admitted native DSH endpoint never acquires credentials or dispatc
   await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "OWNER_UNAVAILABLE" });
 });
 
+test("native address cannot turn a locally constructed failure into owner refusal evidence", async t => {
+  const expiry = Date.now() + 60000;
+  let code = "CITY_UNAVAILABLE", status = 404;
+  t.mock.method(globalThis, "fetch", async () => Response.json({ error: code }, { status, headers: { "Cache-Control": "no-store" } }));
+  const transport = createNativeAddressTransport({
+    origin: "http://127.0.0.1:3212",
+    readAdmission: async () => ({ enabled: true, session: { ...session(), sessionExpiresAt: new Date(expiry).toISOString() } }),
+    withRead: async (_signal, read) => {
+      try { return { kind: "ready", value: await read(Buffer.alloc(32, 14).toString("base64url"), actor), expiresAt: expiry }; }
+      catch { return { kind: "settled-error", error: new DshPublicError(status, code, expiry), expiresAt: expiry }; }
+    },
+  });
+  await assert.rejects(transport.writeVerifiedAddress(actor, id, change, signal()), { code: "OPERATION_RESULT_UNKNOWN" });
+  code = "ADDRESS_NOT_FOUND";
+  await assert.rejects(transport.readVerifiedAddress(signal(), actor, id), { code: "OWNER_UNAVAILABLE" });
+  await assert.rejects(runAddressOperation(signal(), "save", async (_signal, dispatch) => {
+    dispatch();
+    throw new DshPublicError(409, "ADDRESS_VERSION_CONFLICT", expiry);
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+});
+
 test("native missing address retains the original settled expiry, never a fresh Identity observation", async () => {
   const before = Date.now() + 60000;
   const settled = before - 30000;

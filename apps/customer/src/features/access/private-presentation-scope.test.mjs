@@ -349,3 +349,139 @@ test("automatic renewal during sync uses the same retirement authority as timer 
     assert.equal(scopes.length, 2);
   } finally { lifetime.dispose(); }
 });
+
+
+test("a foreground observation superseded by hide or disposal cannot admit an initial entry", t => {
+  for (const method of ["hide", "dispose"]) {
+    let interrupt = true, starts = 0;
+    const lifetime = createPrivatePresentationScope(() => {
+      if (interrupt) { interrupt = false; lifetime[method](); }
+      return true;
+    }, () => { starts++; return () => {}; });
+    t.after(() => lifetime.dispose());
+    lifetime.sync();
+    assert.equal(starts, 0, method);
+    lifetime.sync();
+    assert.equal(starts, method === "hide" ? 1 : 0, method);
+  }
+});
+
+test("a private observation cannot authorize a retired or replaced generation", t => {
+  for (const method of ["isCurrent", "admitExpiry", "isTimeValid"]) {
+    for (const action of ["hide", "dispose", "replace"]) {
+      let interrupt = false, entry, stops = 0;
+      const lifetime = createPrivatePresentationScope(() => {
+        if (interrupt) {
+          interrupt = false;
+          if (action === "replace") { lifetime.hide(); lifetime.sync(); }
+          else lifetime[action]();
+        }
+        return true;
+      }, scope => { entry = scope; return () => { stops++; }; });
+      t.after(() => lifetime.dispose());
+      lifetime.sync();
+      const original = entry;
+      interrupt = true;
+      const cutoff = Date.now() + 60000;
+      const result = method === "isTimeValid" ? lifetime.isTimeValid(cutoff) :
+        method === "admitExpiry" ? original.admitExpiry(cutoff) : original.isCurrent();
+      assert.equal(result, false, method + "/" + action);
+      assert.equal(stops, 1);
+      assert.equal(original.isCurrent(), false);
+      if (action === "replace") {
+        assert.notEqual(entry, original);
+        assert.equal(entry.isCurrent(), true);
+      }
+    }
+  }
+});
+
+test("a clock observation superseded during sampling cannot open or authorize a private generation", t => {
+  let interrupt = false, mono = 100, starts = 0, entry;
+  t.mock.method(performance, "now", () => {
+    if (interrupt) { interrupt = false; lifetime.hide(); }
+    return mono;
+  });
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    starts++; entry = scope; return () => {};
+  });
+  t.after(() => lifetime.dispose());
+  interrupt = true;
+  lifetime.sync();
+  assert.equal(starts, 0);
+  lifetime.sync();
+  assert.equal(starts, 1);
+  mono++;
+  interrupt = true;
+  assert.equal(entry.isCurrent(), false);
+  assert.equal(entry.isCurrent(), false);
+});
+
+test("a superseded timer installation cannot conceal a successor", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const schedule = globalThis.setTimeout;
+  let interrupt = false, entry, starts = 0, stops = 0;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    entry = scope; starts++; return () => { stops++; };
+  });
+  t.after(() => lifetime.dispose());
+  t.mock.method(globalThis, "setTimeout", (fn, delay, ...args) => {
+    if (interrupt) { interrupt = false; lifetime.hide(); lifetime.sync(); }
+    return schedule(fn, delay, ...args);
+  });
+  lifetime.sync();
+  const original = entry;
+  interrupt = true;
+  assert.equal(original.admitExpiry(1500), false);
+  assert.equal(stops, 1);
+  assert.equal(starts, 2);
+  assert.equal(entry.admitExpiry(3000), true);
+  t.mock.timers.tick(500);
+  assert.equal(entry.isCurrent(), true);
+  assert.equal(starts, 2);
+  assert.equal(stops, 1);
+});
+
+test("a newer expiry reservation supersedes a reentrant timer replacement", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  const clear = globalThis.clearTimeout;
+  let interrupt = false, entry, starts = 0, stops = 0;
+  const lifetime = createPrivatePresentationScope(() => true, scope => {
+    entry = scope; starts++; return () => { stops++; };
+  });
+  t.after(() => lifetime.dispose());
+  t.mock.method(globalThis, "clearTimeout", handle => {
+    clear(handle);
+    if (interrupt) { interrupt = false; assert.equal(entry.admitExpiry(1400), true); }
+  });
+  lifetime.sync();
+  assert.equal(entry.admitExpiry(1900), true);
+  interrupt = true;
+  assert.equal(entry.admitExpiry(1600), false);
+  t.mock.timers.tick(399);
+  assert.equal(entry.isCurrent(), true);
+  t.mock.timers.tick(1);
+  assert.equal(starts, 2);
+  assert.equal(stops, 1);
+  t.mock.timers.tick(300);
+  assert.equal(stops, 1);
+});
+
+test("a reentrant foreground withdrawal suppresses a retired expiry notification", t => {
+  t.mock.timers.enable({ apis: ["Date", "setTimeout"], now: 1000 });
+  t.mock.method(performance, "now", () => Date.now() - 1000);
+  let interrupt = false, entry, notices = 0;
+  const lifetime = createPrivatePresentationScope(() => {
+    if (interrupt) { interrupt = false; lifetime.hide(); }
+    return true;
+  }, scope => { entry = scope; return () => {}; }, { onExpired: () => notices++ });
+  t.after(() => lifetime.dispose());
+  lifetime.sync();
+  assert.equal(entry.admitExpiry(1500), true);
+  interrupt = true;
+  t.mock.timers.tick(500);
+  assert.equal(notices, 0);
+  assert.equal(entry.isCurrent(), false);
+});

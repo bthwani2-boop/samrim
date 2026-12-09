@@ -20,17 +20,20 @@ function generationChanged(error: unknown) {
 
 async function fingerprint(port: MerchantCommandRecoveryPort, input: string) {
   const value = await port.digest(input);
-  if (typeof value !== "string" || value.length !== 64 || !/^[a-f0-9]{64}$/.test(value)) throw new Error("REGISTRATION_RECOVERY_INVALID");
+  if (typeof value !== "string" || value.length !== 64 || !/^[a-f0-9]{64}$/.test(value)) throw new Error(prefix + "_INVALID");
   return value;
 }
 
 export async function openStoreRegistrationRecovery(port: MerchantCommandRecoveryPort, actorId: string): Promise<StoreRegistrationRecovery> {
-  if (!isIdentityActorId(actorId)) throw new Error("REGISTRATION_RECOVERY_INVALID");
+  if (!isIdentityActorId(actorId)) throw new Error(prefix + "_INVALID");
   const key = namespace + await fingerprint(port, actorId);
   return withMerchantCommandJournal(port, key, parseOperationAttempt, async journal =>
-    Object.freeze({ key, record: journal.attempt }), prefix);
+    Object.freeze({ key, record: journal.attempt }), { prefix });
 }
 
+/** Claim and receipt lookup are cancellable observations of the exact
+ * original attempt. They may not publish even a negative observation after
+ * caller retirement. A committed local claim remains available for recovery. */
 export async function claimStoreRegistration(port: MerchantCommandRecoveryPort, opened: StoreRegistrationRecovery,
   signature: string, signal: AbortSignal): Promise<Claim> {
   signal.throwIfAborted();
@@ -40,18 +43,18 @@ export async function claimStoreRegistration(port: MerchantCommandRecoveryPort, 
   signal.throwIfAborted();
   try {
     return await withMerchantCommandJournal<OperationAttempt, Claim>(port, original.key, parseOperationAttempt, async journal => {
-      signal.throwIfAborted();
       const current = journal.attempt;
       if (!sameOperationGeneration(current, original.record)) return { status: "changed" };
       const previous = current && !current.settled ? current : null;
       if (previous && previous.fingerprint !== hash) return { status: "mismatch" };
       const pending = previous ?? captureOperationAttempt({ fingerprint: hash, operationId: port.randomUUID() });
       if (!pending) throw new Error(prefix + "_INVALID");
-      if (previous) await journal.confirm(signal);
-      else await journal.replace(pending, signal);
-      return { status: "claimed", pending };
-    }, prefix);
+      if (previous) await journal.confirm();
+      else await journal.replace(pending);
+      return Object.freeze({ status: "claimed", pending });
+    }, { prefix, signal });
   } catch (error) {
+    signal.throwIfAborted();
     if (generationChanged(error)) return { status: "changed" };
     throw error;
   }
@@ -63,17 +66,19 @@ export async function currentStoreRegistration(port: MerchantCommandRecoveryPort
   const original = captureOpened(opened);
   try {
     return await withMerchantCommandJournal(port, original.key, parseOperationAttempt, async journal => {
-      signal.throwIfAborted();
       if (!sameOperationGeneration(journal.attempt, original.record)) return false;
-      await journal.confirm(signal);
+      await journal.confirm();
       return true;
-    }, prefix);
+    }, { prefix, signal });
   } catch (error) {
+    signal.throwIfAborted();
     if (generationChanged(error)) return false;
     throw error;
   }
 }
 
+/** The caller has independently admitted a terminal owner outcome.
+ * Its durable settlement is not cancelled by the initiating screen. */
 export async function settleStoreRegistration(port: MerchantCommandRecoveryPort, key: string, pending: PendingOperationAttempt): Promise<OperationAttempt> {
   const original = captureOpened({ key, record: pending });
   if (!original.record || original.record.settled) throw new Error(prefix + "_INVALID");
@@ -87,7 +92,7 @@ export async function settleStoreRegistration(port: MerchantCommandRecoveryPort,
       if (alreadySettled) await journal.confirm();
       else await journal.replace(settled);
       return settled;
-    }, prefix);
+    }, { prefix });
   } catch (error) {
     if (generationChanged(error)) throw new Error("REGISTRATION_GENERATION_CHANGED");
     throw error;

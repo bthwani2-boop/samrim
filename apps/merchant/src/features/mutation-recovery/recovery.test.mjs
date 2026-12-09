@@ -243,3 +243,118 @@ test("capture failure cannot be swallowed or followed by a new write", async () 
   assert.equal(raw, null);
   assert.equal(writes, 0);
 });
+
+test("a cancelled caller-bound journal retains its lock through final readback and refuses the result", async () => {
+  let raw = null, reads = 0, nextEntered = false;
+  const abort = new AbortController(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const original = { runId: "original", fingerprint: "a".repeat(64) };
+  const port = {
+    read: async () => {
+      if (++reads === 4) { entered.resolve(); await release.promise; }
+      return raw;
+    },
+    write: async (_key, next) => { raw = next; },
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
+  };
+  const claim = withMerchantCommandJournal(port, "caller-visit", parseAttempt, async journal => {
+    await journal.replace(original);
+    return "claimed";
+  }, { signal: abort.signal });
+  const rejection = assert.rejects(claim, { name: "AbortError" });
+  await entered.promise;
+  abort.abort();
+  const next = withMerchantCommandJournal(port, "caller-visit", parseAttempt, async journal => {
+    nextEntered = true;
+    return journal.attempt;
+  });
+  try {
+    await Promise.resolve();
+    assert.equal(nextEntered, false);
+    assert.equal(raw, JSON.stringify(original));
+  } finally { release.resolve(); }
+  await rejection;
+  assert.deepEqual(await next, original);
+  assert.equal(nextEntered, true);
+});
+
+test("a queued Merchant observation cancels without entering or releasing a durable writer", async () => {
+  const key = "merchant-queued-observation";
+  const abort = new AbortController(), entered = Promise.withResolvers(), release = Promise.withResolvers();
+  const original = { runId: "original", fingerprint: "a".repeat(64) };
+  let raw = null, reads = 0, writes = 0, successorRan = false;
+  const port = {
+    read: async () => { reads++; return raw; },
+    write: async (_key, next) => { writes++; raw = next; },
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
+  };
+  const held = withMerchantCommandJournal(port, key, parseAttempt, async journal => {
+    await journal.replace(original);
+    entered.resolve();
+    await release.promise;
+  });
+  await entered.promise;
+  const observedReads = reads;
+  const claim = withMerchantCommandJournal(port, key, parseAttempt, async () => {
+    assert.fail("cancelled Merchant observation acquired the slot");
+  }, { signal: abort.signal });
+  const outcome = claim.then(() => "accepted", error => error);
+  abort.abort();
+  const successor = withMerchantCommandJournal(port, key, parseAttempt, async journal => {
+    successorRan = true;
+    return journal.attempt;
+  });
+  try {
+    assert.equal(await Promise.race([outcome, new Promise(resolve => setImmediate(() => resolve("pending")))]), abort.signal.reason);
+    assert.equal(reads, observedReads);
+    assert.equal(writes, 1);
+    assert.equal(successorRan, false);
+    assert.equal(raw, JSON.stringify(original));
+  } finally {
+    release.resolve();
+    await Promise.all([held, outcome, successor]);
+  }
+  assert.deepEqual(await successor, original);
+  assert.equal(writes, 1);
+});
+
+test("caller-bound journal passes cancellation to acquisition and checks after lock release", async () => {
+  for (const phase of ["queued", "released"]) {
+    const abort = new AbortController();
+    let reads = 0, writes = 0, invoked = false;
+    const port = {
+      read: async () => { reads++; return null; },
+      write: async () => { writes++; },
+      async lock(_key, action, signal) {
+        assert.equal(signal, abort.signal);
+        if (phase === "queued") abort.abort();
+        const result = await action();
+        abort.abort();
+        return result;
+      },
+    };
+    await assert.rejects(withMerchantCommandJournal(port, "caller-visit", parseAttempt, async journal => {
+      invoked = true;
+      return journal.attempt;
+    }, { signal: abort.signal }), { name: "AbortError" });
+    assert.equal(invoked, phase === "released");
+    assert.equal(reads, phase === "released" ? 2 : 0);
+    assert.equal(writes, 0);
+  }
+});
+
+test("settlement visit remains independent of a retired initiating transition", async () => {
+  const abort = new AbortController();
+  let raw = null;
+  const port = {
+    read: async () => raw,
+    write: async (_key, next) => { raw = next; },
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
+  };
+  const original = { runId: "original", fingerprint: "a".repeat(64) };
+  await withMerchantCommandJournal(port, "settlement-visit", parseAttempt, async journal => {
+    await journal.replace(original, abort.signal);
+    abort.abort();
+    await journal.replace({ ...original, settled: true });
+  });
+  assert.deepEqual(JSON.parse(raw), { ...original, settled: true });
+});

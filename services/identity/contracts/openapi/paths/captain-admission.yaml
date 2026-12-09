@@ -62,7 +62,7 @@ paths:
     post:
       operationId: resumeApprovedCaptainRoleSession
       summary: Rotate current Captain credential only after DSH standing remains approved
-      description: Requires the same verified Customer actor and existing active Identity Captain role. Requires a fresh DSH-approved standing check before any new session, and atomically revokes prior Captain sessions. Other actor roles are untouched.
+      description: Requires the same verified Customer actor and existing active Identity Captain role. Requires a fresh DSH-approved standing check before any new session, and issues an independent Captain session without revoking existing sessions. Other actor roles are untouched.
       security:
         - OpaqueSession: []
       responses:

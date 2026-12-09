@@ -262,7 +262,7 @@ test("protected Captain browser view cannot adopt a replacement family during a 
     read: (signal, expected) => new Promise(resolve => requests.push({ signal, expected, resolve })),
     leave: async () => assert.fail("unexpected logout"),
   });
-  const scope = owner.focus(true);
+  const scope = owner.focus(true, () => true);
   t.after(scope.dispose);
   requests[0].resolve({ ...admitted(), familyId });
   await settle();
@@ -283,7 +283,7 @@ test("interrupted browser logout retries only the initiating family, including a
     read: async () => ({ ...admitted(), familyId }),
     leave: (signal, actorId, family) => new Promise((resolve, reject) => leaves.push({ signal, actorId, family, resolve, reject })),
   });
-  const scope = owner.focus(true);
+  const scope = owner.focus(true, () => true);
   t.after(scope.dispose);
   await settle();
   owner.signOut(owner.getSnapshot());
@@ -353,7 +353,7 @@ test("admitted browser receipt cannot regain private dispatch after monotonic ex
     read: async () => ({ ...admitted("captain-a", 1, 500), familyId }),
     leave: async () => assert.fail("unexpected logout"),
   });
-  const scope = owner.focus(true);
+  const scope = owner.focus(true, () => true);
   t.after(scope.dispose);
   await settle();
   const original = owner.getSnapshot();

@@ -57,6 +57,16 @@ test("permission review captures the original row and array data, not inherited 
   row.version=2;envelope.permissions.push({...row,permission:"operations"});
   assert.deepEqual(accepted,[{permission:"finance",state:"ACTIVE",version:1}]);
   assert.ok(Object.isFrozen(accepted[0]));
+  assert.ok(Object.isFrozen(accepted));
+  assert.equal(Reflect.set(accepted, "0", { permission: "finance", state: "REVOKED", version: 1 }), false);
+  assert.equal(Reflect.deleteProperty(accepted, "0"), false);
+  assert.equal(Reflect.set(accepted, "length", 0), false);
+  assert.equal(Reflect.set(accepted, "1", { permission: "operations", state: "ACTIVE", version: 1 }), false);
+  assert.deepEqual(accepted, [{permission:"finance",state:"ACTIVE",version:1}]);
+  const empty = parseOperatorPermissionReview({ ...envelope, permissions: [] }, "fixture-actor");
+  assert.ok(Object.isFrozen(empty));
+  assert.equal(Reflect.set(empty, "0", { permission: "finance", state: "ACTIVE", version: 1 }), false);
+  assert.deepEqual(empty, []);
 });
 
 test("permission mutation keeps detached receipt and rejects computed response or input before dispatch",async()=>{
@@ -233,4 +243,55 @@ test("native settlement carries its enclosing visit observation into the deliver
   assert.equal(identitySessionClock(result.session)(),epoch+10000);
   elapsed+=5001;
   assert.throws(()=>parseVerifiedIdentitySession(result.session),{code:"OWNER_RESPONSE_INVALID"});
+});
+
+test("all Identity receipts permanently reject failed or regressed external observations, including composed visits", async () => {
+  const { identitySessionClock, parseBrowserIdentitySession } = await import("./index.ts");
+  const epoch = Date.now();
+  for (const [make, parse, code] of [
+    [verified, parseVerifiedIdentitySession, "OWNER_RESPONSE_INVALID"],
+    [issued, parseIssuedIdentitySession, "OPERATION_RESULT_UNKNOWN"],
+    [() => ({ ...verified(), familyId: "12345678-1234-4234-8234-123456789abc" }), parseBrowserIdentitySession, "OWNER_RESPONSE_INVALID"],
+  ]) {
+    for (const invalid of [NaN, Infinity, -1, epoch - 1, Number.MAX_VALUE, new Error("clock unavailable")]) {
+      let sample = epoch;
+      const external = () => { if (sample instanceof Error) throw sample; return sample; };
+      const original = parse({ ...make(), sessionExpiresAt: new Date(epoch + 60_000).toISOString() }, external);
+      const independent = () => epoch;
+      const composed = parse(original, independent);
+      sample = invalid;
+      assert.throws(() => parse(composed), { code });
+      sample = epoch + 1;
+      assert.equal(identitySessionClock(original)(), Infinity);
+      assert.throws(() => parse(original), { code });
+      assert.throws(() => parse(composed, () => epoch + 2), { code });
+      assert.doesNotThrow(() => parse({ ...make(), sessionExpiresAt: new Date(epoch + 60_000).toISOString() }, independent));
+    }
+  }
+});
+
+test("native wall-time observations reject invalid anchors and samples permanently without rejecting legitimate rollback", async t => {
+  const { createIdentityExpiryClock } = await import("./index.ts");
+  let wall = 100_000, mono = 100;
+  t.mock.method(Date, "now", () => wall);
+  t.mock.method(performance, "now", () => mono);
+  for (const invalid of [-1, NaN, Infinity, 0.5, Number.MAX_VALUE]) {
+    wall = invalid;
+    const initial = createIdentityExpiryClock();
+    wall = 100_000;
+    assert.equal(initial(), Infinity);
+    const later = createIdentityExpiryClock();
+    assert.equal(later(), 100_000);
+    wall = invalid;
+    assert.equal(later(), Infinity);
+    wall = 100_000;
+    assert.equal(later(), Infinity);
+  }
+  const valid = createIdentityExpiryClock();
+  wall = 99_000; mono = 200;
+  assert.equal(valid(), 100_100);
+  wall = 110_000; mono = 300;
+  assert.equal(valid(), 110_000);
+  wall = 100_000; mono = 400;
+  assert.equal(valid(), 110_100);
 });

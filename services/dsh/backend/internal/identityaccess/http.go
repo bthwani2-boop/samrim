@@ -12,6 +12,7 @@ import (
 	"net"
 	"net/http"
 	"net/url"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
@@ -33,6 +34,7 @@ type IdentitySessionHTTP struct {
 	endpoint           string
 	ownerGrantEndpoint string
 	permissionBase     string
+	permissionSetBase  string
 	client             *http.Client
 }
 
@@ -57,11 +59,14 @@ func NewIdentitySessionHTTP(baseURL string) (*IdentitySessionHTTP, error) {
 	endpoint := root.String()
 	root.Path = "/v1/internal/browser/owner-session"
 	ownerGrantEndpoint := root.String()
+	root.Path = "/v1/operators/me/permission-sets/"
+	permissionSetBase := root.String()
 	root.Path = "/v1/operators/me/permissions/"
 	return &IdentitySessionHTTP{
 		endpoint:           endpoint,
 		ownerGrantEndpoint: ownerGrantEndpoint,
 		permissionBase:     root.String(),
+		permissionSetBase:  permissionSetBase,
 		client: &http.Client{
 			// Owner credentials never transit ambient proxies or redirects.
 			Transport: &http.Transport{
@@ -329,15 +334,68 @@ func (identity *IdentitySessionHTTP) ResolveBrowserOwnerGrant(ctx context.Contex
 	return VerifiedActor{}, ErrIdentityUnavailable
 }
 
+func validDSHPermission(permission string) bool {
+	switch permission {
+	case "operations", "platform_policies", "hr", "merchant", "finance", "catalog":
+		return true
+	default:
+		return false
+	}
+}
+
+func validIdentityPermission(permission string) bool {
+	return validDSHPermission(permission) || permission == "marketing"
+}
+
+func validPermissionSet(scopes []string, allowed func(string) bool) bool {
+	if len(scopes) < 2 || len(scopes) > 7 {
+		return false
+	}
+	seen := make(map[string]bool, len(scopes))
+	for _, scope := range scopes {
+		if !allowed(scope) || seen[scope] {
+			return false
+		}
+		seen[scope] = true
+	}
+	return true
+}
+
+// RequireOperatorPermissions never assembles a compound grant from separate
+// owner reads. The response must bind the verified actor and exact set.
+func (identity *IdentitySessionHTTP) RequireOperatorPermissions(ctx context.Context, token, actor string, permissions []string) error {
+	if identity == nil || identity.client == nil || identity.permissionSetBase == "" {
+		return ErrIdentityUnavailable
+	}
+	if !validPermissionSet(permissions, validDSHPermission) || !ValidActorID(actor) {
+		return ErrForbidden
+	}
+	if !validBearer(token) {
+		return ErrUnauthorized
+	}
+	var reply struct {
+		ActorID     string   `json:"actorId"`
+		Permissions []string `json:"permissions"`
+	}
+	if err := identity.read(ctx, identity.permissionSetBase+strings.Join(permissions, ","), token, &reply, true); err != nil {
+		return err
+	}
+	if !ValidActorID(reply.ActorID) || !validPermissionSet(reply.Permissions, validIdentityPermission) || len(reply.Permissions) != len(permissions) {
+		return ErrIdentityUnavailable
+	}
+	if reply.ActorID != actor || !slices.Equal(reply.Permissions, permissions) {
+		return ErrForbidden
+	}
+	return nil
+}
+
 // RequireOperatorPermission asks the owner for an explicit current DSH grant
 // for the same verified actor. A role alone does not confer a permission.
 func (identity *IdentitySessionHTTP) RequireOperatorPermission(ctx context.Context, token, verifiedActorID, permission string) error {
 	if identity == nil || identity.client == nil {
 		return ErrIdentityUnavailable
 	}
-	switch permission {
-	case "operations", "platform_policies", "hr", "merchant", "finance", "catalog":
-	default:
+	if !validDSHPermission(permission) {
 		return ErrForbidden
 	}
 	if !ValidActorID(verifiedActorID) {
@@ -354,9 +412,7 @@ func (identity *IdentitySessionHTTP) RequireOperatorPermission(ctx context.Conte
 		return ErrIdentityUnavailable
 	}
 	// Recognize all Identity scopes in evidence, but only request DSH scopes.
-	switch reply.Permission {
-	case "operations", "merchant", "catalog", "marketing", "finance", "hr", "platform_policies":
-	default:
+	if !validIdentityPermission(reply.Permission) {
 		return ErrIdentityUnavailable
 	}
 	if reply.ActorID != verifiedActorID || reply.Permission != permission {

@@ -9,8 +9,8 @@ import {
   DshPublicError,
   validCustomerCheckoutReviewInput,
 } from "@bthwani/dsh";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { identitySessionExpiryMilliseconds } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { Link, useFocusEffect } from "expo-router";
 import { useCallback, useRef, useState } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";

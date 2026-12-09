@@ -23,9 +23,10 @@ samrim/
 │   └── wlt/
 ├── packages/
 │   ├── design-system/
-│   ├── tamagui-config/
+│   ├── expo-experience/
 │   ├── device-readiness/
-│   └── http-json/
+│   ├── http-json/
+│   └── recovery-lock/
 ├── governance/
 ├── specs/
 ├── docs/
@@ -82,16 +83,17 @@ The native workspace, owner manifests and actual tool configuration remain the e
 | services/{identity,dsh,wlt}/ | Three canonical business-service source owners |
 | apps/{customer,merchant,captain,control-panel}/ | Four actor presentation hosts; control-panel is Operator |
 | packages/design-system/ | Authored brand and semantic color source with reproducible browser CSS projection |
-| packages/tamagui-config/ | Expo renderer configuration and minimal native appearance controller consuming brand semantics |
+| packages/expo-experience/ | Shared Expo/React Native experience foundation (appearance, navigation, notifications, interaction) consuming brand semantics |
 | packages/device-readiness/ | Shared technical device and route-readiness behavior |
 | packages/http-json/ | Shared domain-neutral HTTP/JSON transport mechanics |
+| packages/recovery-lock/ | Shared technical recovery exclusion and lock mechanics |
 | packages/<purpose>/ | Domain-neutral public source with actual multi-owner consumers; no business-owner dependency |
 | tools/dev/ | Shared development lifecycle and source/contract/coverage/placement tools, operations documentation |
 | tools/mobile/ | Native configuration, registered identities, renderer, route and platform-source verification |
 | tools/security/ | Shared source-security checks and regression fixtures |
 | infra/ | Environment-owned compose.yaml, configuration example and operating documentation |
 | .graphifyignore, .coderabbit.yaml, sonar-project.properties | Original Graphify corpus exclusion, CodeRabbit and Sonar configuration; no alternate checker or inventory |
-| patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph (including currently admitted Ant Design CSP and Picomatch security patches); actual membership and versions remain in the lock/config |
+| patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph (such as Picomatch security patches); actual membership and versions remain in the lock/config |
 | tests/ | Cross-owner or infrastructure integration proof; focused tests remain with their implementation owners |
 
 Keep official Spec Kit managed assets at their original paths; update only through authorized official releases. The project constitution and specifications route to canonical owners. Do not create a duplicate local skill hierarchy. See [execution entry](AGENTS.md#6-mandatory-evidence-and-acceptance) for tool applicability, use and official update boundaries.
@@ -130,26 +132,27 @@ apps/{customer,merchant,captain}/
 └── tsconfig.json
 
 apps/control-panel/
+├── index.html
 ├── app/
-│   ├── layout.tsx
+│   ├── main.tsx
+│   ├── router.tsx
 │   ├── page.tsx
-│   ├── error.tsx / not-found.tsx / global-error.tsx [as needed]
-│   └── (workspace)/<route>/ [native Next route files]
+│   ├── not-found.tsx
+│   └── (workspace)/<route>/ [route screens mounted by React Router]
 ├── src/
 │   ├── features/<capability>/
-│   ├── components/ [optional]
+│   ├── components/ [semantic HTML/CSS primitives]
 │   ├── providers/ [optional]
-│   └── server/ [only demonstrated native server responsibilities]
+│   └── server/ [canonical host and isolated entry config]
 ├── public/ [optional static assets]
 ├── tests/ [optional cross-feature app tests]
-├── next.config.mjs
-├── proxy.ts [only actual native framework responsibility]
+├── vite.config.ts
 ├── project.json
 ├── package.json
 └── tsconfig.json
 ```
 
-Use one root `app/` per host. Expo and Next also support alternative source-root conventions; the root choice here is BThwani policy, not a universal framework requirement. In Expo a second `src/app/` can override the root, so do not introduce one. Follow the installed framework for layouts, dynamic segments, grouping, platform selection, native metadata and error conventions; do not move or rename routes without checking URL/deep-link and external-identity consumers. Route files may contain simple cohesive presentation directly; extract substantial feature behavior to its owner, not into mandatory one-line wrappers. Do not introduce a second routing tree, navigation authority, app-specific copy of an owner contract or business logic in route admission.
+Use one root `app/` per host. Expo and React Router also support alternative source-root conventions; the root choice here is BThwani policy, not a universal framework requirement. In Expo a second `src/app/` can override the root, so do not introduce one. Follow the installed framework for layouts, dynamic segments, grouping, platform selection, native metadata and error conventions; do not move or rename routes without checking URL/deep-link and external-identity consumers. Route files may contain simple cohesive presentation directly; extract substantial feature behavior to its owner, not into mandatory one-line wrappers. Do not introduce a second routing tree, navigation authority, app-specific copy of an owner contract or business logic in route admission.
 
 ### Feature placement and decomposition
 
@@ -183,12 +186,12 @@ src/features/<capability>/
 
 Prefer a flat feature when related files are easy to discover and change together. Introduce a permitted tier only when there is a coherent group with distinct consumers or lifecycle, a useful navigation or test boundary, or a demonstrated dependency problem. Do not add folders for a single file just to mimic another feature. A nested group below a permitted tier needs the same cohesion proof; never create nested feature roots. Compare equivalent responsibilities across the four apps without forcing equal directories, routes or file counts. Keep actor-specific experience local; promote domain-neutral reusable mechanics only after proving actual need and independence. Keep app-level tests and assets outside the route root where the router would interpret them as routes.
 
-- Each app uses one app/ route root with actual Expo Router or Next App Router conventions, never src/app/. Preserve route parameters, metadata, links, accessibility, authorization and error states. A simple route-local component is legal; substantial presentation belongs to its feature.
+- Each app uses one app/ route root with actual Expo Router or React Router (mounted under Vite) conventions, never src/app/. Preserve route parameters, metadata, links, accessibility, authorization and error states. A simple route-local component is legal; substantial presentation belongs to its feature.
 - Feature source is src/features/<lowercase-kebab-capability>/ with meaningful lowercase-kebab-case files/directories and standard platform/test suffixes. Optional first tiers: screens/, components/, hooks/, queries/, mappers/, state/, tests/. No empty scaffolds, forced identical structures, nested feature roots or generic common/shared/misc/legacy/new/v2/partners buckets.
 - App-local src/components/ and src/providers/ are optional, justified by reuse. Prefer feature locality; avoid feature cycles. Actual cross-app reuse belongs to a domain-neutral package with a private manifest, explicit public exports and at least two actual source-owner consumers.
-- Operator route composition is apps/control-panel/app/(workspace)/. Owner-facing clients belong to the corresponding service public clients; application source composes presentation and uses the original owner contracts. Under [direct owner access](governance/architecture.md#cross-owner-consistency-and-boundaries), Next app/api/ and Expo +api.ts business/session forwarding handlers are transitional removal debt, not legal placement for new or expanded BFF capabilities. Transfer protections and consumers before deleting existing routes and associated server transport; no renamed relay, app-private owner SDK, or Expo import of Operator server source.
+- Operator route composition is apps/control-panel/app/(workspace)/. Owner-facing clients belong to the corresponding service public clients; application source composes presentation and uses the original owner contracts. Under [direct owner access](governance/architecture.md#cross-owner-consistency-and-boundaries), Operator host `/api/*` relays and Expo `+api.ts` business/session forwarding handlers are prohibited, not legal placement for BFF capabilities. No renamed relay, app-private owner SDK, or Expo import of Operator server source.
 - Apps import their own code and approved public package/owner client exports only. No bare app-package imports, app-to-app private paths, relative escapes, private backend/database/contracts/clients subpaths, private renderer imports or computed-import bypasses. Shared packages do not become business engines.
-- Brand roles originate in design-system; Expo consumes through tamagui-config, Operator through Ant Design projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro tooling remains the owner of resolved configuration.
+- Brand roles originate in design-system; Expo consumes through expo-experience, Operator through direct CSS custom-property projection. Renderer-native components remain local; no second palette or component engine. Native Expo/Metro and Vite tooling remain the owners of resolved configuration.
 
 Use existing [application boundaries](tools/mobile/verify-application-boundaries.mjs) and [registered app identity](tools/mobile/verify-app-identity.mjs) checks. The application boundary guard uses native Babel AST analysis and owner package exports; its source and directory coverage includes untracked authored source but is not complete dynamic dependency, binary or runtime authorization proof.
 
@@ -270,7 +273,7 @@ packages/<purpose>/
 └── tsconfig.json
 ```
 
-Explicit public exports are declared once by the private matching package manifest; no wildcard escape, hidden application consumer or relative import across owners. A root index is a deliberate API boundary, not a reason to introduce intermediate barrels at every directory. Package-specific tools stay with the package unless genuinely shared. Design-system owns brand/semantic definitions and its generated CSS projection; tamagui-config consumes those semantics in Expo and owns admitted renderer integration. The existing device-readiness and http-json packages own distinct technical mechanics; no domain rules or data stores, and no dependency on business-owner clients from domain-neutral packages. Other packages require actual multi-owner use (at least two real source-owner consumers), a stable domain-neutral responsibility and proof that locality is insufficient. Native renderer variants are legitimate if their behavior is equivalent where required and actual platforms need distinct implementation. Generated theme CSS, API metadata, native framework output, dependency and coverage artifacts keep their original provenance; never promote generated copies to independent authored facts.
+Explicit public exports are declared once by the private matching package manifest; no wildcard escape, hidden application consumer or relative import across owners. A root index is a deliberate API boundary, not a reason to introduce intermediate barrels at every directory. Package-specific tools stay with the package unless genuinely shared. Design-system owns brand/semantic definitions and its generated CSS projection; expo-experience consumes those semantics in Expo and owns admitted renderer integration. The existing device-readiness, http-json and recovery-lock packages own distinct technical mechanics; no domain rules or data stores, and no dependency on business-owner clients from domain-neutral packages. Other packages require actual multi-owner use (at least two real source-owner consumers), a stable domain-neutral responsibility and proof that locality is insufficient. Native renderer variants are legitimate if their behavior is equivalent where required and actual platforms need distinct implementation. Generated theme CSS, API metadata, native framework output, dependency and coverage artifacts keep their original provenance; never promote generated copies to independent authored facts.
 
 ## Infrastructure, tools, tests and instructions
 
@@ -355,7 +358,7 @@ For every component, identify the actual decision/fact, inputs/outputs, writer, 
 | Uncertain ownership or dependency | Investigate; unknown is neither KEEP proof nor DELETE authority |
 ## Dependency and runtime placement
 
-pnpm and Nx own the workspace task graph. Contract changes invalidate actual owner backend and client consumers; owner schema and WLT sandbox changes invalidate that backend. New paths must be included in affected routing. Next .next/types belongs to Operator typecheck. Evidence uses verified base/head, affected targets and required direct tests; cache or graph membership is not behavioral proof.
+pnpm and Nx own the workspace task graph. Contract changes invalidate actual owner backend and client consumers; owner schema and WLT sandbox changes invalidate that backend. New paths must be included in affected routing. Evidence uses verified base/head, affected targets and required direct tests; cache or graph membership is not behavioral proof.
 
 Keep one [environment Compose definition](infra/compose.yaml), with separate owner Dockerfiles, under the [single live development environment law](governance/engineering.md#repository-checks-and-isolated-runtime-acceptance). [Infrastructure](infra/README.md) documents the Surface application runtime, Lenovo Docker backend, native delivery, database isolation and provenance. Do not recreate the retired remote application launcher or source mirror. Missing Compose or owner Dockerfiles are open foundation defects, not operational proof. [Data lifecycle](governance/engineering.md#local-development-data-lifecycle) owns protected state and runtime requirements.
 

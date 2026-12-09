@@ -1,7 +1,7 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { identitySessionClock } from "@bthwani/identity";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
@@ -31,10 +31,24 @@ function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: Ca
           جارٍ التحقق من التمويل الشخصي لدى WLT…
         </Text>
       ) : view.kind === "ready" ? (
-        <Text testID="captain-personal-funding" accessibilityLiveRegion="polite"
-          style={{ color: theme.color, fontSize: 24, fontWeight: "700" }}>
-          {view.balance.postedPersonalFundingYer} ريال يمني
-        </Text>
+        <View style={{ gap: 8 }}>
+          <Text testID="captain-personal-funding" accessibilityLiveRegion="polite"
+            style={{ color: theme.color, fontSize: 24, fontWeight: "700" }}>
+            {view.coverage.postedPersonalFundingYer} ريال يمني
+          </Text>
+          <View style={{ gap: 4, paddingTop: 6, borderTopWidth: 1, borderColor: theme.borderColor }}>
+            <Text style={{ color: theme.colorSecondary }}>التغطية النقدية المتاحة (COD)</Text>
+            <Text testID="captain-cod-available" style={{ color: theme.color, fontSize: 20, fontWeight: "700" }}>
+              {view.coverage.availableCodCoverYer} ريال يمني
+            </Text>
+            <Text testID="captain-cod-held" style={{ color: theme.colorSecondary }}>
+              محجوز لطلبات نقدية نشطة: {view.coverage.activeCodHoldYer} ريال يمني
+            </Text>
+            <Text testID="captain-cod-debited" style={{ color: theme.colorSecondary }}>
+              مخصوم مقابل تحصيل نقدي: {view.coverage.debitedCodYer} ريال يمني
+            </Text>
+          </View>
+        </View>
       ) : (
         <Text testID="captain-funding-unavailable" accessibilityRole="alert" style={{ color: theme.warningText }}>
           تعذّر التحقق من التمويل الشخصي. لا يمكن عرض رصيد غير مؤكد.
@@ -87,7 +101,7 @@ function CaptainFunding({ standing, session, familyId }: Readonly<{ standing: Ca
         </View>
       ) : null}
       <Text style={{ color: theme.colorSecondary, lineHeight: 26 }}>
-        هذا التمويل ليس رصيدًا متاحًا لقبول الطلبات النقدية، ولا يمثل أرباحًا أو مبالغ قابلة للسحب.
+        التغطية النقدية المتاحة مشتقة من تمويلك الشخصي لدى WLT ولا تمثل أرباحًا أو مبالغ قابلة للسحب.
       </Text>
     </View>
   );
@@ -107,7 +121,7 @@ export default function CaptainWalletScreen() {
           borderRadius: 14, backgroundColor: theme.surface }}>
           <Text accessibilityRole="header" style={{ color: theme.color, fontSize: 18, fontWeight: "700" }}>العمليات المالية</Text>
           <Text testID="captain-financial-operations-unavailable" style={{ color: theme.colorSecondary, lineHeight: 26 }}>
-            الشحن، والتغطية النقدية، والأرباح، والتسويات والسحب غير متاحة من هذه الشاشة حاليًا.
+            الشحن، والأرباح، والتسويات والسحب غير متاحة من هذه الشاشة حاليًا.
           </Text>
         </View>
       </ScrollView>

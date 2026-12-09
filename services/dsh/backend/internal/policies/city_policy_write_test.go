@@ -449,3 +449,51 @@ func TestCityPolicyReadDecisionPublication(t *testing.T) {
 		})
 	}
 }
+
+type scopedPolicyIdentity struct {
+	policyTestIdentity
+	permissions map[string]bool
+}
+
+func (i scopedPolicyIdentity) RequireOperatorPermission(_ context.Context, _ string, actor, permission string) error {
+	if actor != i.actor.Subject || !i.permissions[permission] {
+		return identityaccess.ErrForbidden
+	}
+	return nil
+}
+
+func (i scopedPolicyIdentity) RequireOperatorPermissions(_ context.Context, _, actor string, scopes []string) error {
+	if actor != i.actor.Subject || len(scopes) != 2 || scopes[0] != "platform_policies" || (scopes[1] != "operations" && scopes[1] != "merchant") || !i.permissions[scopes[0]] || !i.permissions[scopes[1]] {
+		return identityaccess.ErrForbidden
+	}
+	return nil
+}
+
+func TestCityPolicyMutationRequiresIndependentDomainAuthority(t *testing.T) {
+	for _, tc := range []struct {
+		operation, scope string
+	}{
+		{"replaceCityStoreOperationalPolicy", "operations"},
+		{"replaceCityDeliveryPolicy", "operations"},
+		{"replaceCityFulfillmentPolicy", "operations"},
+		{"changeOperatorStoreRegistrationPolicy", "merchant"},
+	} {
+		for _, grant := range []string{"platform_policies", tc.scope, "finance"} {
+			t.Run(tc.operation+"/"+grant, func(t *testing.T) {
+				identity := scopedPolicyIdentity{policyTestIdentity: policyTestIdentity{actor: identityaccess.VerifiedActor{Subject: "operator-a", Role: identityaccess.OperatorRole}}, permissions: map[string]bool{grant: true}}
+				authority := policyAuthority{identity: identity, operation: tc.operation, queryAllowed: true}
+				r := httptest.NewRequest(http.MethodPatch, "/v1/operators/cities/city-a", nil)
+				r.SetPathValue("cityID", "city-a")
+				r.Header.Set("Authorization", "Bearer "+testfixture.Bearer("verified"))
+				if actor, err := authority.resolve(r); actor != "" || !errors.Is(err, identityaccess.ErrForbidden) {
+					t.Fatalf("single grant admitted mutation: actor=%q err=%v", actor, err)
+				}
+				identity.permissions = map[string]bool{"platform_policies": true, tc.scope: true}
+				authority.identity = identity
+				if actor, err := authority.resolve(r); actor != "operator-a" || err != nil {
+					t.Fatalf("composed authority denied: actor=%q err=%v", actor, err)
+				}
+			})
+		}
+	}
+}

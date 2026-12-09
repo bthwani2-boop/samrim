@@ -1,4 +1,4 @@
-import { createMobileAppearanceRoot } from "@bthwani/tamagui-config/appearance";
+import { createMobileAppearanceRoot } from "@bthwani/expo-experience/appearance";
 import { Slot } from "expo-router";
 import * as SecureStore from "expo-secure-store";
 import { View } from "react-native";

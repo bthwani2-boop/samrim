@@ -106,6 +106,8 @@ func TestIdentityJSONRequestMediaAcceptsCanonicalUTF8(t *testing.T) {
 	}
 }
 
+const canonicalTestRefreshContext = "customer:a:01234567-89ab-4def-8123-456789abcdef"
+
 func TestIdentityBodylessRequestRepresentation(t *testing.T) {
 	// These handlers have no body or query in their owner contracts. Use
 	// unavailable owners so any accepted request is distinguishable from
@@ -155,6 +157,9 @@ func TestIdentityBodylessRequestRepresentation(t *testing.T) {
 					req := httptest.NewRequest(route.method, route.path, nil)
 					if route.auth {
 						req.Header.Set("Authorization", canonicalTestBearer(t))
+					}
+					if route.path == PersistentRefreshPath {
+						req.Header.Set("X-Session-Context", canonicalTestRefreshContext)
 					}
 					tc.mutate(req)
 					rec := httptest.NewRecorder()

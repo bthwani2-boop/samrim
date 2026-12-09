@@ -48,6 +48,14 @@ paths:
     $ref: './paths/cart.yaml#/paths/~1v1~1carts~1{storeID}~1checkout-intents~1{operationID}'
   /v1/stores/{storeID}/orders/{orderID}/preparation:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1preparation'
+  /v1/stores/{storeID}/orders/{orderID}/handoff-confirmations:
+    $ref: './paths/order-fulfillment.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1handoff-confirmations'
+  /v1/stores/{storeID}/orders/{orderID}/customer-pickup:
+    $ref: './paths/order-fulfillment.yaml#/paths/~1v1~1stores~1{storeID}~1orders~1{orderID}~1customer-pickup'
+  /v1/stores/{storeID}/captain-invitations:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1stores~1{storeID}~1captain-invitations'
+  /v1/stores/{storeID}/captain-memberships/{captainActorId}:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1stores~1{storeID}~1captain-memberships~1{captainActorId}'
   /v1/stores/{storeID}/orders:
     $ref: './paths/orders.yaml#/paths/~1v1~1stores~1{storeID}~1orders'
   /v1/operators/order-stage-targets/{mode}/{stage}:
@@ -100,6 +108,28 @@ paths:
     $ref: './paths/captain-interest.yaml#/paths/~1v1~1operators~1captain-interest~1{id}~1contact'
   /v1/captains/me/standing:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1captains~1me~1standing'
+  /v1/captains/me/active-assignment:
+    $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1active-assignment'
+  /v1/captains/me/dispatch-offers:
+    $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1dispatch-offers'
+  /v1/captains/me/dispatch-offers/{offerID}/accept:
+    $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1dispatch-offers~1{offerID}~1accept'
+  /v1/captains/me/dispatch-offers/{offerID}/decline:
+    $ref: './paths/captain-dispatch.yaml#/paths/~1v1~1captains~1me~1dispatch-offers~1{offerID}~1decline'
+  /v1/captains/me/assignments/{assignmentID}/pickup:
+    $ref: './paths/order-fulfillment.yaml#/paths/~1v1~1captains~1me~1assignments~1{assignmentID}~1pickup'
+  /v1/captains/me/assignments/{assignmentID}/delivery-outcome:
+    $ref: './paths/order-fulfillment.yaml#/paths/~1v1~1captains~1me~1assignments~1{assignmentID}~1delivery-outcome'
+  /v1/captains/me/store-invitations:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1captains~1me~1store-invitations'
+  /v1/captains/me/store-invitations/{invitationID}/accept:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1captains~1me~1store-invitations~1{invitationID}~1accept'
+  /v1/captains/me/store-invitations/{invitationID}/decline:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1captains~1me~1store-invitations~1{invitationID}~1decline'
+  /v1/captains/me/store-memberships:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1captains~1me~1store-memberships'
+  /v1/captains/me/store-memberships/{storeID}/leave:
+    $ref: './paths/store-captain-membership.yaml#/paths/~1v1~1captains~1me~1store-memberships~1{storeID}~1leave'
   /v1/actors/me/notifications:
     $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications'
   /v1/actors/me/notifications/{eventId}/read:
@@ -272,6 +302,7 @@ components:
               sourceIssue: { type: string, enum: [INVALID_ROW], description: Malformed source record retained for diagnosis only. Cannot be selected or carry an offer version. }
               offerId: { $ref: '#/components/schemas/PublicId' }
               expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+              createDraft: { type: boolean, const: true, description: Explicit request to create a fresh inactive STORE_SCOPED draft. DSH rechecks Store and shared catalog names within the owner transaction. }
     MerchantCatalogImportResult:
       type: object
       additionalProperties: false
@@ -297,9 +328,9 @@ components:
             properties:
               row: { type: integer, minimum: 2, maximum: 5001 }
               status: { type: string, enum: [ACCEPTED, HELD, FAILED] }
-              reason: { type: string, enum: [UPDATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT] }
+              reason: { type: string, enum: [UPDATED, CREATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT] }
               offerId: { $ref: '#/components/schemas/PublicId' }
-              resultVersion: { type: integer, minimum: 2, maximum: 9007199254740991 }
+              resultVersion: { type: integer, minimum: 1, maximum: 9007199254740991, description: Created drafts start at version 1; edits advance an existing draft version. }
     MerchantCatalogDraftEditChange:
       type: object
       additionalProperties: false

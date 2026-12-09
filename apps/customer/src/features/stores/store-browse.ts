@@ -24,11 +24,17 @@ export type BrowseParams = { city?: string | string[]; q?: string | string[]; ve
 export function readStoreBrowseScope(params: BrowseParams, defaultCity: string) {
   const city = typeof params.city === "string" ? normalizeBrowseId(params.city) : "";
   const vertical = typeof params.vertical === "string" ? normalizeBrowseId(params.vertical) : "";
+  const query = normalizePublicSearch(params.q === undefined ? "" : params.q);
+  // Return-navigation context may discard an unusable optional selector.
+  // A directory visit must instead observe the rejection before opening any reads.
   return {
-    city: city || defaultCity,
-    ...(vertical ? { vertical } : {}),
-    ...(params.mode === "offers" ? { mode: "offers" as const } : {}),
-    q: normalizePublicSearch(params.q) ?? "",
+    scope: {
+      city: city || defaultCity,
+      ...(vertical ? { vertical } : {}),
+      ...(params.mode === "offers" ? { mode: "offers" as const } : {}),
+      q: query ?? "",
+    },
+    searchRejected: query === null,
   };
 }
 

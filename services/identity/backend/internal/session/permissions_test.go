@@ -17,8 +17,11 @@ type permissionReaderFunc struct {
 func (p permissionReaderFunc) Lookup(ctx context.Context, digest [32]byte) (Principal, error) {
 	return p.lookup(ctx, digest)
 }
-func (p permissionReaderFunc) LookupPermission(ctx context.Context, digest [32]byte, scope string) (Principal, error) {
-	return p.permission(ctx, digest, scope)
+func (p permissionReaderFunc) LookupPermissions(ctx context.Context, digest [32]byte, scopes []string) (Principal, error) {
+	if len(scopes) != 1 {
+		return Principal{}, ErrForbidden
+	}
+	return p.permission(ctx, digest, scopes[0])
 }
 
 func TestOperatorPermissionEndpointFailClosed(t *testing.T) {
@@ -194,5 +197,52 @@ func TestOperatorPermissionNeverReturnsMalformedActorID(t *testing.T) {
 				t.Fatalf("malformed Identity actor reached the permission response: status=%d body=%q", response.Code, response.Body.String())
 			}
 		})
+	}
+}
+
+type compoundPermissionProof struct {
+	permissionReaderFunc
+	calls int
+}
+
+func (p *compoundPermissionProof) LookupPermissions(_ context.Context, _ [32]byte, scopes []string) (Principal, error) {
+	p.calls++
+	if strings.Join(scopes, ",") != "platform_policies,operations" {
+		return Principal{}, ErrForbidden
+	}
+	return Principal{ActorID: "operator-proof", Role: "operator", ExpiresAt: time.Now().Add(time.Hour)}, nil
+}
+
+func TestNativeCompoundPermissionSnapshot(t *testing.T) {
+	token, _ := testToken(53)
+	owner := &compoundPermissionProof{}
+	owner.permission = func(context.Context, [32]byte, string) (Principal, error) {
+		t.Fatal("split permission read")
+		return Principal{}, ErrForbidden
+	}
+	owner.lookup = func(context.Context, [32]byte) (Principal, error) {
+		t.Fatal("unscoped read")
+		return Principal{}, ErrForbidden
+	}
+	for _, tc := range []struct {
+		suffix        string
+		status, calls int
+	}{
+		{"platform_policies,operations", 200, 1},
+		{"platform_policies,platform_policies", 404, 1},
+		{"platform_policies", 404, 1},
+		{"platform_policies,unknown", 404, 1},
+		{"operations,platform_policies", 403, 2},
+	} {
+		req := httptest.NewRequest("GET", "/v1/operators/me/permission-sets/"+tc.suffix, nil)
+		req.Header.Set("Authorization", "Bearer "+token)
+		w := httptest.NewRecorder()
+		NewHandler(NewVerifier(owner)).ServeHTTP(w, req)
+		if w.Code != tc.status || owner.calls != tc.calls || w.Header().Get("Cache-Control") != "no-store" {
+			t.Errorf("%s: status=%d calls=%d body=%s", tc.suffix, w.Code, owner.calls, w.Body.String())
+		}
+		if tc.status == 200 && (!strings.Contains(w.Body.String(), `"permissions":["platform_policies","operations"]`) || !strings.Contains(w.Body.String(), `"actorId":"operator-proof"`)) {
+			t.Errorf("incorrect evidence: %s", w.Body.String())
+		}
 	}
 }

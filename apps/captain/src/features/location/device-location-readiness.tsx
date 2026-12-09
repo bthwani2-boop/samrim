@@ -1,6 +1,6 @@
 import { createDeviceLocationController } from "@bthwani/device-readiness";
 import { bindNativeDeviceFocus } from "@bthwani/device-readiness/route-foreground";
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import * as Location from "expo-location";
 import { useFocusEffect } from "expo-router";
 import { useCallback, useState, useSyncExternalStore } from "react";

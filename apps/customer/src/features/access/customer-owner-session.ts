@@ -1,4 +1,4 @@
-import { DshPublicError } from "@bthwani/dsh";
+import { DshPublicError, settleDshOwnerRefusal } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import { type BrowserIdentitySession, type createBrowserIdentitySession, createIdentityExpiryClock, IdentityClientError, identitySessionExpiryMilliseconds, isIdentityPermissionDenied, isIdentitySessionContextLost, isIdentitySessionDenied, parseBrowserIdentitySession, parseVerifiedIdentitySession, type VerifiedIdentitySession } from "@bthwani/identity";
 import type { createCustomerNativeSession } from "./customer-native-session.ts";
@@ -26,20 +26,34 @@ function sessionExpiry(session: VerifiedIdentitySession): number {
   return expiresAt;
 }
 
-// Identity and owner rejection semantics stay at this adapter; all bounded
-// exchange mechanics belong to the single Customer operation lifetime.
+// The DSH SDK alone authenticates a wire refusal; Identity settles the
+// initiating context. Both success and refusal must survive this same
+// operation lifetime before a consumer can observe either outcome.
+type RejectSettled = (cause: unknown, expiresAt: number) => never;
+
 async function run<T>(caller: AbortSignal, mutation: boolean,
-  operation: (signal: AbortSignal, dispatch: (expiresAt: number) => void, now: OwnerOperationClock, constrain: ConstrainExpiry) => Promise<T>,
+  operation: (signal: AbortSignal, dispatch: (expiresAt: number) => void, now: OwnerOperationClock, constrain: ConstrainExpiry, rejectSettled: RejectSettled) => Promise<T>,
   expiryOf: (value: T) => number | null): Promise<T> {
   caller.throwIfAborted();
   let dispatched = false;
+  let admittedRefusal: DshPublicError | undefined;
   return runCustomerOwnerOperation(caller, 15000, (signal, check, now, constrain) =>
     operation(signal, expiresAt => {
       check();
       requireLive(expiresAt, now);
-      dispatched = mutation;
-    }, now, constrain), (cause, interrupted, expired) => {
-      if (dispatched) throw uncertain();
+      dispatched = true;
+    }, now, constrain, (cause, expiresAt) => {
+      check();
+      if (mutation && !dispatched) throw unavailable();
+      const refusal = settleDshOwnerRefusal(cause, expiresAt);
+      if (!refusal || refusal.settledExpiresAt === undefined) throw unavailable();
+      const bound = constrain(refusal.settledExpiresAt);
+      admittedRefusal = settleDshOwnerRefusal(refusal, bound);
+      if (!admittedRefusal) throw unavailable();
+      throw admittedRefusal;
+    }), (cause, interrupted, expired) => {
+      if (!interrupted && !expired && admittedRefusal && cause === admittedRefusal) throw admittedRefusal;
+      if (mutation && dispatched) throw uncertain();
       if (expired) throw denied();
       if (!interrupted && cause instanceof DshPublicError && cause.status === 401 && cause.code === "UNAUTHORIZED") throw cause;
       throw unavailable();
@@ -68,7 +82,7 @@ export async function readNativeCustomerAdmission(admission: Admission, signal: 
     if (typeof expiry === "number" && expiry <= now()) throw denied();
     throw unavailable();
   }
-  if (receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
+  if (receipt.familyId !== undefined || receipt.role !== "customer" || (actor !== undefined && actor !== receipt.actorId)) throw denied();
   const session: Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }> = receipt as Readonly<VerifiedIdentitySession & { role: "customer"; familyId?: never }>;
   return { session, expiresAt: requireLive(sessionExpiry(session), now) };
 }
@@ -84,7 +98,7 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
     signal: AbortSignal, expected: string | undefined, mutation: boolean,
     operation: (owner: string, bearer: string, actor: string, lifetime: AbortSignal) => Promise<T>,
   ) {
-    return run(signal, mutation, async (lifetime, dispatch, now, constrain) => {
+    return run(signal, mutation, async (lifetime, dispatch, now, constrain, rejectSettled) => {
       const origin = dependencies.origin;
       if (origin === null) throw unavailable();
       const { session: before, expiresAt: initialExpiry } = await readNativeCustomerAdmission(dependencies.readAdmission, lifetime, expected, now);
@@ -94,9 +108,10 @@ export function createNativeCustomerOwner(dependencies: NativeOwnerDependencies)
         return operation(origin, bearer, before.actorId, lifetime);
       }, before.actorId);
       lifetime.throwIfAborted();
-      if (result.kind !== "ready") throw result.kind === "signed-out" ? denied() : unavailable();
+      if (result.kind !== "ready" && result.kind !== "settled-error") throw result.kind === "signed-out" ? denied() : unavailable();
       const expiresAt = requireLive(Math.min(initialExpiry, result.expiresAt), now);
       constrain(expiresAt);
+      if (result.kind === "settled-error") return rejectSettled(result.error, expiresAt);
       if (result.value.actorId !== before.actorId) throw unavailable();
       return { value: result.value, expiresAt };
     }, receipt => receipt.expiresAt);
@@ -175,11 +190,21 @@ export function createDirectCustomerOwner(identity: ReturnType<typeof createBrow
   function execute<T extends { actorId: string }>(signal: AbortSignal, actor: string | undefined, mutation: boolean,
     operation: (session: BrowserIdentitySession, lifetime: AbortSignal, dispatch: () => void) => Promise<{ value: T; expiresAt: number }>) {
     if (mutation && actor === undefined) return Promise.reject(ownerInvalid());
-    return run(signal, mutation, async (lifetime, dispatch, now, constrain) => {
+    return run(signal, mutation, async (lifetime, dispatch, now, constrain, rejectSettled) => {
       const session = await admit(lifetime, actor, true, now);
       const initial = requireLive(sessionExpiry(session), now);
       constrain(initial, session);
-      const result = await operation(session, lifetime, () => dispatch(initial));
+      let result: { value: T; expiresAt: number };
+      try {
+        result = await operation(session, lifetime, () => dispatch(initial));
+      } catch (cause) {
+        // The browser SDK must already have settled the initiating family.
+        // A raw wire refusal or a locally constructed error is not evidence.
+        if (cause instanceof DshPublicError && cause.settledExpiresAt !== undefined) {
+          return rejectSettled(cause, Math.min(initial, cause.settledExpiresAt));
+        }
+        throw cause;
+      }
       lifetime.throwIfAborted();
       if (result.value.actorId !== session.actorId) throw unavailable();
       return { value: result.value, expiresAt: constrain(result.expiresAt) };

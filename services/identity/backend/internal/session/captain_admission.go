@@ -92,7 +92,7 @@ func lockCaptainRole(ctx context.Context, tx *sql.Tx, actorID string, resume boo
 		if err != nil {
 			return 0, err
 		}
-		return roleVersion, retireRoleSessionsTx(ctx, tx, actorID, "captain")
+		return roleVersion, nil
 	}
 	err := tx.QueryRowContext(ctx, `INSERT INTO actor_roles(actor_id,role,status)
 		VALUES($1,'captain','ACTIVE') ON CONFLICT(actor_id,role) DO NOTHING

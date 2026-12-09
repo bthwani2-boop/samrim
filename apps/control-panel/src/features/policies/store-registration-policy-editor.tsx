@@ -1,17 +1,15 @@
-"use client";
-
-
 import { isPublicId, isStoreRelation, type OperatorStoreRegistrationChange, type OperatorStoreRegistrationPolicy, type OperatorStoreRegistrationPolicyHistoryPage, type StoreRelation, validOperatorStoreRegistrationChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
-import { Alert, Button, Card, Checkbox, Form, Input, Radio, Select, Space, Typography } from "antd";
 import { useLayoutEffect, useRef, useState } from "react";
+import { OperatorAlert, OperatorButton, OperatorCard } from "../../components/operator-ui";
 import { dshCommandLifetime } from "../command-recovery/dsh-command-settlement";
 import type { PolicyCityDirectory } from "./policy-city-directory";
 import { type RegistrationOverview, readRegistrationHistory, readRegistrationOverview, readStoreRegistrationPolicy, reconcileRegistrationPolicy, registrationPolicyRecovery } from "./store-registration-command";
 
 
-export default function StoreRegistrationPolicyEditor({ session, directory = { cities: [], status: "unavailable" } }: Readonly<{
+export default function StoreRegistrationPolicyEditor({ session, canChange, directory = { cities: [], status: "unavailable" } }: Readonly<{
   session: BrowserIdentitySession;
+  canChange: boolean;
   directory?: PolicyCityDirectory;
 }>) {
   const actorId = session.actorId;
@@ -82,7 +80,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
 
   const validCity = isPublicId(city);
   const locked = !recoveryReady || busy || overviewBusy || historyBusy || pending !== null;
-  const canWrite = recoveryReady && !!validCity && !needsRead && activity === null && pending === null && policy !== null &&
+  const canWrite = canChange && recoveryReady && !!validCity && !needsRead && activity === null && pending === null && policy !== null &&
     validOperatorStoreRegistrationChange({
       operationId: "registration-form-validation", expectedVersion: policy.version,
       enabled, termsVersion, termsText, reason,
@@ -179,7 +177,7 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   }
 
   async function save() {
-    if (!validCity || activity !== null || (!pending && !canWrite)) return;
+    if (!canChange || !validCity || activity !== null || (!pending && !canWrite)) return;
     const recovering = pending !== null;
     const controller = start("save");
     if (!controller) return;
@@ -256,58 +254,65 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
   }
 
   return (
-    <main style={{ maxWidth: 900, marginInline: "auto", paddingBlock: 24 }} dir="rtl">
-      <Typography.Title level={1}>سياسة قبول المتاجر الجديدة</Typography.Title>
-      <Typography.Paragraph>
+    <main style={{ maxWidth: 900, marginInline: "auto", paddingBlock: 24 }} className="op-stack op-stack--lg" dir="rtl">
+      <h1>سياسة قبول المتاجر الجديدة</h1>
+      <p>
         يملك DSH قبول المتاجر الجديدة لكل مدينة وطريقة عمل. هذه السياسة لا تنشر متجرًا،
         ولا تمنح دور التاجر في Identity، ولا تفعّل الطلبات أو أي تسوية لدى WLT.
-        لا يستطيع تغييرها إلا مشغّل مفوّض بصلاحية <code>platform_policies</code>.
-      </Typography.Paragraph>
-      <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}
+        لا يستطيع تغييرها إلا مشغّل مفوّض بصلاحيتي <code>platform_policies</code> و<code>merchant</code>.
+      </p>
+      {!canChange && <OperatorAlert type="info" title="عرض فقط؛ يتطلب التعديل صلاحية التجار بالإضافة إلى صلاحية السياسات." />}
+      <OperatorAlert type="info"
         title="نموذجان، سياسة قبول مستقلة لكل منهما"
         description="المباشر: ظهور صفحة المتجر عبر الرابط بعد النشر. السوق: أهلية الظهور في سوق بثواني بعد المراجعة. فتح التسجيل لا يوافق تلقائيًا على نشر المتجر أو اتفاقية WLT؛ العمولة والاشتراك والتحصيل والتوصيل ليست مشتقة من النموذج." />
-      <Card title="تحديد المدينة وطريقة عمل المتجر" style={{ marginBlockEnd: 16 }}>
-        <Form layout="vertical" onFinish={() => void refresh()}>
-          <Form.Item label="المدينة">
-            <Select aria-label="اختيار مدينة قبول المتاجر" showSearch optionFilterProp="label"
-              value={city || null} options={[...directory.cities]}
-              disabled={locked || directory.cities.length === 0} placeholder="اختر مدينة الخدمة"
-              onChange={value => {
+      <OperatorCard title="تحديد المدينة وطريقة عمل المتجر">
+        <form onSubmit={event => { event.preventDefault(); void refresh(); }} className="op-stack">
+          <div className="op-field">
+            <label className="op-field__label" htmlFor="store-reg-city-select">المدينة</label>
+            <select id="store-reg-city-select" className="op-select" aria-label="اختيار مدينة قبول المتاجر"
+              value={city} disabled={locked || directory.cities.length === 0}
+              onChange={event => {
                 if (locked || active.current) return;
-                const selectedCity = value ?? "";
+                const selectedCity = event.target.value;
                 setCity(selectedCity);
                 resetScope();
                 if (isPublicId(selectedCity)) void refresh(selectedCity, relation);
-              }} />
-          </Form.Item>
-          {directory.status === "unavailable" && <Alert type="warning" showIcon
+              }}>
+              <option value="">اختر مدينة الخدمة</option>
+              {directory.cities.map(item => <option key={item.value} value={item.value}>{item.label}</option>)}
+            </select>
+          </div>
+          {directory.status === "unavailable" && <OperatorAlert type="warning"
             title="تعذر تحميل المدن من الخدمة المالكة. أعد تحميل الصفحة أو اقرأ مدينة معروفة." />}
-          {directory.status === "current" && directory.cities.length === 0 && <Alert type="info"
+          {directory.status === "current" && directory.cities.length === 0 && <OperatorAlert type="info"
             title="لا توجد مدن خدمة نشطة حاليًا." />}
-          <details style={{ marginBlockEnd: 12 }}>
+          <details>
             <summary>قراءة مدينة معروفة أو مراجعة سجل تاريخي</summary>
-            <Input aria-label="معرّف مدينة قبول المتاجر" value={city} maxLength={64}
+            <input className="op-input" aria-label="معرّف مدينة قبول المتاجر" value={city} maxLength={64}
               disabled={locked} onChange={event => { if (!locked && !active.current) { setCity(event.target.value); resetScope(); } }} />
           </details>
-          <Form.Item label="طريقة العمل">
-            <Radio.Group value={relation} disabled={locked} onChange={event => {
-              if (locked || active.current) return;
-              const selectedRelation: unknown = event.target.value;
-              if (!isStoreRelation(selectedRelation)) return;
-              setRelation(selectedRelation);
-              resetScope();
-              if (isPublicId(city)) void refresh(city, selectedRelation);
-            }}>
-              <Radio value="MARKETPLACE">داخل سوق بثواني</Radio>
-              <Radio value="DIRECT">متجر مباشر</Radio>
-            </Radio.Group>
-          </Form.Item>
-          <Button htmlType="submit" disabled={!recoveryReady || !validCity || busy || overviewBusy} loading={busy}>قراءة السياسة من DSH</Button>
-        </Form>
-        <Button style={{ marginBlockStart: 12 }} disabled={!isPublicId(city) || locked}
-          loading={overviewBusy} onClick={() => void checkBothModels()}>
-          عرض حالة قبول المباشر والسوق معًا
-        </Button>
+          <fieldset className="op-radio-group">
+            <legend className="op-field__label">طريقة العمل</legend>
+            {([["MARKETPLACE", "داخل سوق بثواني"], ["DIRECT", "متجر مباشر"]] as const).map(([val, label]) => (
+              <label key={val} className="op-check">
+                <input type="radio" name="store-reg-relation" value={val} checked={relation === val} disabled={locked}
+                  onChange={() => {
+                    if (locked || active.current || !isStoreRelation(val)) return;
+                    setRelation(val);
+                    resetScope();
+                    if (isPublicId(city)) void refresh(city, val);
+                  }} />
+                <span>{label}</span>
+              </label>
+            ))}
+          </fieldset>
+          <div className="op-row">
+            <OperatorButton type="submit" disabled={!recoveryReady || !validCity || busy || overviewBusy} loading={busy}>قراءة السياسة من DSH</OperatorButton>
+            <OperatorButton disabled={!isPublicId(city) || locked} loading={overviewBusy} onClick={() => void checkBothModels()}>
+              عرض حالة قبول المباشر والسوق معًا
+            </OperatorButton>
+          </div>
+        </form>
         {overview && (
           <section aria-label="حالة قبول النموذجين لدى DSH" style={{
             display: "grid", gridTemplateColumns: "repeat(auto-fit, minmax(220px, 1fr))",
@@ -316,143 +321,145 @@ export default function StoreRegistrationPolicyEditor({ session, directory = { c
             {(["DIRECT", "MARKETPLACE"] as const).map(model => {
               const entry = overview[model];
               return (
-                <Card size="small" key={model} title={model === "DIRECT" ? "المباشر" : "سوق بثواني"}>
+                <OperatorCard size="small" key={model} title={model === "DIRECT" ? "المباشر" : "سوق بثواني"}>
                   {entry.status === "unavailable" ? (
-                    <Typography.Text type="warning">تعذرت القراءة؛ الإتاحة غير مؤكدة.</Typography.Text>
+                    <span className="op-text-danger">تعذرت القراءة؛ الإتاحة غير مؤكدة.</span>
                   ) : entry.policy.version === 0 ? (
-                    <Typography.Text>غير مُهيأ؛ التسجيل غير متاح.</Typography.Text>
+                    <span>غير مُهيأ؛ التسجيل غير متاح.</span>
                   ) : (
                     <>
-                      <Typography.Paragraph>
-                        {entry.policy.enabled ? "التسجيل متاح" : "التسجيل مغلق"}
-                      </Typography.Paragraph>
-                      <Typography.Text type="secondary">
+                      <p>{entry.policy.enabled ? "التسجيل متاح" : "التسجيل مغلق"}</p>
+                      <span className="op-text-secondary">
                         السياسة {entry.policy.version} — الشروط {entry.policy.termsVersion}
-                      </Typography.Text>
+                      </span>
                     </>
                   )}
-                </Card>
+                </OperatorCard>
               );
             })}
           </section>
         )}
         {policy && (
           <section aria-label="السياسة الفعلية لدى DSH" style={{ marginBlockStart: 14 }}>
-            <Typography.Paragraph>
+            <p>
               المدينة: {policy.cityId} — النموذج: {policy.relation === "DIRECT" ? "المباشر" : "السوق"} —
               الإصدار: <strong>{policy.version}</strong> —
               الحالة: {policy.enabled ? "قبول التسجيل متاح" : "قبول التسجيل مغلق"}
-            </Typography.Paragraph>
+            </p>
             {policy.version > 0 ? (
               <>
-                <Typography.Paragraph>إصدار الشروط: {policy.termsVersion}</Typography.Paragraph>
-                <Typography.Paragraph style={{ whiteSpace: "pre-wrap" }}>{policy.termsText}</Typography.Paragraph>
-                <Typography.Paragraph>
-                  آخر تعديل: {policy.changedByActor} — {policy.updatedAt}
-                </Typography.Paragraph>
-                <Typography.Paragraph>سبب التعديل: {policy.changeReason}</Typography.Paragraph>
+                <p>إصدار الشروط: {policy.termsVersion}</p>
+                <p style={{ whiteSpace: "pre-wrap" }}>{policy.termsText}</p>
+                <p>آخر تعديل: {policy.changedByActor} — {policy.updatedAt}</p>
+                <p>سبب التعديل: {policy.changeReason}</p>
               </>
             ) : (
-              <Typography.Paragraph>
-                لا توجد سياسة مسجلة لهذا النموذج في المدينة؛ التسجيل غير متاح حتى اعتماد السياسة.
-              </Typography.Paragraph>
+              <p>لا توجد سياسة مسجلة لهذا النموذج في المدينة؛ التسجيل غير متاح حتى اعتماد السياسة.</p>
             )}
           </section>
         )}
-      </Card>
-      <Card title="سجل قرارات قبول المتاجر — DSH" style={{ marginBlockEnd: 16 }}>
-        <Typography.Paragraph>
-          سجل قراءة فقط للتغييرات المحفوظة في DSH. لا تُختلق إصدارات أقدم من بدء سجل الأوامر
-          غير القابل للتعديل، ولا يغيّر العرض الحقوق أو تسجيل المتاجر.
-        </Typography.Paragraph>
-        <Button disabled={!validCity || locked} loading={historyBusy}
-          onClick={() => void viewHistory(false)}>
-          عرض سجل هذا النموذج والمدينة
-        </Button>
-        {history && (
-          <section aria-label="سجل سياسات التسجيل" style={{ marginBlockStart: 12 }}>
-            {history.entries.length === 0 ? (
-              <Typography.Paragraph>لا توجد أوامر تغيير محفوظة لهذا النموذج.</Typography.Paragraph>
-            ) : history.entries.map(entry => (
-              <Card key={entry.version} size="small" style={{ marginBlockEnd: 8 }}>
-                <Typography.Text strong>الإصدار {entry.version} — {entry.enabled ? "السماح بالتسجيل" : "إغلاق التسجيل"}</Typography.Text>
-                <Typography.Paragraph style={{ marginBlockEnd: 0 }}>
-                  الشروط: {entry.termsVersion} — المشغّل: {entry.changedByActor}
-                </Typography.Paragraph>
-                <Typography.Paragraph style={{ marginBlockEnd: 0 }}>السبب: {entry.changeReason}</Typography.Paragraph>
-                <Typography.Text type="secondary">التاريخ: {entry.updatedAt}</Typography.Text>
-              </Card>
-            ))}
-            {history.nextBeforeVersion && (
-              <Button disabled={locked} loading={historyBusy}
-                onClick={() => void viewHistory(true)}>
-                عرض الإصدارات الأقدم
-              </Button>
-            )}
-          </section>
-        )}
-        {historyError && <Alert type="error" showIcon role="alert" title={historyError}
-          style={{ marginBlockStart: 12 }} />}
-      </Card>
-      <Card title="تحديث سياسة التسجيل">
-        {!pending && needsRead && <Typography.Paragraph type="secondary" role="status">
-          {busy ? "جارٍ قراءة السياسة الحالية من DSH…" : !validCity ? "اختر المدينة وطريقة العمل لإتاحة تحرير السياسة." :
-            "لا يمكن تعديل السياسة قبل قراءة إصدارها الحالي. اضغط قراءة السياسة من DSH لإعادة المحاولة."}
-        </Typography.Paragraph>}
-        <Alert type="info" showIcon style={{ marginBlockEnd: 16 }}
-          title="نطاق أثر القرار"
-          description="يسري القرار على تسجيل المتاجر الجديدة في المدينة وطريقة العمل المحددتين فقط. لا يغير النشر الحالي أو شروط الاتفاقيات القائمة أو الطلبات السابقة." />
-        <Form layout="vertical" onFinish={() => void save()}>
-          <Form.Item label="حالة قبول متاجر جديدة">
-            <Checkbox checked={enabled} disabled={locked || needsRead || !policy} onChange={event => {
-              setEnabled(event.target.checked);
-              setReviewed(false);
-            }}>
-              السماح بإنشاء متاجر جديدة لهذه المدينة وطريقة العمل فقط
-            </Checkbox>
-          </Form.Item>
-          <Form.Item label="إصدار الشروط القانونية المعتمد">
-            <Input aria-label="إصدار شروط قبول المتاجر" value={termsVersion} maxLength={80}
-              disabled={locked || needsRead} onChange={event => {
-                setTermsVersion(event.target.value);
-                setReviewed(false);
-              }}
-              placeholder="مثال: merchant-terms-v1" />
-          </Form.Item>
-          <Form.Item label="نص الشروط الذي سيقرأه التاجر قبل الموافقة">
-            <Input.TextArea aria-label="نص شروط تسجيل المتجر" value={termsText} rows={5}
-              maxLength={4000} disabled={locked || needsRead}
-              onChange={event => {
-                setTermsText(event.target.value);
+      </OperatorCard>
+      <OperatorCard title="سجل قرارات قبول المتاجر — DSH">
+        <div className="op-stack">
+          <p>
+            سجل قراءة فقط للتغييرات المحفوظة في DSH. لا تُختلق إصدارات أقدم من بدء سجل الأوامر
+            غير القابل للتعديل، ولا يغيّر العرض الحقوق أو تسجيل المتاجر.
+          </p>
+          <div>
+            <OperatorButton disabled={!validCity || locked} loading={historyBusy}
+              onClick={() => void viewHistory(false)}>
+              عرض سجل هذا النموذج والمدينة
+            </OperatorButton>
+          </div>
+          {history && (
+            <section aria-label="سجل سياسات التسجيل" className="op-stack">
+              {history.entries.length === 0 ? (
+                <p>لا توجد أوامر تغيير محفوظة لهذا النموذج.</p>
+              ) : history.entries.map(entry => (
+                <OperatorCard key={entry.version} size="small">
+                  <strong>الإصدار {entry.version} — {entry.enabled ? "السماح بالتسجيل" : "إغلاق التسجيل"}</strong>
+                  <p style={{ marginBlockEnd: 0 }}>الشروط: {entry.termsVersion} — المشغّل: {entry.changedByActor}</p>
+                  <p style={{ marginBlockEnd: 0 }}>السبب: {entry.changeReason}</p>
+                  <span className="op-text-secondary">التاريخ: {entry.updatedAt}</span>
+                </OperatorCard>
+              ))}
+              {history.nextBeforeVersion && (
+                <div>
+                  <OperatorButton disabled={locked} loading={historyBusy}
+                    onClick={() => void viewHistory(true)}>
+                    عرض الإصدارات الأقدم
+                  </OperatorButton>
+                </div>
+              )}
+            </section>
+          )}
+          {historyError && <OperatorAlert type="error" title={historyError} />}
+        </div>
+      </OperatorCard>
+      <OperatorCard title="تحديث سياسة التسجيل">
+        <div className="op-stack">
+          {!pending && needsRead && <p className="op-text-secondary" role="status">
+            {busy ? "جارٍ قراءة السياسة الحالية من DSH…" : !validCity ? "اختر المدينة وطريقة العمل لإتاحة تحرير السياسة." :
+              "لا يمكن تعديل السياسة قبل قراءة إصدارها الحالي. اضغط قراءة السياسة من DSH لإعادة المحاولة."}
+          </p>}
+          <OperatorAlert type="info"
+            title="نطاق أثر القرار"
+            description="يسري القرار على تسجيل المتاجر الجديدة في المدينة وطريقة العمل المحددتين فقط. لا يغير النشر الحالي أو شروط الاتفاقيات القائمة أو الطلبات السابقة." />
+          <form onSubmit={event => { event.preventDefault(); void save(); }} className="op-stack">
+            <label className="op-check">
+              <input type="checkbox" checked={enabled} disabled={!canChange || locked || needsRead || !policy} onChange={event => {
+                setEnabled(event.target.checked);
                 setReviewed(false);
               }} />
-          </Form.Item>
-          <Form.Item label="سبب القرار (سجل تدقيق DSH)">
-            <Input.TextArea aria-label="سبب قرار قبول المتاجر" value={reason} maxLength={300}
-              rows={2} disabled={locked || needsRead}
-              onChange={event => setReason(event.target.value)} />
-          </Form.Item>
-          {enabled && (
-            <Checkbox checked={reviewed} disabled={locked || needsRead} onChange={event => setReviewed(event.target.checked)}>
-              أؤكد مراجعة الشروط والمدينة وطريقة العمل قبل السماح بانضمام متاجر جديدة.
-            </Checkbox>
-          )}
-          <Space wrap style={{ marginBlockStart: 16 }}>
-            <Button type="primary" htmlType="submit" loading={busy}
-              disabled={!recoveryReady || busy || (!pending && !canWrite)}>
-              {pending ? "إعادة العملية نفسها دون تكرار" : "حفظ سياسة قبول المتاجر في DSH"}
-            </Button>
-            {pending && <Button disabled={busy} onClick={() => void refresh()}>التحقق من نتيجة العملية لدى DSH</Button>}
-          </Space>
-          {pending && (
-            <Typography.Paragraph style={{ marginBlockStart: 12 }}>
-              معرّف العملية المحفوظ: <code>{pending.operationId}</code>. لا يتم إنشاء معرّف جديد حتى تتضح نتيجتها.
-            </Typography.Paragraph>
-          )}
-        </Form>
-      </Card>
-      {message && <Alert type="success" showIcon role="status" title={message} style={{ marginBlockStart: 12 }} />}
-      {error && <Alert type="error" showIcon role="alert" title={error} style={{ marginBlockStart: 12 }} />}
+              <span>السماح بإنشاء متاجر جديدة لهذه المدينة وطريقة العمل فقط</span>
+            </label>
+            <div className="op-field">
+              <label className="op-field__label" htmlFor="store-reg-terms-version">إصدار الشروط القانونية المعتمد</label>
+              <input id="store-reg-terms-version" className="op-input" aria-label="إصدار شروط قبول المتاجر" value={termsVersion} maxLength={80}
+                disabled={!canChange || locked || needsRead} onChange={event => {
+                  setTermsVersion(event.target.value);
+                  setReviewed(false);
+                }}
+                placeholder="مثال: merchant-terms-v1" />
+            </div>
+            <div className="op-field">
+              <label className="op-field__label" htmlFor="store-reg-terms-text">نص الشروط الذي سيقرأه التاجر قبل الموافقة</label>
+              <textarea id="store-reg-terms-text" className="op-textarea" aria-label="نص شروط تسجيل المتجر" value={termsText} rows={5}
+                maxLength={4000} disabled={!canChange || locked || needsRead}
+                onChange={event => {
+                  setTermsText(event.target.value);
+                  setReviewed(false);
+                }} />
+            </div>
+            <div className="op-field">
+              <label className="op-field__label" htmlFor="store-reg-reason">سبب القرار (سجل تدقيق DSH)</label>
+              <textarea id="store-reg-reason" className="op-textarea" aria-label="سبب قرار قبول المتاجر" value={reason} maxLength={300}
+                rows={2} disabled={!canChange || locked || needsRead}
+                onChange={event => setReason(event.target.value)} />
+            </div>
+            {enabled && (
+              <label className="op-check">
+                <input type="checkbox" checked={reviewed} disabled={!canChange || locked || needsRead} onChange={event => setReviewed(event.target.checked)} />
+                <span>أؤكد مراجعة الشروط والمدينة وطريقة العمل قبل السماح بانضمام متاجر جديدة.</span>
+              </label>
+            )}
+            <div className="op-row">
+              <OperatorButton variant="primary" type="submit" loading={busy}
+                disabled={!canChange || !recoveryReady || busy || (!pending && !canWrite)}>
+                {pending ? "إعادة العملية نفسها دون تكرار" : "حفظ سياسة قبول المتاجر في DSH"}
+              </OperatorButton>
+              {pending && <OperatorButton disabled={busy} onClick={() => void refresh()}>التحقق من نتيجة العملية لدى DSH</OperatorButton>}
+            </div>
+            {pending && (
+              <p>
+                معرّف العملية المحفوظ: <code>{pending.operationId}</code>. لا يتم إنشاء معرّف جديد حتى تتضح نتيجتها.
+              </p>
+            )}
+          </form>
+        </div>
+      </OperatorCard>
+      {message && <OperatorAlert type="success" title={message} />}
+      {error && <OperatorAlert type="error" title={error} />}
     </main>
   );
 }

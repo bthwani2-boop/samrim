@@ -1,10 +1,11 @@
-"use client";
 import { dshDevelopmentBrowserOrigin,
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import Link from "next/link";
+import { useMemo } from "react";
+import { Link, useParams } from "react-router";
 import { publicSearchInputTitle } from "../../../../../src/features/navigation/public-search-query";
+import { useRouteQuery } from "../../../../../src/features/navigation/route-query";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
@@ -21,16 +22,16 @@ const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
 async function load({
   params, searchParams,
 }: Readonly<{
-  params: Promise<{ storeId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  params: { storeId: string };
+  searchParams: Record<string, string | string[] | undefined>;
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
-  const { storeId } = await params;
-  const scope = parsePublicStoreDetail(storeId, await searchParams);
+  const { storeId } = params;
+  const scope = parsePublicStoreDetail(storeId, searchParams);
   const owner = dshDevelopmentBrowserOrigin;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
@@ -71,7 +72,7 @@ async function load({
     <main className={styles.workspace} aria-labelledby="public-offers-heading">
       <h1 id="public-offers-heading">تفاصيل المتجر وعروضه العامة</h1>
       <p>بيانات منشورة مصدرها DSH مباشرة، للقراءة فقط؛ لا تمثل صلاحية إدارة المتجر أو تأكيد إنشاء طلب.</p>
-      <Link prefetch={false} href={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
+      <Link to={directory ? publicStorePageHref(directory) : "/merchants/public-stores"}>
         العودة إلى دليل المتاجر
       </Link>
       {error ? <p role="alert">{error}</p> : null}
@@ -93,10 +94,10 @@ async function load({
                 style={{ minHeight: 44 }} />
             </label>
             <button type="submit" style={{ minHeight: 44, paddingInline: "1rem" }}>البحث في عروض المتجر</button>
-            {scope.offerQuery ? <Link prefetch={false} href={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</Link> : null}
+            {scope.offerQuery ? <Link to={publicStoreDetailHref(store.id, directory)}>مسح بحث العروض</Link> : null}
           </form>
           {offersError ? (
-            <p role="alert">{offersError} <Link prefetch={false} href={firstPage}>إعادة تحميل أول صفحة</Link></p>
+            <p role="alert">{offersError} <Link to={firstPage}>إعادة تحميل أول صفحة</Link></p>
           ) : null}
           {offers && (
             <>
@@ -115,8 +116,8 @@ async function load({
               <nav aria-label="صفحات عروض المتجر" style={{
                 display: "flex", gap: "1rem", marginBlock: "1rem",
               }}>
-                {scope.cursor ? <Link prefetch={false} href={firstPage}>أول صفحة عروض</Link> : null}
-                {offers.nextCursor ? <Link prefetch={false} href={publicStoreDetailHref(scope.storeId, {
+                {scope.cursor ? <Link to={firstPage}>أول صفحة عروض</Link> : null}
+                {offers.nextCursor ? <Link to={publicStoreDetailHref(scope.storeId, {
                   ...directory, offerQuery: scope.offerQuery, cursor: offers.nextCursor,
                 })}>عرض المزيد من العروض</Link> : null}
               </nav>
@@ -128,4 +129,4 @@ async function load({
   );
 }
 
-export default function PublicStoreOffers(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function PublicStoreOffers() { const { storeId = "" } = useParams<{ storeId: string }>(); const searchParams = useRouteQuery(); const input = useMemo(() => ({ params: { storeId }, searchParams }), [storeId, searchParams]); return <OperatorOwnerView input={input} load={load} />; }

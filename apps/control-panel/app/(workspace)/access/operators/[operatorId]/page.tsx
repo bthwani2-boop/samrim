@@ -1,5 +1,7 @@
+import { useParams } from "react-router";
 import OperatorPermissionEditor from "../../../../../src/features/access/operator-permission-editor";
 
-export default async function Page({ params }: Readonly<{ params: Promise<{ operatorId: string }> }>) {
-  return <OperatorPermissionEditor actorId={(await params).operatorId} />;
+export default function Page() {
+  const { operatorId = "" } = useParams<{ operatorId: string }>();
+  return <OperatorPermissionEditor actorId={operatorId} />;
 }

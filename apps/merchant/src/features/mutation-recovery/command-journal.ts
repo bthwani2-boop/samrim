@@ -3,7 +3,7 @@ import { withLockedRecoveryGeneration } from "@bthwani/recovery-lock";
 export type MerchantCommandJournalPort = Readonly<{
   read: (key: string) => Promise<string | null>;
   write: (key: string, raw: string | null) => Promise<void>;
-  lock: <T>(key: string, action: () => Promise<T>) => Promise<T>;
+  lock: <T>(key: string, action: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
 }>;
 
 export type MerchantCommandRecoveryPort = MerchantCommandJournalPort & Readonly<{
@@ -24,23 +24,33 @@ export type MerchantCommandJournal<T> = Readonly<{
   replace: (next: T | null, signal?: AbortSignal) => Promise<void>;
 }>;
 
-/** Merchant supplies its domain capture and original error semantics.
- * The shared locked generation owns all durable transition mechanics. */
+type VisitOptions = Readonly<{ prefix?: string; signal?: AbortSignal }>;
+
+/** A caller-bound observation/claim admits the entire lock visit, including
+ * final durable readback and lock release. An already dispatched command may
+ * instead retain a settlement visit independent of presentation cancellation;
+ * its initiating transitions still require their own signal. The shared
+ * generation remains the sole writer and readback authority. */
 export async function withMerchantCommandJournal<T, R>(
   port: MerchantCommandJournalPort, key: string, parse: (raw: string | null) => T | null,
-  action: (journal: MerchantCommandJournal<T>) => Promise<R>, prefix = "RECOVERY",
+  action: (journal: MerchantCommandJournal<T>) => Promise<R>, options: VisitOptions = {},
 ): Promise<R> {
-  return port.lock(key, () => withLockedRecoveryGeneration<T, R>({
+  const { prefix = "RECOVERY", signal } = options;
+  const check = () => signal?.throwIfAborted();
+  check();
+  const result = await port.lock(key, () => withLockedRecoveryGeneration<T, R>({
     read: () => port.read(key),
     write: raw => port.write(key, raw),
     capture: parse,
     encode: next => JSON.stringify(next),
-    check: () => {},
+    check,
     changed: () => new MerchantJournalError("CHANGED", prefix),
     unconfirmed: () => new MerchantJournalError("UNCONFIRMED", prefix),
   }, generation => action(Object.freeze({
     get attempt() { return generation.attempt; },
-    confirm: (signal?: AbortSignal) => generation.confirm(() => signal?.throwIfAborted()),
-    replace: (next: T | null, signal?: AbortSignal) => generation.replace(next, () => signal?.throwIfAborted()),
-  }))));
+    confirm: (transitionSignal?: AbortSignal) => generation.confirm(() => transitionSignal?.throwIfAborted()),
+    replace: (next: T | null, transitionSignal?: AbortSignal) => generation.replace(next, () => transitionSignal?.throwIfAborted()),
+  }))), signal);
+  check();
+  return result;
 }

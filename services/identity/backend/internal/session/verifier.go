@@ -17,6 +17,7 @@ type Principal struct {
 	ActorID   string    `json:"actorId"`
 	Role      string    `json:"role"`
 	ExpiresAt time.Time `json:"sessionExpiresAt"`
+	familyID  string
 }
 
 var (
@@ -32,7 +33,7 @@ type Reader interface {
 // PermissionReader is optional for callers that need explicit effective
 // Operator permissions. A valid role alone never grants a permission.
 type PermissionReader interface {
-	LookupPermission(context.Context, [32]byte, string) (Principal, error)
+	LookupPermissions(context.Context, [32]byte, []string) (Principal, error)
 }
 
 // SessionRevoker is the canonical Identity writer for authenticated logout.
@@ -108,7 +109,8 @@ func (v *Verifier) Verify(ctx context.Context, authorization string) (Principal,
 // An unexpected, incomplete, or expired owner response is never a
 // current authenticated principal, even when an adapter returns nil error.
 func validPrincipal(p Principal) bool {
-	return p.ExpiresAt.After(time.Now().UTC()) && validSessionContext(p.ActorID, p.Role)
+	return p.ExpiresAt.After(time.Now().UTC()) && validSessionContext(p.ActorID, p.Role) &&
+		(p.familyID == "" || sessionFamilyID.MatchString(p.familyID))
 }
 
 func validSessionContext(actor, role string) bool {
@@ -153,7 +155,26 @@ func isOperatorPermission(permission string) bool {
 // VerifyPermission obtains the effective decision in the Identity owner;
 // it never synthesizes a grant from an operator role or caller header.
 func (v *Verifier) VerifyPermission(ctx context.Context, authorization, permission string) (Principal, error) {
-	if !isOperatorPermission(permission) {
+	return v.VerifyPermissions(ctx, authorization, []string{permission})
+}
+
+func validOperatorPermissions(permissions []string) bool {
+	if len(permissions) == 0 || len(permissions) > 7 {
+		return false
+	}
+	seen := make(map[string]bool, len(permissions))
+	for _, permission := range permissions {
+		if !isOperatorPermission(permission) || seen[permission] {
+			return false
+		}
+		seen[permission] = true
+	}
+	return true
+}
+
+// VerifyPermissions admits all required scopes through one owner snapshot.
+func (v *Verifier) VerifyPermissions(ctx context.Context, authorization string, permissions []string) (Principal, error) {
+	if !validOperatorPermissions(permissions) {
 		return Principal{}, ErrForbidden
 	}
 	digest, err := bearerDigest(authorization)
@@ -167,7 +188,7 @@ func (v *Verifier) VerifyPermission(ctx context.Context, authorization, permissi
 	if !ok {
 		return Principal{}, errors.New("identity permissions owner unavailable")
 	}
-	principal, err := owner.LookupPermission(ctx, digest, permission)
+	principal, err := owner.LookupPermissions(ctx, digest, permissions)
 	if err != nil {
 		return Principal{}, err
 	}

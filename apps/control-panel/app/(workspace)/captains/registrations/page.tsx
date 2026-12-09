@@ -1,12 +1,13 @@
-"use client";
 import { createBrowserCaptainInterest,
   DshPublicError, dshDevelopmentBrowserOrigin,
 } from "@bthwani/dsh";
 import type { BrowserIdentitySession, BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
-import Link from "next/link";
+import { useMemo } from "react";
+import { Link } from "react-router";
 import { captainInterestRoute, parseCaptainInterestQuery } from "../../../../src/features/captains/captain-interest-query";
 import CaptainInterestWorkspace from "../../../../src/features/captains/captain-interest-workspace";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
 
@@ -30,15 +31,15 @@ async function contactCandidate(session: BrowserIdentitySession, id: number): Pr
   }
 }
 
-async function load({ searchParams }: Readonly<{ searchParams: Promise<Query> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load({ searchParams }: Readonly<{ searchParams: Query }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const owner = { actorId: browserAccess.session.actorId, status: browserAccess.grants.includes("operations") ? "available" : "denied" } as const;
   if (owner.status !== "available") {
     return <WorkspaceUnavailable title="تسجيلات الكباتن" description={owner.status === "denied"
       ? "تتطلب مراجعة التسجيلات جلسة سارية وصلاحية العمليات."
       : "الاتصال بخدمة التسجيلات غير متاح حاليًا."} reason={owner.status === "denied" ? "access-unverified" : "read-unavailable"} />;
   }
-  const filter = parseCaptainInterestQuery(await searchParams);
-  if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><Link prefetch={false} href={route}>الصفحة الأولى</Link></main>;
+  const filter = parseCaptainInterestQuery(searchParams);
+  if (!filter) return <main><h1>تسجيلات الكباتن</h1><p role="alert">معاملات البحث غير صالحة.</p><Link to={route}>الصفحة الأولى</Link></main>;
   const action = contactCandidate.bind(null, browserAccess.session);
   try {
     const page = (await createBrowserCaptainInterest(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, browserAccess.session).list(signal, filter)).value;
@@ -50,4 +51,4 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Query> }>
   }
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

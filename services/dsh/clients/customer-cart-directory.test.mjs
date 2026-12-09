@@ -64,7 +64,11 @@ test("browser directory confines the grant to DSH and drops replies after a fami
       assert.equal(init.credentials, "omit");
       return reply(page);
     });
-    assert.deepEqual(await dsh.createBrowserCustomerCommerce(identity, owner, { ...session, familyId }).listCarts(signal), { value: page, expiresAt: Date.parse(session.sessionExpiresAt) });
+    const result = await dsh.createBrowserCustomerCommerce(identity, owner, { ...session, familyId }).listCarts(signal);
+    assert.deepEqual(result, { value: page, expiresAt: Date.parse(session.sessionExpiresAt) });
+    assert.ok(Object.isFrozen(result.value));
+    assert.ok(Object.isFrozen(result.value.carts));
+    assert.ok(result.value.carts.every(Object.isFrozen));
     assert.equal(calls.length, 4);
     calls.length = 0;
     replaced = true;
@@ -153,4 +157,36 @@ test("full directory representation admits escaped contracted identifiers and na
   await assert.rejects(dsh.listCurrentCustomerCarts(origin, bearer, actor), { code: "OWNER_RESPONSE_INVALID" });
   body = JSON.stringify({ ...full, carts: [...carts, { ...carts.at(-1), storeId: "z" }] });
   await assert.rejects(dsh.listCurrentCustomerCarts(origin, bearer, actor), { code: "OWNER_RESPONSE_INVALID" });
+});
+
+test("directory publishes immutable detached evidence for every admitted page shape", async t => {
+  const carts = Array.from({ length: 20 }, (_, index) => ({ ...first, storeId: "store-" + String(index + 1).padStart(2, "0") }));
+  const cases = [
+    { raw: { actorId: actor, carts: [] }, after: undefined },
+    { raw: { actorId: actor, carts: [{ ...first }] }, after: undefined },
+    { raw: { actorId: actor, carts, nextCursor: "store-20" }, after: undefined },
+    { raw: { actorId: actor, carts: [{ ...first, storeId: "store-21" }] }, after: "store-20" },
+  ];
+  let response;
+  t.mock.method(globalThis, "fetch", async () => Response.json(response, { headers: { "Cache-Control": "no-store" } }));
+  for (const { raw, after } of cases) {
+    response = raw;
+    for (const accepted of [dsh.parseCustomerCartDirectory(raw, actor, after), await dsh.listCurrentCustomerCarts(origin, bearer, actor, after)]) {
+      assert.deepEqual(accepted, raw);
+      assert.ok(Object.isFrozen(accepted));
+      assert.ok(Object.isFrozen(accepted.carts));
+      assert.equal(Reflect.set(accepted, "actorId", "customer-b"), false);
+      assert.equal(Reflect.set(accepted, "nextCursor", "foreign-store"), false);
+      assert.equal(Reflect.set(accepted.carts, "length", 0), false);
+      for (const [index, entry] of accepted.carts.entries()) {
+        assert.ok(Object.isFrozen(entry));
+        assert.equal(Reflect.set(entry, "storeId", "foreign-store"), false);
+        assert.equal(Reflect.set(entry, "storeName", "Changed"), false);
+        assert.equal(Reflect.set(entry, "version", 99), false);
+        assert.equal(Reflect.set(entry, "lineCount", 99), false);
+        assert.equal(Reflect.deleteProperty(accepted.carts, String(index)), false);
+      }
+      assert.deepEqual(accepted, raw);
+    }
+  }
 });

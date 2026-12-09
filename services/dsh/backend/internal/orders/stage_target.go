@@ -12,7 +12,6 @@ import (
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/jsonwire"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/publicid"
-	"github.com/lib/pq"
 )
 
 // StageTargetChange is a complete approval, not an operational fallback.
@@ -27,17 +26,19 @@ type StageTargetChange struct {
 }
 
 type StageTarget struct {
-	Mode                          FulfillmentMode
-	Stage                         Stage
-	Version                       int64
-	TargetMinutes, WarningMinutes int
-	ApprovedBy, Reason            string
-	EffectiveAt                   time.Time
+	Mode           FulfillmentMode `json:"fulfillmentMode"`
+	Stage          Stage           `json:"stage"`
+	Version        int64           `json:"version"`
+	TargetMinutes  int             `json:"targetMinutes"`
+	WarningMinutes int             `json:"warningMinutes"`
+	ApprovedBy     string          `json:"approvedBy"`
+	Reason         string          `json:"reason"`
+	EffectiveAt    time.Time       `json:"effectiveAt"`
 }
 
 type StageTargetReceipt struct {
-	Target StageTarget
-	Replay bool
+	Target StageTarget `json:"target"`
+	Replay bool        `json:"replay"`
 }
 
 func validTargetScope(mode FulfillmentMode, stage Stage) bool {
@@ -75,10 +76,55 @@ func scanStageTarget(row *sql.Row) (StageTarget, error) {
 	return target, nil
 }
 
+const StageTargetPath = "/v1/operators/order-stage-targets/{mode}/{stage}"
+
 const targetProjection = "fulfillment_mode,stage,version,target_minutes,warning_minutes,acting_actor_id,reason,effective_at"
 
-func targetByOperation(ctx context.Context, tx *sql.Tx, table, operation string) (StageTarget, error) {
-	return scanStageTarget(tx.QueryRowContext(ctx, "SELECT "+targetProjection+" FROM "+table+" WHERE operation_id=$1", operation))
+type unconfiguredStageTarget struct {
+	Mode    FulfillmentMode `json:"fulfillmentMode"`
+	Stage   Stage           `json:"stage"`
+	Version int64           `json:"version"`
+}
+
+// Read the canonical approval history without acquiring write authority.
+// Version zero selects the current approval, not an invented default target.
+func readStageTarget(ctx context.Context, db *sql.DB, schema string, mode FulfillmentMode, stage Stage, version int64) (any, error) {
+	if !validTargetScope(mode, stage) || (version != 0 && !jsonwire.ValidVersion(version)) {
+		return nil, ErrInvalidCommand
+	}
+	tx, err := db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	if err = bindOrderTransaction(ctx, tx, schema, false); err != nil {
+		return nil, err
+	}
+	target, err := scanStageTarget(tx.QueryRowContext(ctx,
+		"SELECT "+targetProjection+" FROM order_stage_target_versions WHERE fulfillment_mode=$1 AND stage=$2 AND ($3::bigint=0 OR version=$3) ORDER BY version DESC LIMIT 1", mode, stage, version))
+	if errors.Is(err, sql.ErrNoRows) {
+		if err = tx.Commit(); err != nil {
+			return nil, err
+		}
+		if version != 0 {
+			return nil, ErrOrderScope
+		}
+		return unconfiguredStageTarget{Mode: mode, Stage: stage}, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	if target.Mode != mode || target.Stage != stage || (version != 0 && target.Version != version) {
+		return nil, ErrInvalidProgress
+	}
+	if err = tx.Commit(); err != nil {
+		return nil, err
+	}
+	return target, nil
+}
+
+func targetByOperation(ctx context.Context, tx *sql.Tx, operation string) (StageTarget, error) {
+	return scanStageTarget(tx.QueryRowContext(ctx, "SELECT "+targetProjection+" FROM order_stage_target_versions WHERE operation_id=$1", operation))
 }
 
 func targetReceipt(target StageTarget, change StageTargetChange, actor identityaccess.VerifiedActor) (StageTargetReceipt, error) {
@@ -98,15 +144,13 @@ func RecordStageTarget(ctx context.Context, tx *sql.Tx, schema string, actor ide
 	if !validStageTargetChange(change, actor) {
 		return StageTargetReceipt{}, ErrInvalidCommand
 	}
-	if err := admitOrderTransaction(ctx, tx, schema, true); err != nil {
+	if err := bindOrderTransaction(ctx, tx, schema, true); err != nil {
 		return StageTargetReceipt{}, err
 	}
-	prefix := pq.QuoteIdentifier(schema)
-	table := prefix + ".order_stage_target_versions"
-	if _, err := tx.ExecContext(ctx, "SELECT "+prefix+".lock_order_stage_target($1,$2)", change.Mode, change.Stage); err != nil {
+	if _, err := tx.ExecContext(ctx, "SELECT lock_order_stage_target($1,$2)", change.Mode, change.Stage); err != nil {
 		return StageTargetReceipt{}, err
 	}
-	prior, err := targetByOperation(ctx, tx, table, change.OperationID)
+	prior, err := targetByOperation(ctx, tx, change.OperationID)
 	if err == nil {
 		return targetReceipt(prior, change, actor)
 	}
@@ -114,17 +158,17 @@ func RecordStageTarget(ctx context.Context, tx *sql.Tx, schema string, actor ide
 		return StageTargetReceipt{}, err
 	}
 	var version int64
-	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(max(version),0) FROM "+table+" WHERE fulfillment_mode=$1 AND stage=$2", change.Mode, change.Stage).Scan(&version); err != nil {
+	if err := tx.QueryRowContext(ctx, "SELECT COALESCE(max(version),0) FROM order_stage_target_versions WHERE fulfillment_mode=$1 AND stage=$2", change.Mode, change.Stage).Scan(&version); err != nil {
 		return StageTargetReceipt{}, err
 	}
 	if version != change.ExpectedVersion {
 		return StageTargetReceipt{}, ErrVersion
 	}
-	target, err := scanStageTarget(tx.QueryRowContext(ctx, "INSERT INTO "+table+" (fulfillment_mode,stage,version,operation_id,target_minutes,warning_minutes,acting_actor_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(operation_id) DO NOTHING RETURNING "+targetProjection,
+	target, err := scanStageTarget(tx.QueryRowContext(ctx, "INSERT INTO order_stage_target_versions (fulfillment_mode,stage,version,operation_id,target_minutes,warning_minutes,acting_actor_id,reason) VALUES($1,$2,$3,$4,$5,$6,$7,$8) ON CONFLICT(operation_id) DO NOTHING RETURNING "+targetProjection,
 		change.Mode, change.Stage, version+1, change.OperationID, change.TargetMinutes, change.WarningMinutes, actor.Subject, change.Reason))
 	// The same operation may race across two different scope locks.
 	if errors.Is(err, sql.ErrNoRows) {
-		prior, err = targetByOperation(ctx, tx, table, change.OperationID)
+		prior, err = targetByOperation(ctx, tx, change.OperationID)
 		if err != nil {
 			return StageTargetReceipt{}, err
 		}

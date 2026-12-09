@@ -124,6 +124,9 @@ func TestProtectedIdentityRoutesShareCanonicalAuthorization(t *testing.T) {
 				if route.body != "" {
 					r.Header.Set("Content-Type", "application/json")
 				}
+				if route.path == PersistentRefreshPath {
+					r.Header.Set("X-Session-Context", canonicalTestRefreshContext)
+				}
 				for _, value := range values {
 					r.Header.Add("Authorization", value)
 				}

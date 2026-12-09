@@ -10,14 +10,17 @@ import { isStoreRelation, type StoreRelation } from "./store-relation.ts";
 import { isDshOperationId, isPublicId } from "./wire-values.ts";
 
 
-export type MerchantRegistrationChoice = {
+export type MerchantRegistrationChoice = Readonly<{
   cityId: string;
   relation: StoreRelation;
   policyVersion: number;
   termsVersion: string;
   termsText: string;
-};
-export type MerchantRegistrationOptions = { choices: MerchantRegistrationChoice[]; verticals: string[] };
+}>;
+export type MerchantRegistrationOptions = Readonly<{
+  choices: readonly MerchantRegistrationChoice[];
+  verticals: readonly string[];
+}>;
 export type MerchantStoreRegistration = {
   operationId: string;
   name: string;
@@ -30,14 +33,14 @@ export type MerchantStoreRegistration = {
   termsVersion: string;
   acceptedTerms: true;
 };
-export type MerchantRegistrationResult = {
+export type MerchantRegistrationResult = Readonly<{
   store: MerchantOwnedStore;
   replay: boolean;
-};
-export type MerchantRegistrationReceipt = {
+}>;
+export type MerchantRegistrationReceipt = Readonly<{
   operationId: string;
   store: MerchantOwnedStore;
-};
+}>;
 
 // 100 choices * 4000 Unicode scalars * six JSON escape bytes, plus
 // bounded IDs, metadata and verticals.
@@ -50,51 +53,51 @@ function coordinate(value: unknown, maximum: number): value is number {
 }
 
 export function parseMerchantRegistrationOptions(body: unknown): MerchantRegistrationOptions {
-  const value = captureJsonRecord(body);
-  if (!value || !exactJsonKeys(value, ["choices", "verticals"])) {
+  const envelope = captureJsonRecord(body);
+  if (!envelope || !exactJsonKeys(envelope, ["choices", "verticals"])) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  const rows = captureJsonArray(value.choices, 100);
-  const verticals = captureJsonArray(value.verticals, 100);
+  const rows = captureJsonArray(envelope.choices, 100);
+  const verticals = captureJsonArray(envelope.verticals, 100);
   if (!rows || !verticals || (rows.length > 0 && verticals.length === 0) ||
       !verticals.every(isPublicId) || new Set(verticals).size !== verticals.length) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
   const choices: MerchantRegistrationChoice[] = [];
-  const used = new Set<string>();
+  const seen = new Set<string>();
   for (const entry of rows) {
-    const c = captureJsonRecord(entry);
-    if (!c || !exactJsonKeys(c, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
-        !isPublicId(c.cityId) || !isStoreRelation(c.relation) || !isRegistrationRevision(c.policyVersion, true) ||
-        !isRegistrationTermsVersion(c.termsVersion) || !isRegistrationTermsText(c.termsText)) {
+    const choice = captureJsonRecord(entry);
+    if (!choice || !exactJsonKeys(choice, ["cityId", "relation", "policyVersion", "termsVersion", "termsText"]) ||
+        !isPublicId(choice.cityId) || !isStoreRelation(choice.relation) || !isRegistrationRevision(choice.policyVersion, true) ||
+        !isRegistrationTermsVersion(choice.termsVersion) || !isRegistrationTermsText(choice.termsText)) {
       throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
     }
-    const scope = c.cityId + ":" + c.relation;
-    if (used.has(scope)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
-    used.add(scope);
-    choices.push({ cityId: c.cityId, relation: c.relation, policyVersion: c.policyVersion,
-      termsVersion: c.termsVersion, termsText: c.termsText });
+    const scope = choice.cityId + ":" + choice.relation;
+    if (seen.has(scope)) throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
+    seen.add(scope);
+    choices.push(Object.freeze({ cityId: choice.cityId, relation: choice.relation, policyVersion: choice.policyVersion,
+      termsVersion: choice.termsVersion, termsText: choice.termsText }));
   }
-  return { choices, verticals };
+  return Object.freeze({ choices: Object.freeze(choices), verticals: Object.freeze(verticals) });
 }
 
 export function parseMerchantRegistrationResult(body: unknown): MerchantRegistrationResult {
-  const value = captureJsonRecord(body);
-  const store = value && merchantOwnedStoreFrom(value.store);
-  if (!value || !exactJsonKeys(value, ["store", "replay"]) || typeof value.replay !== "boolean" || !store) {
+  const envelope = captureJsonRecord(body);
+  const store = envelope && merchantOwnedStoreFrom(envelope.store);
+  if (!envelope || !exactJsonKeys(envelope, ["store", "replay"]) || typeof envelope.replay !== "boolean" || !store) {
     throw new DshPublicError(502, "OPERATION_RESULT_UNKNOWN");
   }
-  return { store, replay: value.replay };
+  return Object.freeze({ store, replay: envelope.replay });
 }
 
 export function parseMerchantRegistrationReceipt(body: unknown, operationId: string): MerchantRegistrationReceipt {
-  const value = captureJsonRecord(body);
-  const store = value && merchantOwnedStoreFrom(value.store);
-  if (!isDshOperationId(operationId) || !value ||
-    !exactJsonKeys(value, ["operationId", "store"]) || value.operationId !== operationId || !store) {
+  const envelope = captureJsonRecord(body);
+  const store = envelope && merchantOwnedStoreFrom(envelope.store);
+  if (!isDshOperationId(operationId) || !envelope ||
+    !exactJsonKeys(envelope, ["operationId", "store"]) || envelope.operationId !== operationId || !store) {
     throw new DshPublicError(502, "OWNER_RESPONSE_INVALID");
   }
-  return { operationId, store };
+  return Object.freeze({ operationId, store });
 }
 
 /** Capture the exact wire command once. Never serialize or confirm against a

@@ -117,7 +117,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err = owner.EndPersistent(ctx, secondRefresh, nil); err != nil {
+	if err = owner.EndPersistent(ctx, secondRefresh, &SessionContext{ActorID: actor, Role: "customer", FamilyID: secondFamily.FamilyID}); err != nil {
 		t.Fatal(err)
 	}
 	if _, err = reader.Lookup(ctx, secondAccess); !errors.Is(err, ErrUnauthorized) {
@@ -127,7 +127,7 @@ func verifyPhoneAdmissionIntegration(t *testing.T, ctx context.Context, independ
 	if err != nil {
 		t.Fatal(err)
 	}
-	renewed, err := owner.RotatePersistent(ctx, firstRefresh, nil)
+	renewed, err := owner.RotatePersistent(ctx, firstRefresh, &SessionContext{ActorID: actor, Role: "customer", FamilyID: firstFamily.FamilyID})
 	if err != nil {
 		t.Fatalf("logout prevented renewal on the other Customer device: %v", err)
 	}

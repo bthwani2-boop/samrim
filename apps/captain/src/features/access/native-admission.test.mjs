@@ -4,6 +4,7 @@ import { test } from "node:test";
 import * as dsh from "@bthwani/dsh";
 import * as identity from "@bthwani/identity";
 import { IdentityClientError } from "@bthwani/identity";
+import { createNativeCaptainDispatchClient } from "../dispatch/dispatch-native-readers.ts";
 import { createNativeCaptainWalletReaders } from "../wallet/wallet-native-readers.ts";
 import { captureCaptainSession } from "./captain-session.ts";
 import { createCaptainAdmission } from "./native-admission.ts";
@@ -11,11 +12,13 @@ import { createCaptainAdmission } from "./native-admission.ts";
 const bearer = "fixture-captain";
 const customer = "fixture-customer";
 const refresh = "fixture-refresh";
+const familyId = "01234567-89ab-4def-8123-456789abcdef";
 const accessKey = "bthwani.captain.synthetic-admission.v1";
 const refreshKey = accessKey + ".refresh.v1";
 const pendingKey = accessKey + ".pending.v1";
 const bindingKey = accessKey + ".binding.v1";
 const session = { actorId: "fixture-actor", role: "captain", sessionExpiresAt: "2099-01-01T00:00:00Z" };
+const persistentSession = { ...session, familyId };
 
 function fixture(options = {}) {
   const stored = new Map(options.installed ? [[accessKey, bearer], [refreshKey, refresh]] : options.rotate ? [[accessKey, "previous-bearer"], [refreshKey, "previous-refresh"]] : []);
@@ -28,7 +31,7 @@ function fixture(options = {}) {
       async readVerifiedIdentitySession(_origin, token) {
         if (token !== customer) options.beforeOwnerRead?.(stored);
         if (token !== customer && options.ownerError) throw options.ownerError;
-        return token === customer ? { ...session, role: "customer" } : options.ownerSession?.() ?? { ...session, actorId: options.actor ?? session.actorId };
+        return token === customer ? { ...session, role: "customer" } : options.ownerSession?.() ?? { ...persistentSession, actorId: options.actor ?? session.actorId };
       },
       async admitCurrentCustomerAsCaptain() {
         calls.push("admit");
@@ -40,20 +43,21 @@ function fixture(options = {}) {
         if (options.resumeError) throw options.resumeError;
         return issued;
       },
-      async establishPersistentIdentitySession() { calls.push("enroll"); options.afterEnroll?.(); return { refreshToken: refresh, refreshExpiresAt: options.refreshExpiry ?? session.sessionExpiresAt }; },
+      async establishPersistentIdentitySession() { calls.push("enroll"); options.afterEnroll?.(); return { familyId, refreshToken: refresh, refreshExpiresAt: options.refreshExpiry ?? session.sessionExpiresAt }; },
       async revokeVerifiedIdentitySession(_origin, token, signal) {
         assert.ok(!signal.aborted);
         calls.push("revoke:" + token);
+        if (token === customer) options.afterCustomerRevocation?.(stored);
       },
       async revokePersistentIdentitySession() { calls.push("revoke-refresh"); options.afterRefreshRevocation?.(stored); },
       async readPersistentIdentityRole(_origin, previous, _refresh, role, _signal, prepare, commit) {
-        if (options.installed) return { session: { ...session }, bearer };
+        if (options.installed) return { session: { ...persistentSession }, bearer };
         assert.equal(options.rotate, true);
         assert.equal(role, "captain");
-        await prepare();
+        await prepare({ actorId: session.actorId, role: "captain", familyId });
         calls.push("rotation-dispatched");
-        assert.equal(await commit({ accessToken: bearer, refreshToken: refresh }, previous, true), true);
-        return { session: { ...session }, bearer };
+        assert.equal(await commit({ accessToken: bearer, refreshToken: refresh, familyId, actorId: session.actorId, role: "captain" }, previous, true), true);
+        return { session: { ...persistentSession }, bearer };
       },
       async issueCustomerPhoneChallenge() { return "fixture-ticket"; },
     },
@@ -105,7 +109,7 @@ test("only definitive 409 already-provisioned permits one role reentry", async (
   assert.equal(h.count("resume"), 1);
   assert.equal(h.stored.get(accessKey), bearer);
   assert.equal(h.stored.get(refreshKey), refresh);
-  assert.deepEqual(JSON.parse(h.stored.get(bindingKey)), { origin: "http://127.0.0.1:3201", actorId: session.actorId });
+  assert.deepEqual(JSON.parse(h.stored.get(bindingKey)), { origin: "http://127.0.0.1:3201", actorId: session.actorId, familyId });
   assert.equal(h.stored.has(pendingKey), false);
   assert.equal(h.count("revoke:" + customer), 1);
 });
@@ -225,6 +229,7 @@ for (const admissionStatus of [201, 409, 503]) {
     const standing = { actorId, status: "APPROVED", version: 2 };
     const eventId = "captain-standing-2";
     let notificationRead = false;
+    let enrolled = false;
     const calls = [];
     const unexpected = [];
     let phoneBody;
@@ -244,7 +249,7 @@ for (const admissionStatus of [201, 409, 503]) {
       }
       if (key === "GET /v1/sessions/current") {
         if (token === customerToken) return reply(res, 200, principal("customer"));
-        if (token === captainToken) return reply(res, 200, principal("captain"));
+        if (token === captainToken) return reply(res, 200, enrolled ? { ...principal("captain"), familyId } : principal("captain"));
       }
       if (key === "POST /v1/actors/me/captain-role" && token === customerToken) {
         return reply(res, admissionStatus, admissionStatus === 201 ? issued(captainToken) :
@@ -254,7 +259,8 @@ for (const admissionStatus of [201, 409, 503]) {
         return reply(res, 200, issued(captainToken));
       }
       if (key === "POST /v1/sessions/persistent" && token === captainToken) {
-        return reply(res, 201, { refreshToken, refreshExpiresAt: expiry });
+        enrolled = true;
+        return reply(res, 201, { familyId, refreshToken, refreshExpiresAt: expiry });
       }
       if (key === "DELETE /v1/sessions/current" && [customerToken, captainToken].includes(token)) return reply(res, 204);
       if (key === "DELETE /v1/sessions/refresh" && token === refreshToken) return reply(res, 204);
@@ -400,7 +406,7 @@ test("unidentified logout cannot revoke a refresh-only credential; entry abandon
 test("entry automatically retires an interrupted bound family without user action", async () => {
   for (const marker of [null, "refreshing", "sign-out", "owner-denied"]) {
     const h = fixture();
-    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId, familyId }));
     h.stored.set(refreshKey, refresh);
     if (marker) h.stored.set(pendingKey, marker);
     assert.deepEqual(await h.read(), { enabled: true, standingReady: true, session: null });
@@ -412,7 +418,7 @@ test("entry automatically retires an interrupted bound family without user actio
 test("entry preserves a bound interrupted family when its owner refuses or is unavailable", async () => {
   for (const error of [new IdentityClientError(409, "SESSION_CONTEXT_CHANGED"), new IdentityClientError(503, "OWNER_UNAVAILABLE")]) {
     const h = fixture({ afterRefreshRevocation() { throw error; } });
-    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+    h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId, familyId }));
     h.stored.set(refreshKey, refresh);
     h.stored.set(pendingKey, "refreshing");
     const before = [...h.stored];
@@ -529,7 +535,7 @@ test("Captain admission revalidates Identity after the DSH standing receipt", as
           return reply(res, 401, { error: "UNAUTHORIZED" });
         }
         if (afterStanding && scenario === "unavailable") return reply(res, 503, { error: "OWNER_UNAVAILABLE" });
-        return reply(res, 200, afterStanding && scenario === "foreign" ? { ...current, actorId: "foreign-captain" } : current);
+        return reply(res, 200, afterStanding && scenario === "foreign" ? { ...current, familyId, actorId: "foreign-captain" } : { ...current, familyId });
       });
       const dshOrigin = await listen(child, (req, res) => {
         if (req.method !== "GET" || req.url !== "/v1/captains/me/standing" || req.headers.authorization !== "Bearer " + token) {
@@ -539,7 +545,7 @@ test("Captain admission revalidates Identity after the DSH standing receipt", as
         return reply(res, 200, standing);
       });
       const stored = new Map([[accessKey, token], [refreshKey, grant],
-        [bindingKey, JSON.stringify({ origin: identityOrigin, actorId })]]);
+        [bindingKey, JSON.stringify({ origin: identityOrigin, actorId, familyId })]]);
       const before = [...stored];
       const api = createCaptainAdmission({
         platform: "android", identityOrigin, dshOrigin, identity, dsh,
@@ -573,7 +579,7 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
       const controller = new AbortController();
       let dispatched = false;
       let arm = false;
-      const latest = { ...session, sessionExpiresAt: new Date(now + 1000).toISOString() };
+      const latest = { ...persistentSession, sessionExpiresAt: new Date(now + 1000).toISOString() };
       const h = fixture({
         installed: true,
         standing: () => {
@@ -588,7 +594,7 @@ test("Captain owner receipt expires or cancels during asynchronous storage readb
           else controller.abort();
         },
       });
-      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId, familyId }));
       const before = [...h.stored];
       const mutation = scenario.startsWith("mutation");
       await assert.rejects(h.api.withVerifiedCaptainOwner(controller.signal, standing, { ...session }, undefined, mutation, async () => {
@@ -608,7 +614,7 @@ test("Captain bound logout narrows the refresh family and preserves unverified i
       const token = Buffer.alloc(32, 51).toString("base64url");
       const grant = Buffer.alloc(32, 52).toString("base64url");
       const actorId = "fixture-captain-bound";
-      const current = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+      const current = { actorId, role: "captain", familyId, sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
       const calls = [];
       let foreignRetired = false;
       const identityOrigin = await listen(child, (req, res) => {
@@ -621,7 +627,7 @@ test("Captain bound logout narrows the refresh family and preserves unverified i
             return reply(res, 401, { error: "UNAUTHORIZED" });
           }
           if (scenario === "foreign") {
-            if (context === "captain:" + actorId) return reply(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
+            if (context === "captain:" + actorId + ":" + familyId) return reply(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
             foreignRetired = true;
           }
           return reply(res, 204);
@@ -652,12 +658,14 @@ test("Captain bound logout narrows the refresh family and preserves unverified i
         assert.deepEqual([...stored], before);
         assert.equal(foreignRetired, false);
         assert.deepEqual(calls, [["GET", "/v1/sessions/current", null],
-          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId]]);
+          ["GET", "/v1/sessions/current", null],
+          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId + ":" + familyId]]);
       } else {
         await leave();
         assert.equal(stored.size, 0);
         assert.deepEqual(calls, [["GET", "/v1/sessions/current", null],
-          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId],
+          ["GET", "/v1/sessions/current", null],
+          ["DELETE", "/v1/sessions/refresh", "captain:" + actorId + ":" + familyId],
           ["DELETE", "/v1/sessions/current", null]]);
       }
     });
@@ -687,29 +695,33 @@ test("verified Captain admission persists actor expectation across restart and a
   const grant = Buffer.alloc(32, 82).toString("base64url");
   const next = Buffer.alloc(32, 83).toString("base64url");
   const nextGrant = Buffer.alloc(32, 84).toString("base64url");
+  const third = Buffer.alloc(32, 85).toString("base64url");
+  const thirdGrant = Buffer.alloc(32, 86).toString("base64url");
   const actorId = "fixture-captain-renewal";
-  const verified = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+  const verified = { actorId, role: "captain", familyId, sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
   const standing = { actorId, status: "APPROVED", version: 1 };
+  let active = token, activeGrant = grant;
   let expired = false;
   let rotations = 0;
   const origin = await listen(t, (req, res) => {
     if (req.method === "GET" && req.url === "/v1/sessions/current") {
-      if (req.headers.authorization === "Bearer " + token && expired) {
-        res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
-        return reply(res, 401, { error: "UNAUTHORIZED" });
-      }
-      if (req.headers.authorization === "Bearer " + (expired ? next : token)) return reply(res, 200, verified);
+      if (req.headers.authorization === "Bearer " + active && !expired) return reply(res, 200, verified);
+      res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return reply(res, 401, { error: "UNAUTHORIZED" });
     }
     if (req.method === "POST" && req.url === "/v1/sessions/refresh") {
       rotations++;
-      if (req.headers.authorization !== "Bearer " + grant || req.headers["x-session-context"] !== "captain:" + actorId) {
+      if (req.headers.authorization !== "Bearer " + activeGrant || req.headers["x-session-context"] !== "captain:" + actorId + ":" + familyId) {
         return reply(res, 409, { error: "SESSION_CONTEXT_CHANGED" });
       }
-      return reply(res, 200, { accessToken: next, refreshToken: nextGrant, sessionExpiresAt: verified.sessionExpiresAt,
+      active = rotations === 1 ? next : third;
+      activeGrant = rotations === 1 ? nextGrant : thirdGrant;
+      expired = false;
+      return reply(res, 200, { familyId, accessToken: active, refreshToken: activeGrant, sessionExpiresAt: verified.sessionExpiresAt,
         refreshExpiresAt: new Date(Date.now() + 86400000).toISOString() });
     }
     if (req.method === "GET" && req.url === "/v1/captains/me/standing" &&
-        req.headers.authorization === "Bearer " + (expired ? next : token)) return reply(res, 200, standing);
+        req.headers.authorization === "Bearer " + active) return reply(res, 200, standing);
     return reply(res, 400, { error: "INVALID_REQUEST" });
   });
   const stored = new Map([[accessKey, token], [refreshKey, grant]]);
@@ -719,44 +731,47 @@ test("verified Captain admission persists actor expectation across restart and a
     async remove(key) { stored.delete(key); },
   };
   const make = () => createCaptainAdmission({ platform: "android", identityOrigin: origin, dshOrigin: origin, identity, dsh, secureStorage });
+  // An unbound legacy pair performs one owner-verified rotation to establish family binding.
   assert.equal((await make().readCaptainAdmission(AbortSignal.timeout(5000))).session?.actorId, actorId);
+  assert.equal(rotations, 1);
   expired = true;
   const renewed = await make().readCaptainAdmission(AbortSignal.timeout(5000));
   assert.deepEqual(renewed.standing, standing);
   assert.equal(renewed.session?.actorId, actorId);
-  assert.equal(rotations, 1);
-  assert.equal(stored.get(accessKey), next);
-  assert.equal(stored.get(refreshKey), nextGrant);
+  assert.equal(rotations, 2);
+  assert.equal(stored.get(accessKey), third);
+  assert.equal(stored.get(refreshKey), thirdGrant);
   assert.equal(stored.has(pendingKey), false);
-  assert.deepEqual(JSON.parse(stored.get(bindingKey)), { origin, actorId });
+  assert.deepEqual(JSON.parse(stored.get(bindingKey)), { origin, actorId, familyId });
 
   // An expired legacy pair cannot acquire an actor from the refresh receipt.
+  expired = true;
   stored.clear();
   stored.set(accessKey, token);
   stored.set(refreshKey, grant);
   const legacy = await make().readCaptainAdmission(AbortSignal.timeout(5000));
   assert.equal(legacy.session, null);
   assert.equal(legacy.standing, undefined);
-  assert.equal(rotations, 1);
+  assert.equal(rotations, 2);
   assert.equal(stored.size, 0);
 
   // A different retained principal is refused by the owner before rotation.
-  stored.set(accessKey, token);
-  stored.set(refreshKey, grant);
-  stored.set(bindingKey, JSON.stringify({ origin, actorId: "another-captain" }));
+  stored.set(accessKey, third);
+  stored.set(refreshKey, thirdGrant);
+  stored.set(bindingKey, JSON.stringify({ origin, actorId: "another-captain", familyId }));
   await assert.rejects(make().readCaptainAdmission(AbortSignal.timeout(5000)), { code: "SESSION_CONTEXT_CHANGED" });
-  assert.equal(rotations, 2);
-  assert.equal(stored.get(accessKey), token);
-  assert.equal(stored.get(refreshKey), grant);
+  assert.equal(rotations, 3);
+  assert.equal(stored.get(accessKey), third);
+  assert.equal(stored.get(refreshKey), thirdGrant);
   assert.equal(stored.get(pendingKey), "refreshing");
 
   // Credentials from another owner are not sent to this one.
   stored.delete(pendingKey);
   stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:1", actorId }));
   await assert.rejects(make().readCaptainAdmission(AbortSignal.timeout(5000)), { code: "CAPTAIN_CONTEXT_CHANGED" });
-  assert.equal(rotations, 2);
-  assert.equal(stored.get(accessKey), token);
-  assert.equal(stored.get(refreshKey), grant);
+  assert.equal(rotations, 3);
+  assert.equal(stored.get(accessKey), third);
+  assert.equal(stored.get(refreshKey), thirdGrant);
 });
 
 test("Captain settlement rejects a replaced refresh credential even with the same actor and access bearer", async () => {
@@ -879,7 +894,7 @@ test("native Captain initial receipt expiring across standing and command settle
         if (phase === "before-dispatch") expire();
         return expected;
       } });
-      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId }));
+      h.stored.set(bindingKey, JSON.stringify({ origin: "http://127.0.0.1:3201", actorId: session.actorId, familyId }));
       const before = [...h.stored];
       await assert.rejects(h.api.withVerifiedCaptainOwner(AbortSignal.timeout(1000), expected, initiating, undefined,
         phase === "after-write", async () => {
@@ -1023,7 +1038,7 @@ test("initial Captain handoff refuses owner context replacement after persistent
 test("initial Captain handoff cannot release persistent credentials after its original receipt expires", async t => {
   let wall = Date.parse("2026-12-06T00:00:00Z");
   t.mock.method(Date, "now", () => wall);
-  const original = { ...session, sessionExpiresAt: new Date(wall + 500).toISOString() };
+  const original = { ...persistentSession, sessionExpiresAt: new Date(wall + 500).toISOString() };
   const h = fixture({
     ownerSession: () => original,
     afterStoragePut(key) { if (key === bindingKey) wall += 1000; },
@@ -1052,7 +1067,7 @@ test("initial Captain handoff rejects withdrawn DSH standing before releasing th
 test("initial Captain handoff returns only the shorter confirmed Identity lifetime", async () => {
   let enrolled = false;
   const shorter = { ...session, sessionExpiresAt: new Date(Date.now() + 60000).toISOString() };
-  const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? shorter : { ...session } });
+  const h = fixture({ afterEnroll() { enrolled = true; }, ownerSession: () => enrolled ? { ...shorter, familyId } : { ...session } });
   assert.deepEqual(await h.verify(), { state: "approved", session: shorter });
   assert.equal(h.stored.get(pendingKey), undefined);
   assert.equal(h.count("enroll"), 1);
@@ -1079,6 +1094,58 @@ test("Captain initial handoff refuses a refresh grant expired before release", a
   assert.equal(h.stored.size, 0);
 });
 
+test("Captain never presents an acknowledged family after temporary Customer cleanup invalidates its receipt", async t => {
+  for (const scenario of ["abort", "session-expiry", "refresh-expiry", "replacement"]) {
+    await t.test(scenario, async t => {
+      const start = Date.now();
+      let wall = start;
+      t.mock.method(Date, "now", () => wall);
+      const controller = new AbortController();
+      const h = fixture({
+        issuedExpiry: scenario === "session-expiry" ? new Date(start + 500).toISOString() : undefined,
+        refreshExpiry: scenario === "refresh-expiry" ? new Date(start + 500).toISOString() : undefined,
+        afterCustomerRevocation(stored) {
+          if (scenario === "abort") controller.abort();
+          else if (scenario === "replacement") stored.set(refreshKey, "replacement-refresh");
+          else wall = start + 1000;
+        },
+      });
+      await assert.rejects(h.api.verifyCaptainCode("fixture-ticket", "123456", controller.signal),
+        { code: "OPERATION_RESULT_UNKNOWN" });
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("revoke:" + bearer), 0);
+      assert.equal(h.count("revoke-refresh"), 0);
+      assert.equal(h.stored.get(accessKey), bearer);
+      assert.equal(h.stored.get(refreshKey), scenario === "replacement" ? "replacement-refresh" : refresh);
+      assert.equal(h.stored.has(pendingKey), false);
+    });
+  }
+});
+
+test("temporary Customer cleanup cannot deliver a pending application or definitive refusal into a cancelled visit", async t => {
+  for (const kind of ["pending", "refusal"]) {
+    await t.test(kind, async () => {
+      const controller = new AbortController();
+      const h = fixture({
+        standing() { throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE"); },
+        requestApplication() {
+          if (kind === "pending") return "PENDING";
+          throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE");
+        },
+        afterCustomerRevocation() { controller.abort(); },
+      });
+      await assert.rejects(h.api.verifyCaptainCode("fixture-ticket", "123456", controller.signal),
+        { code: "OPERATION_RESULT_UNKNOWN" });
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("request-application"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("admit"), 0);
+      assert.equal(h.stored.size, 0);
+    });
+  }
+});
+
 test("Captain expired presentation after acknowledged release does not revoke the installed family", async t => {
   const start = Date.now();
   let wall = start;
@@ -1087,10 +1154,107 @@ test("Captain expired presentation after acknowledged release does not revoke th
     issuedExpiry: new Date(start + 500).toISOString(),
     afterStorageRemove(name) { if (name === pendingKey) wall = start + 1000; },
   });
-  await assert.rejects(h.verify());
+  await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
   assert.equal(h.count("revoke-refresh"), 0);
   assert.equal(h.count("revoke:" + bearer), 0);
   assert.equal(h.stored.get(pendingKey), undefined);
   assert.equal(h.stored.get(accessKey), bearer);
   assert.equal(h.stored.get(refreshKey), refresh);
+});
+
+test("Captain final admission settles both owners after temporary Customer retirement", async t => {
+  for (const scenario of ["identity-denied", "identity-unavailable", "standing-denied", "shorter-lifetime"]) {
+    await t.test(scenario, async () => {
+      let retired = false;
+      const shorter = new Date(Date.now() + 60_000).toISOString();
+      const h = fixture({
+        afterCustomerRevocation() { retired = true; },
+        ownerSession() {
+          if (retired && scenario === "identity-denied") throw new IdentityClientError(401, "UNAUTHORIZED");
+          if (retired && scenario === "identity-unavailable") throw new IdentityClientError(503, "OWNER_UNAVAILABLE");
+          return retired && scenario === "shorter-lifetime" ? { ...persistentSession, sessionExpiresAt: shorter } : { ...persistentSession };
+        },
+        standing() {
+          if (retired && scenario === "standing-denied") throw new dsh.CaptainStandingError(403, "CAPTAIN_NOT_ELIGIBLE");
+          return { status: "APPROVED" };
+        },
+      });
+      if (scenario === "shorter-lifetime") {
+        assert.deepEqual(await h.verify(), { state: "approved", session: { ...session, sessionExpiresAt: shorter } });
+      } else {
+        await assert.rejects(h.verify(), { code: "OPERATION_RESULT_UNKNOWN" });
+      }
+      assert.equal(h.count("phone"), 1);
+      assert.equal(h.count("enroll"), 1);
+      assert.equal(h.count("revoke:" + customer), 1);
+      assert.equal(h.count("revoke:" + bearer), 0);
+      assert.equal(h.count("revoke-refresh"), 0);
+      assert.equal(h.stored.get(accessKey), bearer);
+      assert.equal(h.stored.get(refreshKey), refresh);
+      assert.equal(h.stored.has(pendingKey), false);
+    });
+  }
+});
+
+test("native dispatch refusal is settled only by actual DSH wire and current Captain standing and Identity", async t => {
+  const token = Buffer.alloc(32, 51).toString("base64url");
+  const refreshToken = Buffer.alloc(32, 52).toString("base64url");
+  const actorId = "fixture-dispatch-captain";
+  const principal = { actorId, role: "captain", sessionExpiresAt: new Date(Date.now() + 600000).toISOString() };
+  const standing = { actorId, status: "APPROVED", version: 2 };
+  let scenario = "conflict", dispatched = false, mutations = 0;
+  const identityOrigin = await listen(t, (req, res) => {
+    if (req.method !== "GET" || req.url !== "/v1/sessions/current" || req.headers.authorization !== "Bearer " + token) {
+      return reply(res, 400, { error: "INVALID_REQUEST" });
+    }
+    if (dispatched && scenario === "identity") {
+      res.setHeader("WWW-Authenticate", 'Bearer realm="identity"');
+      return reply(res, 401, { error: "UNAUTHORIZED" });
+    }
+    return reply(res, 200, { ...principal, familyId });
+  });
+  const dshOrigin = await listen(t, (req, res) => {
+    if (req.headers.authorization !== "Bearer " + token) return reply(res, 403, { error: "FORBIDDEN" });
+    if (req.method === "GET" && req.url === "/v1/captains/me/standing") {
+      return reply(res, 200, dispatched && scenario === "standing" ? { ...standing, version: 3 } : standing);
+    }
+    if (req.method !== "POST" || !/^\/v1\/captains\/me\/dispatch-offers\/offer-test\/(accept|decline)$/.test(req.url)) {
+      return reply(res, 400, { error: "INVALID_REQUEST" });
+    }
+    mutations++;
+    dispatched = true;
+    if (scenario === "unavailable") return reply(res, 503, { error: "OWNER_UNAVAILABLE" });
+    return reply(res, 409, { error: "DISPATCH_CONFLICT" });
+  });
+  const stored = new Map([[accessKey, token], [refreshKey, refreshToken],
+    [bindingKey, JSON.stringify({ origin: identityOrigin, actorId, familyId })]]);
+  const api = createCaptainAdmission({
+    platform: "android", identityOrigin, dshOrigin, identity, dsh,
+    secureStorage: { async get(key) { return stored.get(key) ?? null; }, async put(key, value) { stored.set(key, value); }, async remove(key) { stored.delete(key); } },
+  });
+  const client = createNativeCaptainDispatchClient(principal, undefined, api.withVerifiedCaptainOwner);
+  const signal = () => AbortSignal.timeout(8000);
+  const accept = () => client.acceptOffer(standing, "offer-test", "assign-test", "operation-test", signal());
+  const decline = () => client.declineOffer(standing, "offer-test", "operation-test", signal());
+  const settled = error => {
+    assert.equal(error.code, "DISPATCH_CONFLICT");
+    assert.ok(error.settledExpiresAt > Date.now());
+    assert.ok(error.settledExpiresAt <= Date.parse(principal.sessionExpiresAt));
+    assert.ok(dsh.settleDshOwnerRefusal(error, error.settledExpiresAt));
+    return true;
+  };
+  await assert.rejects(accept(), settled);
+  dispatched = false;
+  await assert.rejects(decline(), settled);
+  for (const change of ["standing", "identity", "unavailable"]) {
+    dispatched = false;
+    scenario = change;
+    await assert.rejects(accept(), { code: "OPERATION_RESULT_UNKNOWN" });
+  }
+  dispatched = false;
+  scenario = "conflict";
+  await assert.rejects(api.withVerifiedCaptainOwner(signal(), standing, principal, undefined, true, async () => {
+    throw new dsh.DshPublicError(409, "DISPATCH_CONFLICT");
+  }), { code: "OPERATION_RESULT_UNKNOWN" });
+  assert.equal(mutations, 5);
 });

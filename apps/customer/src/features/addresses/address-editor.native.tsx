@@ -1,10 +1,11 @@
-import { useMobileAppearance } from "@bthwani/tamagui-config/appearance";
+import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import * as Location from "expo-location";
 import * as React from "react";
-import { ActivityIndicator, Platform, Pressable, SafeAreaView, Text, View } from "react-native";
+import { ActivityIndicator, Platform, Pressable, Text, View } from "react-native";
 import MapView, { type MapPressEvent, Marker, PROVIDER_GOOGLE } from "react-native-maps";
+import { SafeAreaView } from "react-native-safe-area-context";
 
-import { type Coordinate, createAddressLocationSelection } from "./address-location-selection";
+import { type AddressLocationVisit, type Coordinate, createAddressLocationSelection } from "./address-location-selection";
 
 const SANAA_REGION = {
   latitude: 15.3694,
@@ -13,10 +14,10 @@ const SANAA_REGION = {
   longitudeDelta: 0.025,
 } as const;
 
-export default function AddressEditor({ initialPin = null, onSelect }: Readonly<{ initialPin?: Coordinate | null; onSelect?: (pin: Coordinate) => void }> = {}) {
+export default function AddressEditor({ initialPin, visit }: Readonly<{ initialPin: Coordinate | null; visit: AddressLocationVisit }>) {
   const { theme } = useMobileAppearance();
   const map = React.useRef<MapView>(null);
-  const [model] = React.useState(() => createAddressLocationSelection(initialPin));
+  const [model] = React.useState(() => createAddressLocationSelection(initialPin, visit.isCurrent));
   const selection = React.useSyncExternalStore(model.subscribe, model.getSnapshot, model.getSnapshot);
   React.useEffect(() => model.attach(), [model]);
 
@@ -87,8 +88,8 @@ export default function AddressEditor({ initialPin = null, onSelect }: Readonly<
           disabled={busy} style={{ borderWidth: 1, borderColor: theme.borderColor, backgroundColor: theme.actionSoft, padding: 15, borderRadius: 12, alignItems: "center" }}>
           {busy ? <ActivityIndicator color={theme.interactiveText} /> : <Text style={{ color: theme.interactiveText }}>استخدام موقعي الحالي</Text>}
         </Pressable>
-        {onSelect && pin ? <Pressable accessibilityRole="button" testID="address-location-confirm"
-          onPress={() => { const confirmed = model.confirm(selection); if (confirmed) onSelect(confirmed); }}
+        {pin ? <Pressable accessibilityRole="button" testID="address-location-confirm"
+          onPress={() => { const confirmed = model.confirm(selection); if (confirmed) visit.select(confirmed); }}
           style={{ minHeight: 44, padding: 12, backgroundColor: theme.actionSoft }}>
           <Text style={{ color: theme.interactiveText }}>استخدام النقطة المحددة</Text>
         </Pressable> : null}
