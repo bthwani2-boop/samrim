@@ -11,8 +11,9 @@ From Surface, reuse the admitted SSH forwarding session or start it when absent:
 This is the native SSH command in `package.json`, not a process manager. For
 Android mappings, Chrome and the on-demand Expo/Vite application commands,
 follow the [native connection procedure](infra/README.md#connection-boundaries).
-Compose owns the backend. Use the [native scoped owner procedure](infra/README.md#schema-aware-native-owner-update)
-for saved backend inputs; automatic convergence and reconnect remain open
+Compose owns the backend. Use `docker --context bthwani-lenovo compose --env-file .env.live watch`
+from `infra/` for automatic Go backend rebuilds, or see the [infrastructure runbook](infra/README.md#daily-operation)
+for explicit service updates and schema transitions.
 acceptance requirements, not provided by the SSH command.
 
 ## Pinned toolchain and verification

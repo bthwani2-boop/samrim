@@ -424,16 +424,21 @@ until the actual owner procedure and serving proof succeed.
 
 ## Daily operation
 
-From Surface, use PowerShell 7 and the one canonical Compose definition:
+From Surface (`infra/`), use PowerShell 7 and native Docker Compose:
 
 ```powershell
-$live = @('--context','bthwani-lenovo','compose','--project-name','bthwani-live',
-    '--env-file','infra/.env.live','-f','infra/compose.yaml')
-docker @live ps
-docker @live logs --tail 100 dsh
+# Automatic Go backend rebuilds on source save (Compose Watch + BuildKit):
+docker --context bthwani-lenovo compose --env-file .env.live watch
+
+# Status and logs:
+docker --context bthwani-lenovo compose --env-file .env.live ps
+docker --context bthwani-lenovo compose --env-file .env.live logs -f wlt
+
+# Explicit service rebuild (e.g. after watch interruption):
+docker --context bthwani-lenovo compose --env-file .env.live up -d --build --no-deps wlt
 ```
 
-Native SSH and ADB connections are independent of containers. During refoundation, explicitly reconcile saved backend inputs with the scoped owner procedure below; automatic source convergence remains open. Application Fast Refresh remains native. PostgreSQL and Mailpit retain their existing native restart policies. Provision missing resources only through the owner procedure. Optional profiles (phone, payment-test) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
+Native SSH (`pnpm dev`), Expo/Metro, Vite, ADB, and Chrome operate independently of Docker backend builds. PostgreSQL and Mailpit retain their existing native restart policies. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
 
 For verified empty, authorized initial provisioning only, resolve all
 profiles in memory without printing credentials, verify the live project
@@ -452,11 +457,9 @@ a baseline to recover an existing service.
 
 ### Schema-aware native owner update
 
-For backend updates during refoundation, invoke the existing service-scoped
-procedure below. The [engineering owner](../governance/engineering.md#repository-checks-and-isolated-runtime-acceptance)
-defines candidate admission, independent scheduling, source convergence and
-protected-state boundaries. Owner API healthchecks retain their native startup
-and normal intervals. Automatic convergence remains open.
+For daily Go source edits, use `docker --context bthwani-lenovo compose --env-file .env.live watch` (`action: rebuild` + BuildKit). Temporary interruption during a broken save in isolated synthetic development is expected; fixing the code and saving recovers natively.
+
+Use the explicit scoped procedure below only for schema/configuration transitions, acceptance checks, or protected shared serving updates:
 
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
@@ -523,15 +526,15 @@ revision in the same transaction.
 
 | Change | Native action |
 | --- | --- |
-| Effective service or provisioned Payment Mock build inputs | Explicit guarded Compose/BuildKit update during refoundation; owner procedure for configuration or protected transitions |
+| Go backend source (`services/*/backend`) | Native `docker compose watch` (`action: rebuild`) + BuildKit; explicit `up -d --build --no-deps <service>` after interruption |
+| Provisioned Payment Mock build inputs | Explicit scoped Compose/BuildKit update |
 | Container settings only | Reuse the image; verify candidate configuration and owner admission before scoped replacement |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
 | SQL or grants | Separate owner SQL-01 transition |
 | Base image or shared inputs | Rebuild only actual consumers |
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-Live Development is the only image-build path in the current phase. Use
-the scoped owner procedure for saved local build inputs and deliberate transitions; verify actual build inputs and image ID, then the authorized running
+Use `docker compose watch` for daily Go source edits, and the scoped owner procedure for deliberate schema/configuration transitions; verify actual build inputs and image ID, then the authorized running
 container's image/configuration and behavior. A tag mismatch alone neither
 proves outdated code nor requires a build. Do not create separate SHA-tagged
 images for development or acceptance. Git delivery and CI remain exact-candidate
@@ -600,8 +603,7 @@ their contracts become available.
 
 Payment Mock uses the same [scoped owner procedure](#schema-aware-native-owner-update)
 as the Go services for an existing configuration-matching container. Build only payment-mock, run its isolated native smoke and admit the exact candidate before replacement.
-No port, real rail, or owner database is added. Automatic source convergence
-is still open.
+No port, real rail, or owner database is added.
 
 For separately authorized initial provisioning or configuration changes,
 follow the deliberate native transition above, using Payment Mock's original

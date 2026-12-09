@@ -4,11 +4,11 @@ Use the native tools and canonical model specified by [engineering](../../govern
 
 ## Scope
 
-- Native Compose/BuildKit source convergence and exact owner admission.
-- Native SSH/ADB connections, Expo/Vite development and Chrome access.
-- Actual consumers, owner checks and delivery evidence.
+- Native `docker compose watch` (`action: rebuild`) + BuildKit for Go backend services (`identity`, `dsh`, `wlt`).
+- Native SSH/ADB connections, Expo/Metro, Vite, and Chrome access.
+- WLT owner baseline restoration and runtime admission.
 - Preserve necessary protected resources and unaffected services.
 
 ## Verification
 
-Prove the acceptance scenarios in [spec.md](spec.md) on isolated resources before live activation, then verify the actual live candidate and affected clients. The current evidence and remaining scope belong to [issue #32](https://github.com/bthwani2-boop/bthwani-work-tracking/issues/32); prior attempts remain in version history.
+Prove the acceptance scenarios in [spec.md](spec.md) directly against `bthwani-lenovo` using native Docker Compose Watch and repository checks. The current evidence and remaining scope belong to [issue #32](https://github.com/bthwani2-boop/bthwani-work-tracking/issues/32); prior attempts remain in version history.

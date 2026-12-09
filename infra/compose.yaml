@@ -48,6 +48,12 @@ services:
       context: ../services/identity
       dockerfile: backend/Dockerfile
       target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/identity/backend
+          ignore:
+            - "**/*_test.go"
     depends_on:
       postgres:
         condition: service_healthy
@@ -101,6 +107,12 @@ services:
       context: ../services/dsh
       dockerfile: backend/Dockerfile
       target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/dsh/backend
+          ignore:
+            - "**/*_test.go"
     depends_on:
       postgres:
         condition: service_healthy
@@ -151,6 +163,12 @@ services:
       context: ../services/wlt
       dockerfile: backend/Dockerfile
       target: live
+    develop:
+      watch:
+        - action: rebuild
+          path: ../services/wlt/backend
+          ignore:
+            - "**/*_test.go"
     depends_on:
       postgres:
         condition: service_healthy

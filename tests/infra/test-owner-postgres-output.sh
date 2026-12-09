@@ -27,7 +27,7 @@ validate_compose_model() {
       .image == ("bthwani/"+$name+":live") and .pull_policy == "never" and
       .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile","target":"live"} and
       .restart == "no" and
-      .develop == null and
+      .develop == {"watch":[{"action":"rebuild","exec":{"command":null},"ignore":["**/*_test.go"],"path":("../services/"+$name+"/backend")}]} and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
       (.networks | exact_keys(["api","database"])) and
@@ -335,7 +335,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.networks.database.name = "retained_database"'
     '.services.identity.image = "bthwani/identity:dev"'
     '.services.dsh.build.target = "committed"'
-    '.services.wlt.develop.watch = [{"action":"rebuild","path":"."}]'
+    'del(.services.wlt.develop)'
     '.services.identity.ports[0].published = "3201"'
     '.services.dsh.environment.DSH_DB_HOST = "retained"'
     '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'
@@ -352,6 +352,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
     '.services.dsh.develop.watch[0].path = "../services/wlt"'
     '.services.identity.develop.watch[0].action = "sync+restart"'
+    'del(.services.identity.develop.watch[0].ignore)'
     '.services.mailpit.ports[0].protocol = "udp"'
     '.secrets.postgres_admin.name = "retained_postgres_admin"'
   )
