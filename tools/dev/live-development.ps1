@@ -193,9 +193,52 @@ function Start-Forward($Ssh) {
         $info.ArgumentList.Add($arg)
     }
     $process = [Diagnostics.Process]::Start($info)
-    [pscustomobject]@{ Process = $process; ErrorRead = $process.StandardError.ReadToEndAsync() }
+    [pscustomobject]@{ Process = $process; ErrorRead = $process.StandardError.ReadToEndAsync(); Confirmed = $false }
 }
 
+# A previously admitted transport can disappear without stderr (for example
+# process termination). That is not evidence of an authorization denial.
+# Explicit security failures always win; unknown startup failures fail closed.
+function Get-ForwardExitDisposition([int]$ExitCode, [string]$Diagnostic, [bool]$Confirmed) {
+    if ($Diagnostic -match '(?i)permission denied|access denied|unauthorized|forbidden|authentication failed|host key verification failed|host identification has changed|administratively prohibited|forwarding disabled') { return 'denied' }
+    if ($ExitCode -eq 0 -or
+        $Diagnostic -match '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted' -or
+        ($Confirmed -and [string]::IsNullOrWhiteSpace($Diagnostic))) { return 'recover' }
+    return 'unclassified'
+}
+
+function New-ForwardSession {
+    [pscustomobject]@{ Owned = $null; Blocked = $false; NextAttempt = [datetime]::MinValue; State = 'not checked' }
+}
+
+function Update-ForwardSession($Session, $Processes, $Listeners, [string]$Ssh) {
+    if ($Session.Owned -and $Session.Owned.Process.HasExited) {
+        $previous = $Session.Owned
+        $disposition = Get-ForwardExitDisposition $previous.Process.ExitCode ($previous.ErrorRead.GetAwaiter().GetResult()) $previous.Confirmed
+        $previous.Process.Dispose()
+        $Session.Owned = $null
+        if ($disposition -ne 'recover') {
+            $Session.Blocked = $true
+            Write-Warning "SSH $disposition; inspect the native connection."
+        }
+        $Session.NextAttempt = if ($previous.Confirmed -and $disposition -eq 'recover') { [datetime]::UtcNow } else { [datetime]::UtcNow.AddSeconds(5) }
+    }
+    $Session.State = Get-ForwardState $Processes $Listeners $Ssh
+    if ($Session.State -eq 'ready' -and $Session.Owned -and !$Session.Owned.Process.HasExited) {
+        # Only the actual owned listener can establish recovery eligibility.
+        $bound = @($Listeners | Where-Object LocalPort -in $apiPorts)
+        if ($bound.Count -and @($bound | Where-Object OwningProcess -ne $Session.Owned.Process.Id).Count -eq 0) {
+            $Session.Owned.Confirmed = $true
+        }
+    }
+    if ($Session.State -ne 'missing' -or $Session.Owned -or $Session.Blocked -or [datetime]::UtcNow -lt $Session.NextAttempt) { return }
+    if (!$Ssh) { $Session.State = 'ssh.exe not installed'; return }
+    try { $Session.Owned = Start-Forward $Ssh }
+    catch {
+        $Session.Blocked = $true
+        $Session.State = 'native launch failed; inspect executable and configuration'
+    }
+}
 function Get-OwnerHealthReady([int]$Port) {
     try {
         # Observe only the admitted IPv4 listener's original health endpoint.
@@ -619,7 +662,7 @@ function Invoke-LiveConnections([switch]$Once) {
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
     $node = (Get-Command node.exe -ErrorAction Stop).Source
     $docker = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
-    $forward = $null
+    $forward = New-ForwardSession
     $compose = New-ComposeSession
     try {
         $reported = @{}
@@ -627,8 +670,7 @@ function Invoke-LiveConnections([switch]$Once) {
             if ($reported[$Key] -ne $Value) { Write-Host "$Key : $Value"; $reported[$Key] = $Value }
         }
         $selectedDevice = $env:ANDROID_SERIAL
-        $sshBlocked = $false
-        $nextForward = [datetime]::MinValue
+
         do {
             # Never launch into ambiguous ownership. Transient inventory errors
             # defer only this iteration; no process is killed or replaced.
@@ -662,30 +704,10 @@ function Invoke-LiveConnections([switch]$Once) {
                 $state = Get-AppState $app $processes $listeners $node
                 Report-State $app.Folder $state
             }
-            # Maintain one admitted SSH forward. Never retry a known security,
-            # authentication, host-key or otherwise unclassified denial.
-            if ($forward -and $forward.Process.HasExited) {
-                $errorText = $forward.ErrorRead.GetAwaiter().GetResult()
-                if ($errorText -match '(?i)permission denied|host key verification failed|host identification has changed|administratively prohibited|forwarding disabled' -or
-                    ($forward.Process.ExitCode -ne 0 -and $errorText -notmatch '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted')) {
-                    $sshBlocked = $true
-                    Write-Warning 'SSH blocked by a non-transient or unclassified error; inspect the native connection.'
-                }
-                $forward.Process.Dispose()
-                $forward = $null
-                $nextForward = [datetime]::UtcNow.AddSeconds(5)
-            }
-            $forwardState = Get-ForwardState $processes $listeners $ssh
+            # Maintain the one admitted native transport independently of Docker.
+            Update-ForwardSession $forward $processes $listeners $ssh
+            $forwardState = $forward.State
             Report-State 'Owner SSH' $forwardState
-            if ($forwardState -eq 'missing' -and !$forward -and !$sshBlocked -and [datetime]::UtcNow -ge $nextForward) {
-                if ($ssh) {
-                    try { $forward = Start-Forward $ssh }
-                    catch {
-                        $sshBlocked = $true
-                        Report-State 'Owner SSH startup' 'native launch failed; inspect executable and configuration'
-                    }
-                } else { Report-State 'Owner SSH startup' 'ssh.exe not installed' }
-            }
             # Observe the native Chrome task; never open or focus a work surface implicitly.
             try {
                 $browserState = Get-DevelopmentChromeObservation $browserConfig $processes $listeners $browserSession
@@ -741,7 +763,7 @@ function Invoke-LiveConnections([switch]$Once) {
         } while (!$Once)
     } finally {
         # Dispose process handles; do not stop healthy native runtimes.
-        if ($forward) { $forward.Process.Dispose() }
+        if ($forward.Owned) { $forward.Owned.Process.Dispose() }
         if ($compose.Inventory -and !$compose.Inventory.Process.HasExited) { $compose.Inventory.Process.Kill($true) }
         if ($compose.Inventory) { $compose.Inventory.Process.Dispose() }
         if ($compose.Watch) { $compose.Watch.Process.Dispose() }

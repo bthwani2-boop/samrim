@@ -93,6 +93,41 @@ test("SSH refuses ambiguous forwarding before a selected listener binds", () => 
   assert.deepEqual(result, ["conflict", "conflict", "missing"]);
 });
 
+test("native SSH recovers a confirmed silent exit but not denial or unknown startup failure", () => {
+  const result = runPowerShell(String.raw`
+    $script:state='ready'; $script:starts=0
+    function Get-ForwardState { $script:state }
+    function Start-Forward {
+      $script:starts++
+      $p=[pscustomobject]@{Id=30;HasExited=$false;ExitCode=1}
+      $p|Add-Member ScriptMethod Dispose {}
+      [pscustomobject]@{Process=$p;ErrorRead=[Threading.Tasks.Task]::FromResult('');Confirmed=$false}
+    }
+    $s=New-ForwardSession
+    $s.Owned=Start-Forward
+    $script:starts=0
+    $foreign=@(3211,3212,3213|ForEach-Object{[pscustomobject]@{LocalPort=$_;OwningProcess=31}})
+    Update-ForwardSession $s @() $foreign 'ssh.exe'
+    $foreignConfirmed=$s.Owned.Confirmed
+    $owned=@(3211,3212,3213|ForEach-Object{[pscustomobject]@{LocalPort=$_;OwningProcess=30}})
+    Update-ForwardSession $s @() $owned 'ssh.exe'
+    $confirmed=$s.Owned.Confirmed
+    $s.Owned.Process.HasExited=$true;$script:state='conflict'
+    Update-ForwardSession $s @() @() 'ssh.exe'
+    $conflictStarts=$script:starts
+    $script:state='missing'
+    Update-ForwardSession $s @() @() 'ssh.exe'
+    $restarted=$script:starts
+    $s.Owned.Process.HasExited=$true
+    Update-ForwardSession $s @() @() 'ssh.exe' 3>$null
+    $startupBlocked=$s.Blocked
+    $s=New-ForwardSession;$s.Owned=Start-Forward;$s.Owned.Confirmed=$true;$s.Owned.Process.HasExited=$true
+    $s.Owned.ErrorRead=[Threading.Tasks.Task]::FromResult('permission denied; connection reset')
+    Update-ForwardSession $s @() @() 'ssh.exe' 3>$null
+    [pscustomobject]@{foreignConfirmed=$foreignConfirmed;confirmed=$confirmed;conflictStarts=$conflictStarts;restarted=$restarted;startupBlocked=$startupBlocked;deniedBlocked=$s.Blocked;dispositions=@((Get-ForwardExitDisposition 1 '' $true),(Get-ForwardExitDisposition 1 '' $false),(Get-ForwardExitDisposition 255 'connection reset' $false),(Get-ForwardExitDisposition 255 'host key verification failed; connection reset' $true),(Get-ForwardExitDisposition 1 'unknown' $true))}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{foreignConfirmed:false,confirmed:true,conflictStarts:0,restarted:1,startupBlocked:true,deniedBlocked:true,dispositions:["recover","unclassified","recover","denied","unclassified"]});
+});
 test("Compose observation reports independent owner failure, rejects conflicts and never proposes starts", () => {
   const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $states=@(Get-ComposeObservation $rows $dir); $rows[3].State='restarting';$rows[3].Health='';$states+=Get-ComposeObservation $rows $dir; $rows[3].State='exited';$rows[3].ExitCode=1;$states+=Get-ComposeObservation $rows $dir; $rows[3].ExitCode=0;$states+=Get-ComposeObservation $rows $dir; $states+=Get-ComposeObservation @($rows|Where-Object Service -ne 'wlt') $dir; $states+=Get-ComposeObservation ($rows+@($rows[0])) $dir; $states+=Get-ComposeObservation $rows 'C:\foreign'; ConvertTo-Json -InputObject $states -Compress`);
   const prefix = "postgres=healthy; identity=healthy; dsh=healthy; wlt=";
