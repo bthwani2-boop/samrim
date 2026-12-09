@@ -158,7 +158,7 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes existing containers and admits one native Tilt scheduler for saved local changes and initial reconciliation of existing configuration-matching services. It does not start unchanged refused images, create missing containers or modify data. A confirmed transport loss of its own scheduler requires native readback before re-admission; a known authorization denial stops recovery. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. The connection integration does not query, build, create, replace or supervise Docker resources. Owner admission and scoped transitions follow the independent native procedure below; coordinate actual backend writers before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -438,13 +438,7 @@ docker @live ps
 docker @live logs --tail 100 dsh
 ```
 
-The daily `pnpm dev` entrypoint maintains connections, observes containers
-and admits one native Tilt scheduler. Saving an effective backend or provisioned
-Payment Mock build input rebuilds the affected service automatically; application
-Fast Refresh remains native. PostgreSQL and Mailpit recover through their existing
-native restart policies. Provision missing resources only through the owner
-procedure. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI,
-graph or CI prerequisite for ordinary local development.
+The daily connection entrypoint maintains native SSH and ADB connections independently of containers. During refoundation, explicitly reconcile saved backend inputs with the scoped owner procedure below; automatic source convergence remains open. Application Fast Refresh remains native. PostgreSQL and Mailpit retain their existing native restart policies. Provision missing resources only through the owner procedure. Optional profiles (phone, payment-test) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
 
 For verified empty, authorized initial provisioning only, resolve all
 profiles in memory without printing credentials, verify the live project
@@ -463,38 +457,9 @@ a baseline to recover an existing service.
 
 ### Schema-aware native owner update
 
-For ordinary saved source changes in the authorized synthetic live project,
-use the existing Surface entrypoint:
+During refoundation, the daily connection command has no container lifecycle. Invoke the scoped owner procedure explicitly for an affected existing service. It builds with native Compose/BuildKit and verifies the changed candidate through the original owner before replacing the serving container. An invalid build or owner admission failure leaves the previous serving container untouched.
 
-    pnpm dev
-
-Install the official Windows x86_64 Tilt release admitted by [Tiltfile](Tiltfile)
-in the user tool path and verify its official release checksum before running.
-The entrypoint owns exactly one Tilt process; never start a separate Tilt
-or Compose Watch on this project. The native Tiltfile derives source-built
-resources and file dependencies from the canonical Compose build contexts
-and their Docker ignore rules. Tilt schedules the existing scoped owner
-command serially, with initial reconciliation and source-triggered updates.
-It does not run a second Compose lifecycle, load private environment values
-into its configuration, prune images, provision Kubernetes or publish ports.
-An invalid build or owner admission failure leaves the previous serving
-container untouched; independent admitted resources continue.
-Owner API healthchecks use native one-second startup probes within the
-five-second startup period, retaining the ten-second normal interval and
-requiring a successful original health probe. An identical
-healthy platform manifest does not cause a replacement. A refused unchanged
-image is not restarted. A confirmed transient loss of the owned scheduler
-requires fresh native readback; a known denial stops recovery.
-
-Only existing configuration-matching resources are selected at session
-admission. The owner command rechecks exact configuration, actual resource
-identity and healthy dependencies at the mutation boundaries. Missing or
-configuration-diverged resources require explicit owner reconciliation, not
-implicit creation. Pause the owned session and coordinate the actual writer
-before deliberate schema, storage or configuration transitions. A source
-save never authorizes database mutation. Follow SQL-01 and the scoped
-procedure below, preserving unaffected resources.
-
+Owner API healthchecks retain their native startup and normal intervals. An identical healthy platform manifest does not cause replacement; a refused unchanged image is not restarted. The explicit procedure checks actual writer identity, current configuration, resource identity and healthy dependencies at mutation boundaries. Missing or configuration-diverged resources require explicit owner reconciliation, not implicit creation. Coordinate conflicting backend writers before deliberate schema, storage or configuration transitions, without stopping independent connections. A source save never authorizes database mutation. Follow SQL-01, preserving unaffected resources. Automatic convergence and independent scheduling remain open under the engineering owner.
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
 private configuration (without printing secrets), storage identities, required
@@ -506,21 +471,21 @@ serving credentials, no published ports, no dependencies started and automatic
 one-shot cleanup. These checks do not perform bootstrap or business writes.
 
 For a source-only reconciliation with the existing configuration unchanged,
-use the single scoped source-update command after coordinating and pausing
-the shared live-development writer:
+use the single scoped source-update command after coordinating conflicting backend writers:
 
     pwsh -NoProfile -File tools/dev/update-owner.ps1 -Service wlt
 
 The command supports identity, dsh, wlt and the already provisioned
 payment-mock. Add -Inspect to read existing container, dependency and
 platform-manifest admission without mutation. For an update, the command
-uses native Compose BuildKit, skips replacement when the current platform
+reads the service-filtered native Compose model for its image and dependency
+closure (without displaying environment values), uses native Compose BuildKit,
+and skips replacement when the current platform
 manifest is identical, admits a changed candidate through the existing owner
 database verification or isolated Payment Mock smoke, and checks the exact
 candidate and existing resource identity before scoped replacement. It
 refuses absent resources, configuration drift, conflicting writers and
-unhealthy dependencies. It does not automate protected transitions or run a
-second watcher.
+unhealthy dependencies. It does not automate protected transitions or run a watcher.
 
 For a deliberate, separately authorized configuration or storage transition,
 apply the owner-specific native procedure to the exact authorized candidate
@@ -571,7 +536,7 @@ revision in the same transaction.
 
 | Change | Native action |
 | --- | --- |
-| Effective service or provisioned Payment Mock build inputs | Native Tilt scheduling and guarded Compose/BuildKit update; explicit owner procedure for configuration or protected transitions |
+| Effective service or provisioned Payment Mock build inputs | Explicit guarded Compose/BuildKit update during refoundation; owner procedure for configuration or protected transitions |
 | Container settings only | Reuse the image; verify candidate configuration and owner admission before scoped replacement |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
 | SQL or grants | Separate owner SQL-01 transition |
@@ -579,7 +544,7 @@ revision in the same transaction.
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
 Live Development is the only image-build path in the current phase. Use
-native Tilt scheduling for ordinary saved local build inputs or the scoped admission above for deliberate transitions; verify actual build inputs and image ID, then the authorized running
+the scoped owner procedure for saved local build inputs and deliberate transitions; verify actual build inputs and image ID, then the authorized running
 container's image/configuration and behavior. A tag mismatch alone neither
 proves outdated code nor requires a build. Do not create separate SHA-tagged
 images for development or acceptance. Git delivery and CI remain exact-candidate

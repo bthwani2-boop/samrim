@@ -2,7 +2,7 @@
 param([switch]$Once)
 
 # Native tools own application execution on demand. This file maintains shared connections,
-# observes existing backend containers and application ownership, and admits the native Tilt scheduler.
+# observes native application and browser ownership. Container lifecycle is independent.
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $false
 $root = [IO.Path]::GetFullPath((Join-Path $PSScriptRoot '../..'))
@@ -305,326 +305,6 @@ function Get-DevelopmentChromeObservation($Config, $Processes, $Listeners, [int]
     return 'CDP ready; open owned pages on demand'
 }
 
-function Get-ComposeArguments {
-    '--context'; 'bthwani-lenovo'; 'compose'; '--project-name'; 'bthwani-live'
-    '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
-}
-
-function Get-ComposeObservation($Rows, [string]$Directory) {
-    $required = @('postgres','identity','dsh','wlt')
-    $optional = @('mailpit','payment-mock')
-    $rows = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
-    foreach ($row in $rows) {
-        if ($row.Project -cne 'bthwani-live' -or $row.Service -cnotin ($required + $optional) -or
-            $row.Name -cne "bthwani-live-$($row.Service)-1" -or
-            "com.docker.compose.project.working_dir=$Directory" -notin ($row.Labels -split ',') -or
-            'com.docker.compose.oneoff=False' -notin ($row.Labels -split ',') -or
-            @($rows | Where-Object Service -ceq $row.Service).Count -ne 1) {
-            return 'conflicting native Compose inventory'
-        }
-    }
-    $states = foreach ($service in ($required + $optional)) {
-        $row = $rows | Where-Object Service -ceq $service
-        $state = if (!$row) {
-            if ($service -cin $required) { 'missing; explicit owner procedure required' } else { 'not provisioned' }
-        } elseif ($row.State -eq 'running' -and $row.Health -eq 'healthy') { 'healthy' }
-        elseif ($row.State -eq 'running' -and $row.Health -eq 'starting') { 'starting' }
-        elseif ($row.State -eq 'running' -and !$row.Health -and $service -cin $optional) { 'running' }
-        elseif ($row.State -eq 'restarting') { 'restarting; explicit diagnosis required' }
-        elseif ($row.State -eq 'exited') { "exited ($($row.ExitCode)); explicit owner procedure required" }
-        else { 'not ready; explicit diagnosis required' }
-        "$service=$state"
-    }
-    return ($states -join '; ')
-}
-
-function Get-NativeDockerFailure([string]$Message) {
-    if ($Message -match '(?i)permission denied|access denied|unauthorized|forbidden|authentication required|host key verification failed|host identification has changed|administratively prohibited') { return 'denied' }
-    if ($Message -match '(?i)timed out|connection refused|connection reset|connection closed|broken pipe|network is unreachable|no route to host|connection aborted|unexpected EOF') { return 'transport' }
-    return 'other'
-}
-
-function Get-ComposeConfigHashes([string]$Output) {
-    $hashes = @{}
-    foreach ($line in ($Output -split '\r?\n' | Where-Object { $_.Trim() })) {
-        if ($line -cnotmatch '^([a-z-]+)\s+([a-f0-9]{64})$' -or $hashes.ContainsKey($Matches[1])) {
-            throw 'Invalid native Compose configuration hash inventory'
-        }
-        $hashes[$Matches[1]] = $Matches[2]
-    }
-    if (@('postgres','identity','dsh','wlt','mailpit','payment-mock' | Where-Object { !$hashes.ContainsKey($_) }).Count -or $hashes.Count -ne 6) {
-        throw 'Incomplete native Compose configuration hash inventory'
-    }
-    return $hashes
-}
-
-function Test-ComposeRowHash($Row, $Hashes) {
-    return $Row -and $Hashes.ContainsKey($Row.Service) -and
-        "com.docker.compose.config-hash=$($Hashes[$Row.Service])" -cin ($Row.Labels -split ',')
-}
-
-function Test-NativeComposeMutation($Processes) {
-    return @($Processes | Where-Object {
-        $_.Name -in 'docker.exe','docker-compose.exe' -and
-        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
-        $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create|run|update)(?:\s|$)'
-    }).Count -gt 0
-}
-
-# The single native scheduler owns saved source events and initial catch-up.
-# Compose remains the effective configuration, build and container engine.
-function Get-TiltArguments([string[]]$Services) {
-    'up'; '--file'; (Join-Path $root 'infra/Tiltfile')
-    '--host'; '127.0.0.1'; '--port'; '0'; '--stream=true'; '--port-forwards=false'
-    '--'; $Services
-}
-
-function Test-LegacyComposeWatch($Processes) {
-    return @($Processes | Where-Object {
-        $_.Name -in 'docker.exe','docker-compose.exe' -and
-        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
-        $_.CommandLine -match '(?:^|\s)(?:watch|--watch)(?:\s|$)'
-    }).Count -gt 0
-}
-
-function Read-TiltInvocation($Process, [string]$Tilt, [int]$LauncherPid) {
-    if (!$Process -or !$Tilt -or $Process.Name -ine 'tilt.exe' -or
-        $Process.ExecutablePath -ine $Tilt -or $Process.ParentProcessId -ne $LauncherPid) { return }
-    $file = [regex]::Escape((Join-Path $root 'infra/Tiltfile'))
-    $pattern = '^(?:"[^"]+"|\S+)\s+up --file (?:"'+$file+'"|'+$file+') --host 127\.0\.0\.1 --port 0 --stream=true --port-forwards=false -- (?<services>[a-z-]+(?: [a-z-]+)*)$'
-    $match = [regex]::Match([string]$Process.CommandLine, $pattern)
-    if (!$match.Success) { return }
-    $services = @($match.Groups['services'].Value -split ' ')
-    if (@($services | Where-Object { $_ -cnotin 'identity','dsh','wlt','payment-mock' }).Count -or
-        @($services | Select-Object -Unique).Count -ne $services.Count) { return }
-    $services
-}
-
-function Get-TiltSessionState($Processes, [string]$Tilt, [int]$LauncherPid, [int]$OwnedPid) {
-    if (Test-LegacyComposeWatch $Processes) { return 'conflict' }
-    $related = @($Processes | Where-Object Name -ieq 'tilt.exe')
-    if (!$related.Count) { return 'missing' }
-    if ($related.Count -ne 1 -or !$OwnedPid -or $related[0].ProcessId -ne $OwnedPid -or
-        !@(Read-TiltInvocation $related[0] $Tilt $LauncherPid).Count) { return 'conflict' }
-    return 'owned'
-}
-
-function Test-ScheduledOwnerAncestry($Processes, [string]$Tilt, [string]$Pwsh, [int]$WorkerPid, [string]$Service) {
-    if (Test-LegacyComposeWatch $Processes) { return $false }
-    $tilts = @($Processes | Where-Object Name -ieq 'tilt.exe')
-    if ($tilts.Count -ne 1) { return $false }
-    $scheduler = $tilts[0]
-    $launchers = @($Processes | Where-Object ProcessId -eq $scheduler.ParentProcessId)
-    if ($launchers.Count -ne 1) { return $false }
-    $launcher = $launchers[0]
-    if ($launcher.Name -ine 'pwsh.exe' -or $launcher.ExecutablePath -ine $Pwsh -or
-        $launcher.CommandLine -cnotmatch '^(?:"[^"]+"|\S+)\s+-NoProfile -File tools[\\/]dev[\\/]live-development\.ps1$' -or
-        $Service -cnotin @(Read-TiltInvocation $scheduler $Tilt $launcher.ProcessId)) { return $false }
-    $seen = @{}
-    $id = $WorkerPid
-    while ($id -gt 0 -and !$seen.ContainsKey($id)) {
-        if ($id -eq $scheduler.ProcessId) { return $true }
-        $seen[$id] = $true
-        $rows = @($Processes | Where-Object ProcessId -eq $id)
-        if ($rows.Count -ne 1) { return $false }
-        $id = $rows[0].ParentProcessId
-    }
-    return $false
-}
-
-function Start-NativeDevelopmentProcess([string]$Executable, [string[]]$Arguments, [switch]$Stream, [hashtable]$Environment = @{}) {
-    $info = [Diagnostics.ProcessStartInfo]::new($Executable)
-    $info.WorkingDirectory = $root
-    $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = $true
-    $info.RedirectStandardError = $true
-    foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
-    foreach ($key in $Environment.Keys) { $info.Environment[$key] = $Environment[$key] }
-    $process = [Diagnostics.Process]::Start($info)
-    [pscustomobject]@{
-        Process = $process; Since = [datetime]::UtcNow
-        Output = $(if ($Stream) { $process.StandardOutput.ReadLineAsync() } else { $process.StandardOutput.ReadToEndAsync() })
-        ErrorRead = $(if ($Stream) { $process.StandardError.ReadLineAsync() } else { $process.StandardError.ReadToEndAsync() })
-        Failure = ''; Enabled = $false
-    }
-}
-
-function Read-NativeSchedulerDiagnostics($Scheduler) {
-    foreach ($stream in 'Output','ErrorRead') {
-        if (!$Scheduler.$stream) { continue }
-        $reader = if ($stream -eq 'Output') { $Scheduler.Process.StandardOutput } else { $Scheduler.Process.StandardError }
-        while ($Scheduler.$stream -and $Scheduler.$stream.IsCompleted) {
-            $line = $Scheduler.$stream.GetAwaiter().GetResult()
-            if ($null -eq $line) { $Scheduler.$stream = $null; break }
-            if ($line -match '^Successfully loaded Tiltfile(?:\s|\()') { $Scheduler.Enabled = $true }
-            $kind = Get-NativeDockerFailure $line
-            if ($kind -eq 'denied' -or ($kind -eq 'transport' -and $Scheduler.Failure -ne 'denied')) {
-                $Scheduler.Failure = $kind
-            }
-            if ($stream -eq 'Output') { [Console]::Out.WriteLine($line) }
-            else { [Console]::Error.WriteLine($line) }
-            $Scheduler.$stream = $reader.ReadLineAsync()
-        }
-    }
-}
-
-function Get-TiltServices($Rows, $Hashes) {
-    foreach ($service in 'identity','dsh','wlt','payment-mock') {
-        $row = @($Rows | Where-Object {
-            $_.Service -ceq $service -and 'com.docker.compose.oneoff=False' -cin ($_.Labels -split ',')
-        })
-        if ($row.Count -eq 1 -and $row[0].ID -cmatch '^[a-f0-9]{64}$' -and
-            $row[0].State -cin 'running','exited' -and (Test-ComposeRowHash $row[0] $Hashes)) { $service }
-    }
-}
-
-function Test-OwnerUpdateInFlight($Processes) {
-    return @($Processes | Where-Object {
-        $_.Name -ieq 'pwsh.exe' -and $_.CommandLine -match '(?i)tools[\\/]dev[\\/]update-owner\.ps1'
-    }).Count -gt 0
-}
-
-function New-ComposeSession {
-    [pscustomobject]@{
-        Inventory = $null; InventoryKind = $null; Rows = @()
-        Scheduler = $null; Recover = $false; CanLaunch = $true
-        NextProbe = [datetime]::MinValue; Blocked = $false; State = 'not checked'
-    }
-}
-
-function Update-ComposeSession($Session, $Processes, [string]$Docker, [string]$Tilt) {
-    if (!$Docker -or !(Test-Path -LiteralPath (Join-Path $root 'infra/.env.live') -PathType Leaf)) {
-        $Session.State = 'Docker CLI or private live configuration unavailable'; return
-    }
-    if ($Session.Scheduler) {
-        $scheduler = $Session.Scheduler
-        Read-NativeSchedulerDiagnostics $scheduler
-        if ($scheduler.Failure -eq 'denied') {
-            $Session.Blocked = $true
-            $Session.State = 'Native scheduler reported an authorization denial; inspect original CLI'
-            if (!$scheduler.Process.HasExited) { $scheduler.Process.Kill($true) }
-        } elseif ($scheduler.Failure -eq 'transport') { $Session.Recover = $true }
-        if ($scheduler.Process.HasExited -and !$scheduler.ErrorRead -and !$scheduler.Output) {
-            $code = $scheduler.Process.ExitCode
-            $established = $scheduler.Enabled
-            $transient = $Session.Recover -or $scheduler.Failure -eq 'transport'
-            $scheduler.Process.Dispose(); $Session.Scheduler = $null
-            if ($Session.Blocked) { return }
-            if (!$established -and !$transient -and $code -ne 0) {
-                $Session.Blocked = $true
-                $Session.State = 'Native Tilt startup rejected; inspect original CLI'; return
-            }
-            $Session.Recover = $false
-            $Session.NextProbe = if ($established) { [datetime]::UtcNow } else { [datetime]::UtcNow.AddSeconds(5) }
-            $Session.State = 'Owned scheduler exited; fresh inventory required'
-        }
-    }
-    if ($Session.Blocked) { return }
-    if ($Session.Inventory) {
-        $job = $Session.Inventory
-        $kind = $Session.InventoryKind
-        if (!$job.Process.HasExited) {
-            if (([datetime]::UtcNow - $job.Since).TotalSeconds -lt 15) { return }
-            $job.Process.Kill($true); $job.Process.Dispose()
-            $Session.Inventory = $null; $Session.InventoryKind = $null
-            $Session.State = 'Docker observation timed out'
-            $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15); return
-        }
-        $code = $job.Process.ExitCode
-        $output = $job.Output.GetAwaiter().GetResult()
-        $errorText = $job.ErrorRead.GetAwaiter().GetResult()
-        $job.Process.Dispose(); $Session.Inventory = $null; $Session.InventoryKind = $null
-        $Session.NextProbe = [datetime]::UtcNow.AddSeconds(15)
-        if ($code -ne 0) {
-            $failure = Get-NativeDockerFailure $errorText
-            $Session.State = 'Docker observation unavailable; no mutation'
-            if ($failure -eq 'denied') {
-                $Session.Blocked = $true; $Session.State = 'Docker authorization denied; inspect native CLI'
-                if ($Session.Scheduler -and !$Session.Scheduler.Process.HasExited) { $Session.Scheduler.Process.Kill($true) }
-            } elseif ($failure -eq 'transport' -and $Session.Scheduler) { $Session.Recover = $true }
-            return
-        }
-        $ownedPid = if ($Session.Scheduler -and !$Session.Scheduler.Process.HasExited) { $Session.Scheduler.Process.Id } else { 0 }
-        $state = Get-TiltSessionState $Processes $Tilt $PID $ownedPid
-        if ($kind -ceq 'containers') {
-            try {
-                $rows = @(($output -split '\r?\n') | Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
-                $Session.State = Get-ComposeObservation $rows (Join-Path $root 'infra')
-            } catch { $Session.State = 'Invalid native Compose inventory; no mutation'; return }
-            if ($Session.State -eq 'conflicting native Compose inventory') { return }
-            $Session.State += "; Tilt $state"
-            if ($state -eq 'owned') {
-                if (!$Session.Scheduler.Enabled) { $Session.State += '; initializing' }
-                if ($Session.Recover -and !(Test-NativeComposeMutation $Processes) -and
-                    !(Test-OwnerUpdateInFlight $Processes)) {
-                    # Only an admitted native readback after transport loss
-                    # authorizes recovery of our own idle scheduler.
-                    $Session.Scheduler.Process.Kill($true)
-                    $Session.State += '; recovering owned scheduler after transport loss'
-                }
-                return
-            }
-            if ($state -ne 'missing' -or !$Session.CanLaunch -or $Session.Scheduler -or
-                !$Tilt -or (Test-NativeComposeMutation $Processes) -or (Test-OwnerUpdateInFlight $Processes)) { return }
-            $Session.Rows = $rows
-            $Session.Inventory = Start-NativeDevelopmentProcess $Docker ((Get-ComposeArguments) + @('--profile','*','config','--hash','*'))
-            $Session.InventoryKind = 'config'; return
-        }
-        if ($kind -ceq 'config') {
-            try { $services = @(Get-TiltServices $Session.Rows (Get-ComposeConfigHashes $output)) }
-            catch { $Session.State += '; configuration unverified; no mutation'; return }
-            if (!$services.Count) { $Session.State += '; no admitted source-built services'; return }
-            if ($state -ne 'missing' -or !$Session.CanLaunch -or !$Tilt -or
-                (Test-NativeComposeMutation $Processes) -or (Test-OwnerUpdateInFlight $Processes)) { return }
-            $Session.Scheduler = Start-NativeDevelopmentProcess $Tilt (Get-TiltArguments $services) -Stream -Environment @{
-                DOCKER_CONTEXT='bthwani-lenovo'; DOCKER_HOST='ssh://bthwani-docker'
-            }
-            $Session.State += "; starting native Tilt ($($services -join ', '))"
-            return
-        }
-        $Session.State = 'Invalid native observation sequence; no mutation'; return
-    }
-    if ([datetime]::UtcNow -ge $Session.NextProbe) {
-        $Session.Inventory = Start-NativeDevelopmentProcess $Docker ((Get-ComposeArguments) + @('--profile','*','ps','--all','--no-trunc','--format','json'))
-        $Session.InventoryKind = 'containers'
-    }
-}
-
-# Complete fast native inventory phases in one bounded maintenance pass,
-# rather than waiting a full app/device cycle between every CLI response.
-# A slow remote command remains asynchronous; it cannot monopolize the loop.
-function Invoke-ComposeMaintenance($Session, $Processes, [string]$Docker, [string]$Tilt) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    $budgetMs = 3000
-    do {
-        Update-ComposeSession $Session $Processes $Docker $Tilt
-        if (!$Session.Inventory -or $Session.Blocked) { return }
-        $remaining = $budgetMs - $clock.ElapsedMilliseconds
-        if ($remaining -le 0 -or !$Session.Inventory.Process.WaitForExit([int]$remaining)) { return }
-        # Fresh process ownership at each completed native phase; no cached
-        # inventory grants permission to start a mutating command.
-        $Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-    } while ($clock.ElapsedMilliseconds -lt $budgetMs)
-}
-
-# Drain native scheduler pipes while idle, waking immediately on termination or
-# denial instead of delaying recovery or filling a child's output buffers.
-function Wait-LiveConnections($Compose) {
-    $clock = [Diagnostics.Stopwatch]::StartNew()
-    do {
-        $remaining = [int][Math]::Max(0, 5000 - $clock.ElapsedMilliseconds)
-        if ($remaining -le 0) { return }
-        $scheduler = $Compose.Scheduler
-        if (!$scheduler) { Start-Sleep -Milliseconds $remaining; return }
-        Read-NativeSchedulerDiagnostics $scheduler
-        if ($scheduler.Process.HasExited -or $scheduler.Failure -eq 'denied') { return }
-        $tasks = @($scheduler.Output, $scheduler.ErrorRead | Where-Object { $_ })
-        if (!$tasks.Count) { Start-Sleep -Milliseconds $remaining; return }
-        $remaining = [int][Math]::Max(0, 5000 - $clock.ElapsedMilliseconds)
-        if ($remaining -le 0) { return }
-        $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$tasks, $remaining)
-    } while ($true)
-}
 function Invoke-LiveConnections([switch]$Once) {
     $apps = @(Get-AppDefinitions)
     $mobileApps = @($apps | Where-Object Mobile)
@@ -636,11 +316,7 @@ function Invoke-LiveConnections([switch]$Once) {
     $adb = (Get-Command adb.exe -ErrorAction SilentlyContinue).Source
     $ssh = (Get-Command ssh.exe -ErrorAction SilentlyContinue).Source
     $node = (Get-Command node.exe -ErrorAction Stop).Source
-    $docker = (Get-Command docker.exe -ErrorAction SilentlyContinue).Source
-    $tilt = (Get-Command tilt.exe -ErrorAction SilentlyContinue).Source
     $forward = New-ForwardSession
-    $compose = New-ComposeSession
-    $compose.CanLaunch = !$Once
     try {
         $reported = @{}
         function Report-State($Key, $Value) {
@@ -660,21 +336,13 @@ function Invoke-LiveConnections([switch]$Once) {
                 Start-Sleep -Seconds 5
                 continue
             }
-            # Docker needs native process ownership, not application sockets,
-            # Chrome, API health or ADB. Keep their observation independent.
-            try {
-                Invoke-ComposeMaintenance $compose $processes $docker $tilt
-                Report-State 'Docker' $compose.State
-            } catch {
-                Report-State 'Docker' 'native integration failed; no new mutation'
-            }
             try {
                 $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -in $allPorts)
                 Report-State 'Local listener inventory' 'available'
             } catch {
                 Report-State 'Local listener inventory' 'unavailable; no listener-dependent writes'
                 if ($Once) { throw }
-                Wait-LiveConnections $compose
+                Start-Sleep -Seconds 5
                 continue
             }
             foreach ($app in $apps) {
@@ -696,7 +364,7 @@ function Invoke-LiveConnections([switch]$Once) {
                 Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
             }
             # Run Android maintenance last; failures must not delay this pass's
-            # independent Compose or owner health work.
+            # independent owner health work.
             if ($adb) {
                 try {
                     $adbClock = [Diagnostics.Stopwatch]::StartNew()
@@ -736,23 +404,17 @@ function Invoke-LiveConnections([switch]$Once) {
                     }
                 } catch { Report-State 'Android' 'ADB maintenance unavailable; inspect the native client' }
             } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
-            if (!$Once) { Wait-LiveConnections $compose }
+            if (!$Once) { Start-Sleep -Seconds 5 }
         } while (!$Once)
     } finally {
         # Dispose process handles; do not stop healthy native runtimes.
         if ($forward.Owned) { $forward.Owned.Process.Dispose() }
-        if ($compose.Inventory -and !$compose.Inventory.Process.HasExited) { $compose.Inventory.Process.Kill($true) }
-        if ($compose.Inventory) { $compose.Inventory.Process.Dispose() }
-        if ($compose.Scheduler) {
-            if (!$compose.Scheduler.Process.HasExited) { $compose.Scheduler.Process.Kill($true) }
-            $compose.Scheduler.Process.Dispose()
-        }
     }
 }
 
 function Start-LiveDevelopment([switch]$Once) {
     if (!$IsWindows) { throw 'The daily connected-device development environment is on Surface (Windows).' }
-    $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
+    $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceConnections')
     $acquired = $false
     try {
         try { $acquired = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $acquired = $true }

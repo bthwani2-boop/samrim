@@ -1,14 +1,10 @@
 # Implementation tasks
 
-- [x] Prove native Compose initial-build and future-only reconciliation gaps.
-- [x] Evaluate native Tilt replacement on isolated services and local resource scheduling.
-- [x] Establish guarded scoped native Compose update and source-only owner admission.
-- [x] Replace scheduler lifecycle and derive native Tilt file dependencies from Compose/Docker ignore.
-- [x] Prove native Tiltfile filtering with isolated source fixtures and test process/admission logic.
-- [x] Verify final native model and configuration-only cutover for admitted healthy services.
-- [ ] Publish exact source through the authorized upstream range.
-- [x] Establish actual legacy writer handoff and live Identity missed-save recovery and source restoration.
-- [ ] Complete all applicable service-specific live update, refusal, transport and performance proofs; WLT requires owner reconciliation.
-- [ ] Reconcile final scope evidence and remaining platform, transport or protected-owner acceptance in issue #32.
+- [ ] Complete source separation, retirement and native affected checks.
+- [ ] Verify exact live owner readback and connection independence without protected state changes.
+- [ ] Prove a native automatic solution for initial reconciliation, saved inputs, missed changes and independent resources without a second engine.
+- [ ] Prove candidate admission/refusal and actual service-specific recovery, behavior and performance. WLT requires separate owner reconciliation.
+- [ ] Verify affected platform connections and behavior.
+- [ ] Publish the exact authorized candidate and reconcile outstanding evidence in issue #32.
 
-Acceptance is governed by the canonical engineering owner; these tasks do not override it.
+Acceptance remains governed by the canonical engineering owner. Earlier scheduler-specific results remain historical evidence in Git, not current acceptance.

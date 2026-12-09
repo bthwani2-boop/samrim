@@ -129,7 +129,7 @@ test("native SSH recovers a confirmed silent exit but not denial or unknown star
   assert.deepEqual(result,{foreignConfirmed:false,confirmed:true,conflictStarts:0,restarted:1,startupBlocked:true,deniedBlocked:true,dispositions:["recover","unclassified","recover","denied","unclassified"]});
 });
 test("Compose observation reports independent owner failure, rejects conflicts and never proposes starts", () => {
-  const result = runPowerShell(String.raw`$dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $states=@(Get-ComposeObservation $rows $dir); $rows[3].State='restarting';$rows[3].Health='';$states+=Get-ComposeObservation $rows $dir; $rows[3].State='exited';$rows[3].ExitCode=1;$states+=Get-ComposeObservation $rows $dir; $rows[3].ExitCode=0;$states+=Get-ComposeObservation $rows $dir; $states+=Get-ComposeObservation @($rows|Where-Object Service -ne 'wlt') $dir; $states+=Get-ComposeObservation ($rows+@($rows[0])) $dir; $states+=Get-ComposeObservation $rows 'C:\foreign'; ConvertTo-Json -InputObject $states -Compress`);
+  const result = runPowerShell(String.raw`. (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity; $dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $states=@(Get-ComposeObservation $rows $dir); $rows[3].State='restarting';$rows[3].Health='';$states+=Get-ComposeObservation $rows $dir; $rows[3].State='exited';$rows[3].ExitCode=1;$states+=Get-ComposeObservation $rows $dir; $rows[3].ExitCode=0;$states+=Get-ComposeObservation $rows $dir; $states+=Get-ComposeObservation @($rows|Where-Object Service -ne 'wlt') $dir; $states+=Get-ComposeObservation ($rows+@($rows[0])) $dir; $states+=Get-ComposeObservation $rows 'C:\foreign'; ConvertTo-Json -InputObject $states -Compress`);
   const prefix = "postgres=healthy; identity=healthy; dsh=healthy; wlt=";
   const suffix = "; mailpit=healthy; payment-mock=not provisioned";
   assert.deepEqual(result, [
@@ -142,155 +142,11 @@ test("Compose observation reports independent owner failure, rejects conflicts a
   ]);
 });
 
-test("native Tilt admits only the owned exact invocation and scheduled resource ancestry", () => {
-  const result = runPowerShell(String.raw`
-    $tilt='C:\Native\tilt.exe';$pwsh='C:\Native\pwsh.exe'
-    $tail=(Get-TiltArguments @('identity','payment-mock'))-join ' '
-    $launcher=[pscustomobject]@{Name='pwsh.exe';ExecutablePath=$pwsh;ProcessId=10;CommandLine='pwsh -NoProfile -File tools/dev/live-development.ps1'}
-    $scheduler=[pscustomobject]@{Name='tilt.exe';ExecutablePath=$tilt;ProcessId=20;ParentProcessId=10;CommandLine='"'+$tilt+'" '+$tail}
-    $worker=[pscustomobject]@{Name='pwsh.exe';ExecutablePath=$pwsh;ProcessId=30;ParentProcessId=20}
-    $legacy=[pscustomobject]@{Name='docker.exe';ProcessId=40;CommandLine='docker.exe --context bthwani-lenovo compose --project-name bthwani-live watch identity'}
-    $rows=@($launcher,$scheduler,$worker)
-    $states=@((Get-TiltSessionState @() $tilt 10 0),(Get-TiltSessionState $rows $tilt 10 20),(Get-TiltSessionState $rows $tilt 10 0),(Get-TiltSessionState $rows $tilt 99 20),(Get-TiltSessionState ($rows+@($legacy)) $tilt 10 20),(Get-TiltSessionState ($rows+@($scheduler)) $tilt 10 20))
-    $valid=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 30 'identity'
-    $wrongService=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 30 'wlt'
-    $wrongAccount=Test-ScheduledOwnerAncestry $rows $tilt 'C:\Foreign\pwsh.exe' 30 'identity'
-    $foreign=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 999 'identity'
-    $conflict=Test-ScheduledOwnerAncestry ($rows+@($legacy)) $tilt $pwsh 30 'identity'
-    $scheduler.CommandLine=$scheduler.CommandLine.Replace('payment-mock','identity')
-    $duplicate=Get-TiltSessionState $rows $tilt 10 20
-    $scheduler.CommandLine='"'+$tilt+'" '+$tail
-    $scheduler.ExecutablePath='C:\Foreign\tilt.exe'
-    $wrongExe=Get-TiltSessionState $rows $tilt 10 20
-    [pscustomobject]@{states=$states;valid=$valid;wrongService=$wrongService;wrongAccount=$wrongAccount;foreign=$foreign;conflict=$conflict;duplicate=$duplicate;wrongExe=$wrongExe}|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result,{states:["missing","owned","conflict","conflict","conflict","conflict"],valid:true,wrongService:false,wrongAccount:false,foreign:false,conflict:false,duplicate:"conflict",wrongExe:"conflict"});
-});
-
-test("native Tilt scheduling recovers established sessions without future-only fallback and refuses unknown startup or denial", () => {
-  const result = runPowerShell(String.raw`
-    $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-tilt-test-'+[guid]::NewGuid())
-    $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra')
-    $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live')
-    try {
-      $script:events=@();$script:failure='';$script:containerRows='';$docker='C:\Native\docker.exe';$tilt='C:\Native\tilt.exe';$hash='a'*64
-      $script:hashRows=(@('postgres','identity','dsh','wlt','mailpit','payment-mock')|ForEach-Object{"$_ $hash"}) -join [char]10
-      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";ID=('b'*64);Labels=('com.docker.compose.oneoff=False,com.docker.compose.config-hash='+$hash+',com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
-      function Set-Inventory($rows){$script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10}
-      Set-Inventory $rows
-      function Start-NativeDevelopmentProcess($Executable,[string[]]$Arguments,[switch]$Stream,[hashtable]$Environment=@{}){
-        $kind=if('ps' -in $Arguments){'containers'}elseif('config' -in $Arguments){'config'}elseif($Executable -eq $tilt -and $Stream){'schedule:'+($Arguments[($Arguments.IndexOf('--')+1)..($Arguments.Count-1)] -join ',')}else{throw 'unexpected native action'}
-        $script:events+=$kind
-        $p=[pscustomobject]@{Id=20;HasExited=(!$Stream);ExitCode=0};$p|Add-Member ScriptMethod Dispose {};$p|Add-Member ScriptMethod Kill {$this.HasExited=$true;$this.ExitCode=1}
-        $output=if($kind -eq 'containers'){$script:containerRows}elseif($kind -eq 'config'){$script:hashRows}else{''}
-        if($script:failure -and !$Stream){$p.ExitCode=1}
-        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=$(if(!$Stream){[Threading.Tasks.Task]::FromResult([string]$output)});ErrorRead=$(if(!$Stream){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure='';Enabled=$false}
-      }
-      function Take-Events {$r=@($script:events);$script:events=@();$r}
-      function Tick($s,$procs){1..3|ForEach-Object{Update-ComposeSession $s $procs $docker $tilt 3>$null}}
-      $legacy=[pscustomobject]@{Name='docker.exe';CommandLine='docker.exe compose --project-name bthwani-live watch identity'}
-      $s=New-ComposeSession;Tick $s @($legacy);$conflict=@(Take-Events)
-      $s=New-ComposeSession;$s.CanLaunch=$false;Tick $s @();$observe=@(Take-Events)
-      $script:failure='permission denied';$s=New-ComposeSession;Tick $s @();$denied=@(Take-Events);$deniedBlocked=$s.Blocked;$script:failure=''
-      $s=New-ComposeSession;Tick $s @();$initial=@(Take-Events)
-      $s.Scheduler.Enabled=$true;$s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
-      Update-ComposeSession $s @() $docker $tilt 3>$null;$s.NextProbe=[datetime]::MinValue;Tick $s @();$recovered=@(Take-Events)
-      $s.Scheduler.Failure='denied';Update-ComposeSession $s @() $docker $tilt 3>$null;Tick $s @();$afterDenial=@(Take-Events);$blocked=$s.Blocked
-      $s=New-ComposeSession;Tick $s @();$null=Take-Events
-      $s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
-      Update-ComposeSession $s @() $docker $tilt 3>$null;Tick $s @();$startup=@(Take-Events);$startupBlocked=$s.Blocked
-      $s=New-ComposeSession;Tick $s @();$null=Take-Events
-      $s.Scheduler.Failure='transport';$s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
-      Update-ComposeSession $s @() $docker $tilt 3>$null;$s.NextProbe=[datetime]::MinValue;Tick $s @();$transport=@(Take-Events)
-      $rows[3].State='exited';$rows[3].Health='';$rows[3].Labels=$rows[3].Labels.Replace($hash,('c'*64));Set-Inventory $rows
-      $s=New-ComposeSession;Tick $s @();$drift=@(Take-Events)
-      Set-Inventory @($rows|Where-Object Service -notin 'wlt','payment-mock')
-      $s=New-ComposeSession;Tick $s @();$missing=@(Take-Events)
-      [pscustomobject]@{conflict=$conflict;observe=$observe;denied=$denied;deniedBlocked=$deniedBlocked;initial=$initial;recovered=$recovered;afterDenial=$afterDenial;blocked=$blocked;startup=$startup;startupBlocked=$startupBlocked;transport=$transport;drift=$drift;missing=$missing;failureKinds=@((Get-NativeDockerFailure 'host key verification failed; connection refused'),(Get-NativeDockerFailure 'connection reset'),(Get-NativeDockerFailure 'build failed'))}|ConvertTo-Json -Depth 6 -Compress
-    } finally { Remove-Item -LiteralPath $root -Recurse -Force }
-  `);
-  const schedule=["containers","config","schedule:identity,dsh,wlt,payment-mock"];
-  assert.deepEqual(result,{conflict:["containers"],observe:["containers"],denied:["containers"],deniedBlocked:true,initial:schedule,recovered:schedule,afterDenial:[],blocked:true,startup:[],startupBlocked:true,transport:schedule,drift:["containers","config","schedule:identity,dsh,payment-mock"],missing:["containers","config","schedule:identity,dsh"],failureKinds:["denied","transport","other"]});
-});
-
-test("native scheduler drains both actual process streams before classifying exit", () => {
-  const result = runPowerShell(String.raw`
-    $pwsh=(Get-Process -Id $PID).Path
-    $output=[IO.StringWriter]::new();$errors=[IO.StringWriter]::new()
-    $originalOut=[Console]::Out;$originalError=[Console]::Error
-    $results=@()
-    try {
-      [Console]::SetOut($output);[Console]::SetError($errors)
-      foreach($command in @(
-        '[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("connection reset"); exit 1',
-        '[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("host key verification failed"); [Console]::Out.WriteLine("connection reset"); exit 1',
-        '[Console]::Out.WriteLine("#1 Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("Build failed"); exit 1'
-      )){
-        $scheduler=Start-NativeDevelopmentProcess $pwsh @('-NoProfile','-Command',$command) -Stream
-        try{
-          if(!$scheduler.Process.WaitForExit(5000)){throw 'native diagnostic fixture timed out'}
-          $end=[datetime]::UtcNow.AddSeconds(5)
-          do{Read-NativeSchedulerDiagnostics $scheduler;if(!$scheduler.Output -and !$scheduler.ErrorRead){break};Start-Sleep -Milliseconds 10}while([datetime]::UtcNow -lt $end)
-          $results+=[pscustomobject]@{enabled=$scheduler.Enabled;failure=$scheduler.Failure;drained=(!$scheduler.Output -and !$scheduler.ErrorRead);exit=$scheduler.Process.ExitCode}
-        }finally{if(!$scheduler.Process.HasExited){$scheduler.Process.Kill($true)};$scheduler.Process.Dispose()}
-      }
-    }finally{[Console]::SetOut($originalOut);[Console]::SetError($originalError);$output.Dispose();$errors.Dispose()}
-    ConvertTo-Json -InputObject $results -Compress
-  `);
-  assert.deepEqual(result, [
-    {enabled:true,failure:"transport",drained:true,exit:1},
-    {enabled:true,failure:"denied",drained:true,exit:1},
-    {enabled:false,failure:"",drained:true,exit:1},
-  ]);
-});
-
-test("completed native inventory phases advance in one bounded maintenance pass", () => {
-  const result = runPowerShell(String.raw`
-    $script:events=@();$script:inventories=0
-    function Get-CimInstance { param($ClassName,$ErrorAction);$script:inventories++;@() }
-    function Update-ComposeSession($Session,$Processes,$Docker,$Tilt){
-      $script:events+=@('containers','config','tilt')[$script:events.Count]
-      if($script:events.Count -lt 3){
-        $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $true}
-        $Session.Inventory=[pscustomobject]@{Process=$p}
-      }else{$Session.Inventory=$null}
-    }
-    $s=New-ComposeSession; Invoke-ComposeMaintenance $s @() 'docker.exe' 'tilt.exe'
-    $complete=$script:events;$refresh=$script:inventories
-    $script:events=@();$script:inventories=0
-    function Update-ComposeSession($Session,$Processes,$Docker,$Tilt){
-      $script:events+='slow'
-      $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $false}
-      $Session.Inventory=[pscustomobject]@{Process=$p}
-    }
-    $s=New-ComposeSession;Invoke-ComposeMaintenance $s @() 'docker.exe' 'tilt.exe'
-    [pscustomobject]@{complete=$complete;refresh=$refresh;slow=$script:events;slowRefresh=$script:inventories;pending=[bool]$s.Inventory}|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result, {complete:["containers","config","tilt"],refresh:2,slow:["slow"],slowRefresh:0,pending:true});
-});
-test("native scheduler idle wait drains output and wakes on an exited child", () => {
-  const result = runPowerShell(String.raw`
-    $scheduler=Start-NativeDevelopmentProcess (Get-Process -Id $PID).Path @('-NoProfile','-Command','[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); exit 1') -Stream
-    $compose=New-ComposeSession;$compose.Scheduler=$scheduler
-    $writer=[IO.StringWriter]::new();$original=[Console]::Out
-    try{
-      if(!$scheduler.Process.WaitForExit(5000)){throw 'native fixture timed out'}
-      [Console]::SetOut($writer)
-      $clock=[Diagnostics.Stopwatch]::StartNew()
-      Wait-LiveConnections $compose
-      $elapsed=$clock.ElapsedMilliseconds
-      $result=[pscustomobject]@{enabled=$scheduler.Enabled;exited=$scheduler.Process.HasExited;woke=($elapsed -lt 4000)}
-    }finally{[Console]::SetOut($original);$writer.Dispose();if(!$scheduler.Process.HasExited){$scheduler.Process.Kill($true)};$scheduler.Process.Dispose()}
-    $result|ConvertTo-Json -Compress
-  `);
-  assert.deepEqual(result, {enabled:true,exited:true,woke:true});
-});
-
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
   const result = runPowerShell(String.raw`
     $script:adbCalls=@(); $script:unexpected=@()
     $env:ANDROID_SERIAL='test-device'
-    function Get-Command { param($Name,$ErrorAction); [pscustomobject]@{Source=$Name} }
+    function Get-Command { param($Name,$ErrorAction); if($Name -in 'docker.exe','tilt.exe'){$script:unexpected+='backend engine';throw 'connection session must not resolve backend tools'}; [pscustomobject]@{Source=$Name} }
     function Get-CimInstance { param($ClassName,$ErrorAction); @() }
     function Get-NetTCPConnection { param($State,$ErrorAction); @() }
     function Get-ForwardState { 'ready' }
@@ -298,11 +154,10 @@ test("shared connection loop does not start app servers, browser pages or Androi
     function Start-ScheduledTask { $script:unexpected+='task'; throw 'implicit task startup' }
     function Start-Process { $script:unexpected+='process'; throw 'implicit application startup' }
     function Start-Forward { $script:unexpected+='forward'; throw 'unexpected forward startup' }
-    function Update-ComposeSession { param($Session,$Processes,$Docker); $Session.State='ready'; $script:composeObserved=$true }
     function Get-OwnerHealthReady { $true }
     function Invoke-RestMethod { $script:unexpected+='http'; throw 'implicit CDP navigation or Expo launch' }
     function Invoke-AndroidBridgeClient($Adb, $Arguments, $Clock, $BudgetMs) {
-      if(!$script:composeObserved -or $Adb -ne 'adb.exe' -or $BudgetMs -ne 4000){$script:unexpected+='admission'}
+      if($Adb -ne 'adb.exe' -or $BudgetMs -ne 4000){$script:unexpected+='admission'}
       $script:adbCalls+=($Arguments -join ' ')
       if($Arguments[0] -eq 'devices'){return [pscustomobject]@{Success=$true; Lines=@('test-device device')}}
       if($Arguments[2] -eq 'reverse' -and $Arguments[3] -eq '--list'){
@@ -315,7 +170,7 @@ test("shared connection loop does not start app servers, browser pages or Androi
       $script:unexpected+='adb'; throw 'unexpected Android command'
     }
     Invoke-LiveConnections -Once 6>$null
-    $healthy=$script:adbCalls; $script:adbCalls=@(); $script:composeObserved=$false; $script:repairScenario=$true
+    $healthy=$script:adbCalls; $script:adbCalls=@(); $script:repairScenario=$true
     Invoke-LiveConnections -Once 6>$null
     [pscustomobject]@{healthy=$healthy;uncertain=$script:adbCalls;unexpected=$script:unexpected}|ConvertTo-Json -Compress
   `);
@@ -382,8 +237,20 @@ test("scoped owner source admission rejects missing, drifted, unhealthy and ambi
       $hashes[$name]=$hash
       $rows+=[pscustomobject]@{Project='bthwani-live';Service=$name;Name="bthwani-live-$name-1";ID=('b'*64);State='running';Health='healthy';Labels="com.docker.compose.oneoff=False,com.docker.compose.config-hash=$hash,com.docker.compose.project.working_dir=$dir"}
     }
-    function Reject($name,$inputRows){try{Get-ScopedOwnerAdmission $name $inputRows $hashes $dir|Out-Null;$false}catch{$true}}
-    $scopes=@(foreach($name in 'identity','dsh','wlt','payment-mock'){(@((Get-ScopedOwnerAdmission $name $rows $hashes $dir).Keys|Sort-Object) -join ',')})
+    $model=@{services=@{}}
+    foreach($name in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){
+      $model.services[$name]=@{image="fixture/"+$name+":dev";build=@{context="."};depends_on=@{}}
+    }
+    $model.services.identity.depends_on.postgres=@{condition='service_healthy';required=$true}
+    $model.services.dsh.depends_on.identity=@{condition='service_healthy';required=$true}
+    $model.services.wlt.depends_on.dsh=@{condition='service_healthy';required=$true}
+    function Contract($name){
+      $members=switch($name){identity{'identity';'postgres'} dsh{'dsh';'identity';'postgres'} wlt{'wlt';'dsh';'identity';'postgres'} 'payment-mock'{'payment-mock'}}
+      $selected=@{services=@{}};foreach($member in $members){$selected.services[$member]=$model.services[$member]}
+      Get-ScopedOwnerContract $name $selected
+    }
+    function Reject($name,$inputRows){try{Get-ScopedOwnerAdmission $name $inputRows $hashes $dir (Contract $name)|Out-Null;$false}catch{$true}}
+    $scopes=@(foreach($name in 'identity','dsh','wlt','payment-mock'){(@((Get-ScopedOwnerAdmission $name $rows $hashes $dir (Contract $name)).Keys|Sort-Object) -join ',')})
     $missing=Reject 'wlt' @($rows|Where-Object Service -ne 'wlt')
     $optional=Reject 'payment-mock' @($rows|Where-Object Service -ne 'payment-mock')
     $rows[1].Health='unhealthy';$unhealthy=Reject 'dsh' $rows;$independent=!(Reject 'payment-mock' $rows)
@@ -397,9 +264,34 @@ test("scoped owner source admission rejects missing, drifted, unhealthy and ambi
   assert.deepEqual(result,{scopes:["identity,postgres","dsh,identity,postgres","dsh,identity,postgres,wlt","payment-mock"],missing:true,optional:true,unhealthy:true,independent:true,drift:true,ambiguous:true,short:true,refused:true,blockedDependency:true});
 });
 
+test("native Compose owns the complete image and dependency contract", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    function New-Model {
+      @{services=@{
+        identity=@{image='example/identity:dev';build=@{context='.'};depends_on=@{postgres=@{required=$true;condition='service_healthy'}}}
+        postgres=@{image='example/postgres:dev'}
+        dsh=@{image='example/dsh:dev';build=@{context='.'};depends_on=@{identity=@{required=$true;condition='service_healthy'}}}
+      }}
+    }
+    $m=New-Model;$c=Get-ScopedOwnerContract dsh $m
+    function Reject($m,$name){try{Get-ScopedOwnerContract $name $m|Out-Null;$false}catch{$true}}
+    $m=New-Model;$m.services.identity.depends_on.postgres.required=$false;$optional=Reject $m dsh
+    $m=New-Model;$m.services.identity.depends_on.postgres.condition='service_started';$unhealthy=Reject $m dsh
+    $m=New-Model;$m.services.Remove('postgres');$missing=Reject $m dsh
+    $m=New-Model;$m.services.dsh.image='';$image=Reject $m dsh
+    $m=New-Model;$m.services.dsh.Remove('build');$build=Reject $m dsh
+    $m=New-Model;$unknown=Reject $m other
+    $independent=Get-ScopedOwnerContract mock @{services=@{mock=@{image='example/mock:dev';build=@{context='.'}}}}
+    [pscustomobject]@{image=$c.Image;deps=$c.Dependencies;optional=$optional;unhealthy=$unhealthy;missing=$missing;invalidImage=$image;build=$build;unknown=$unknown;independent=$independent.Dependencies}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{image:"example/dsh:dev",deps:["identity","postgres"],optional:true,unhealthy:true,missing:true,invalidImage:true,build:true,unknown:true,independent:[]});
+});
+
 test("scoped owner update builds and admits before replacing, preserving unchanged or refused candidates", () => {
   const result = runPowerShell(String.raw`
     . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    function Read-ScopedOwnerContract($name) { [pscustomobject]@{Image="fixture/identity:dev";Dependencies=@("postgres")} }
     function Read-ScopedOwnerAdmission($name) {
       $script:reads++
       $id=if($script:replaced -or ($script:scenario -eq 'inventory' -and $script:reads -gt 1)){'c'*64}else{'b'*64}

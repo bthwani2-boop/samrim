@@ -1,14 +1,17 @@
 # Implementation plan
 
-Replace Compose Watch with native Tilt local-resource scheduling. Tiltfile derives build contexts and file filters from the canonical Compose definition and Docker ignore rules. Keep native Compose BuildKit and the existing scoped owner command as the single guarded update path; no duplicated image builder or watcher.
+Separate native SSH, Android and application observation from backend lifecycle. Remove the integrated source scheduler, its launch/recovery code and consumers. Keep native Compose/BuildKit and the existing owner command as the guarded explicit update path, independent of the connection session.
 
 ## Affected foundation
 
-- Existing live-development process admission/recovery, scoped owner update and native lifecycle tests.
-- infra/Tiltfile and infra/compose.yaml; retire the old Watch declarations and reconcile only affected existing configuration hashes.
-- Native infrastructure model guard, existing owner admission and isolated Payment Mock smoke.
-- Canonical infrastructure/engineering documentation and reference catalog; issue #32 for evidence.
+- Daily connection entrypoint, scoped owner admission, source-update and writer checks; associated native lifecycle tests.
+- Canonical engineering and infrastructure documentation, repository placement and engineering references.
+- Preserve the existing Compose model, owner data, credentials, ports, restart policies and unaffected services.
 
 ## Verification
 
-Evaluate the actual Tiltfile using native Tilt and exercise file filters and scheduling in isolated fixtures. Run the native process/admission tests, configuration guard and compare effective old/new Compose model without exposing credentials. Establish actual writer handoff, verify each changed configuration and exact candidate with the original owner procedure; preserve unaffected services. Verify actual selective source saves, failure/admission retention, interruption/catch-up, manifests and health. Keep any denied/protected owner isolated from independent accepted work.
+Run native connection and owner admission tests, validate the unchanged effective Compose model and verify actual resource and platform-manifest readback. Confirm that the retired scheduler has no active writer or current executable consumer. Keep automatic source convergence, interruption/catch-up, independent scheduling, source/manifest parity, service-specific refusal/recovery and platform acceptance open until proven.
+
+## Native alternative evidence
+
+The preceding Compose 5.7.1 pre_start fixture rejected the candidate (exit 17) but removed the healthy predecessor. A later isolated Watch test reached container recreation and reported an ambiguous service observation; it did not prove safe convergence. Do not replace the retired scheduler with an unproven watcher. Preserve the original owner admission before replacement.
