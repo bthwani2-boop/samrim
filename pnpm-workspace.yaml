@@ -35,5 +35,6 @@ saveExact: true
 sharedWorkspaceLockfile: true
 strictPeerDependencies: true
 patchedDependencies:
+  '@zip.js/zip.js@2.25.1': patches/@zip.js__zip.js@2.25.1.patch
   picomatch@2.3.2: patches/picomatch@2.3.2.patch
   picomatch@4.0.7: patches/picomatch@4.0.7.patch

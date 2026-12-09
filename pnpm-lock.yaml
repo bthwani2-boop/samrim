@@ -180,6 +180,7 @@ overrides:
   '@expo/cli>zod': 4.6.7
 
 patchedDependencies:
+  '@zip.js/zip.js@2.25.1': 8604935255f4622e32b4a30b73c4b43e722b15fb2beb92626d624d7f3d8f0f1e
   picomatch@2.3.2: 5172a3d8cd6af69a37947020da9efc10b335fcbae51888e39111c884eb055307
   picomatch@4.0.7: 65e03e2b76e153ef5bc89029bae16399bf265258be49001171510ff8b1199afa
 
@@ -582,7 +583,7 @@ importers:
         version: 58.1.0(@babel/core@7.29.7(supports-color@8.1.1))(expo@58.1.1)(react-dom@19.3.0(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)
       '@zip.js/zip.js':
         specifier: 2.25.1
-        version: 2.25.1
+        version: 2.25.1(patch_hash=8604935255f4622e32b4a30b73c4b43e722b15fb2beb92626d624d7f3d8f0f1e)
       expo:
         specifier: 58.1.1
         version: 58.1.1(@babel/core@7.29.7(supports-color@8.1.1))(@expo/metro-runtime@58.0.18)(expo-router@58.0.34)(react-dom@19.3.0(react@19.3.0))(react-native-web@0.21.4(react-dom@19.3.0(react@19.3.0))(react@19.3.0))(react-native-worklets@0.13.0(@babel/core@7.29.7(supports-color@8.1.1))(@react-native/metro-config@0.88.1(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1))(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
@@ -6459,7 +6460,7 @@ snapshots:
 
   '@yarnpkg/lockfile@1.1.0': {}
 
-  '@zip.js/zip.js@2.25.1': {}
+  '@zip.js/zip.js@2.25.1(patch_hash=8604935255f4622e32b4a30b73c4b43e722b15fb2beb92626d624d7f3d8f0f1e)': {}
 
   '@zkochan/js-yaml@0.0.7':
     dependencies:

@@ -1,0 +1,8 @@
+diff --git a/index-native.cjs b/index-native.cjs
+index 8a06d055d9c043e18ef78a834229cc947cc9aa18..d95ad83c2daaa2bcd3b3782f547e3885dfb920a4 100644
+--- a/index-native.cjs
++++ b/index-native.cjs
+@@ -1873 +1873,2 @@ async function ensureCodecStreams(format, codecURI) {
+-		setCodecStreams(format, await import(/* webpackIgnore: true */ /* @vite-ignore */ codecURI));
++		// The React Native bundle admits statically registered codecs only.
++		throw new Error(ERR_INVALID_CODEC_MODULE);
