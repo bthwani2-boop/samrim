@@ -4,13 +4,16 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-From Surface (a supported PowerShell 7 release; launcher requires 7.2 or later for native .NET link resolution), use one daily development command:
+From Surface, reuse the admitted SSH forwarding session or start it when absent:
 
     pnpm dev
 
-The command maintains SSH API forwards and USB reverse mappings and observes existing native listeners; it does not launch applications or manage containers. See [connection boundaries](infra/README.md#connection-boundaries) for the native Chrome task, device selection, reconnect and ownership. Use the existing native runtime only for the application needed: Customer, Merchant and Captain share their respective Expo Metro servers between Web and Android (8081, 8082, 8083); Operator uses Vite (13000).
-
-Start an absent native application with `pnpm --dir apps/customer dev` (replace `customer` with `merchant`, `captain`, or `control-panel`). Use the admitted Chrome endpoint or explicitly select the Android app; coordinate actual foreground conflicts and isolate Playwright contexts as described in the connection procedure. Compose owns the backend lifecycle. For backend updates, use the [native scoped owner procedure](infra/README.md#schema-aware-native-owner-update); automatic source convergence remains open. Protected state and acceptance follow [engineering law](governance/engineering.md#local-development-data-lifecycle).
+This is the native SSH command in `package.json`, not a process manager. For
+Android mappings, Chrome and the on-demand Expo/Vite application commands,
+follow the [native connection procedure](infra/README.md#connection-boundaries).
+Compose owns the backend. Use the [native scoped owner procedure](infra/README.md#schema-aware-native-owner-update)
+for saved backend inputs; automatic convergence and reconnect remain open
+acceptance requirements, not provided by the SSH command.
 
 ## Pinned toolchain and verification
 

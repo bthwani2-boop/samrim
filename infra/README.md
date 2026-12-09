@@ -158,19 +158,14 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. The connection integration does not query, build, create, replace or supervise Docker resources. Owner admission and scoped transitions follow the independent native procedure below; coordinate actual backend writers before maintenance.
-
-For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
-
-```powershell
-ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes `
-    -o ServerAliveInterval=20 -o ServerAliveCountMax=3 `
-    -L 127.0.0.1:3211:127.0.0.1:3211 `
-    -L 127.0.0.1:3212:127.0.0.1:3212 `
-    -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
-```
-
-The daily entrypoint reuses a matching verified SSH process, starts one when absent, and retries transient network failures with a delay. Native host-key/authentication or unclassified failures stop automatic SSH retries; resolve the actual cause and start a new development session. KeepAlive detects failures; it does not itself reconnect. A conflicting listener is never stopped or replaced. Docker administration uses `bthwani-lenovo`. Check each forwarded `/health`, actual browser origin and authenticated owner requests. Keep the development command running in the native Windows user session for active recovery. While the machine is suspended, no recovery runs; after resume the running command reconciles connectivity. Closing the command ends active recovery; the next invocation reconciles existing processes. Docker remains independently governed by the native serving lifecycle.
+The root `pnpm dev` command invokes native OpenSSH directly with the three
+loopback owner API forwards and strict host-key checking. Reuse an existing
+verified session; run the command only when the forwards are absent. It exits
+on forwarding failure, and KeepAlive detects a lost connection; resolve the
+cause before reconnecting. Do not kill or replace a conflicting listener.
+Automatic reconnect and platform reconciliation remain open. Verify actual
+forwarded owner health, origins and authorized requests. Docker administration
+uses the existing `bthwani-lenovo` context independently of SSH forwarding.
 
 ### Connected Android development device
 
@@ -188,7 +183,7 @@ adb reverse --no-rebind tcp:8082 tcp:8082
 adb reverse --list
 ```
 
-The daily command selects one authorized connected device (or the explicit `ANDROID_SERIAL`), retains that selection during reconnect, and reconciles only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. The daily integration observes the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required owned pages in the context admitted by the browser procedure below; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, follow the [owned browser attachment and context procedure](#browser-attachment-exploration-and-evidence); CDP itself is not an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Native Windows reconnect checks belong to the existing Windows test suite.
+Select one authorized connected device (or set the explicit `ANDROID_SERIAL`); inspect it after reconnect and restore only missing same-port mappings using ADB's `--no-rebind`. Open only the requested installed development client, using the actual app identity and the native Expo Android action ([CLI open endpoint](https://docs.expo.dev/more/expo-cli/#open-endpoint)) or device UI. Inspect the exact selected device and app before interaction; do not replay an uncertain launch or infer a foreground need from a missing Inspector. All Web surfaces use the single Windows user-logon task `BThwani-Chrome-Development`, which runs native Chrome with `--remote-debugging-port=9222`, `--user-data-dir="<LOCALAPPDATA>\BThwani\Chrome-Development"`, `--no-first-run`, `--no-default-browser-check` and the Operator URL from the app manifest. Provision this task once explicitly in Windows Task Scheduler: run interactively as the current Windows user with limited privileges, no execution time limit and `IgnoreNew`. Verify the exact task and local Chrome listener ownership. If Chrome is required and absent, invoke the existing admitted task with native Task Scheduler. Open only required owned pages in the context admitted by the browser procedure below; do not auto-open every application. The task’s existing initial Operator URL is not evidence that Operator is running. A native Metro status or HTTP 200 without HTML is not Web readiness. Use the exact [direct browser origins](#direct-browser-owner-topology) when exercising direct owner operations; the underlying application listeners remain 8081, 8082, 8083 and 13000. Use one Metro per Expo application for Web and Android; if its running configuration lacks Web support, reconcile the actual owner without interrupting peer work. Use `http://127.0.0.1:9222` for Playwright CLI and Chrome DevTools MCP; never expose CDP on the LAN or use it for personal/production profiles. Preserve the designated development profile and valid authentication state; no account or credentials enter Git. For parallel execution, follow the [owned browser attachment and context procedure](#browser-attachment-exploration-and-evidence); CDP itself is not an authorization boundary. Use distinct synthetic actor/resource ownership for conflicting writes. Keep the USB phone available; do not concurrently control its single foreground. Web and native tool selection and affected-platform acceptance follow the engineering owner. Missing, conflicting or unverified task/endpoint is reported without opening another browser. Transport recovery never foregrounds or reloads applications. Missing or conflicting mappings are not treated as readiness. Authentication sessions remain with Identity and the installed clients; do not clear app data, extend authorization or treat transport health as authenticated journey acceptance. Verify actual device access to Metro `/status` and owner `/health`, routes, reconnect and Fast Refresh. Automatic reconnect and native device behavior require direct affected-platform evidence.
 
 ### Browser attachment, exploration and evidence
 
@@ -438,7 +433,7 @@ docker @live ps
 docker @live logs --tail 100 dsh
 ```
 
-The daily connection entrypoint maintains native SSH and ADB connections independently of containers. During refoundation, explicitly reconcile saved backend inputs with the scoped owner procedure below; automatic source convergence remains open. Application Fast Refresh remains native. PostgreSQL and Mailpit retain their existing native restart policies. Provision missing resources only through the owner procedure. Optional profiles (phone, payment-test) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
+Native SSH and ADB connections are independent of containers. During refoundation, explicitly reconcile saved backend inputs with the scoped owner procedure below; automatic source convergence remains open. Application Fast Refresh remains native. PostgreSQL and Mailpit retain their existing native restart policies. Provision missing resources only through the owner procedure. Optional profiles (phone, payment-test) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
 
 For verified empty, authorized initial provisioning only, resolve all
 profiles in memory without printing credentials, verify the live project
@@ -473,26 +468,16 @@ temporary one-shot containers, with the same configuration and restricted
 serving credentials, no published ports, no dependencies started and automatic
 one-shot cleanup. These checks do not perform bootstrap or business writes.
 
-For a source-only reconciliation with the existing configuration unchanged,
-use the single scoped source-update command after coordinating conflicting backend writers:
+For ordinary source-only updates, follow the same native build, one-shot
+admission and service-scoped replacement sequence below. Use the existing
+configuration and verify the current serving image and dependencies; skip
+replacement for an identical healthy platform manifest. Keep the old serving
+container if building or admission fails. The removed PowerShell update
+wrapper is not required.
 
-    pwsh -NoProfile -File tools/dev/update-owner.ps1 -Service wlt
-
-The command supports identity, dsh, wlt and the already provisioned
-payment-mock. Add -Inspect to read existing container, dependency and
-platform-manifest admission without mutation. For an update, the command
-reads the service-filtered native Compose model for its image and dependency
-closure (without displaying environment values), uses native Compose BuildKit,
-and skips replacement when the current platform
-manifest is identical, admits a changed candidate through the existing owner
-database verification or isolated Payment Mock smoke, and checks the exact
-candidate and existing resource identity before scoped replacement. It
-refuses absent resources, configuration drift, conflicting writers and
-unhealthy dependencies. It does not automate protected transitions or run a watcher.
-
-For a deliberate, separately authorized configuration or storage transition,
-apply the owner-specific native procedure to the exact authorized candidate
-instead of the source-only command. For WLT, for example, after confirming
+For a source-only update, or a deliberate separately authorized configuration or storage transition,
+apply the owner-specific native procedure to the exact authorized candidate.
+For WLT, for example, after confirming
 authority and the above preconditions:
 
 ```powershell
@@ -615,9 +600,7 @@ each provider's mappings and test state separate. Add provider scenarios as
 their contracts become available.
 
 Payment Mock uses the same [scoped owner procedure](#schema-aware-native-owner-update)
-as the Go services for an existing configuration-matching container. Select
-`-Service payment-mock`; the procedure builds the changed fixture, runs its
-isolated native smoke and admits the exact candidate before replacement.
+as the Go services for an existing configuration-matching container. Build only payment-mock, run its isolated native smoke and admit the exact candidate before replacement.
 No port, real rail, or owner database is added. Automatic source convergence
 is still open.
 
