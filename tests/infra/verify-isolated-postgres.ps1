@@ -571,15 +571,6 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     }
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
-    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
-    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.actor_push_devices RENAME TO push_devices_unavailable;"
-    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
-    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit
-    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.push_devices_unavailable RENAME TO actor_push_devices; REVOKE UPDATE (push_token) ON $dshSchema.actor_push_devices FROM bthwani_dsh_runtime;"
-    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
-    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; GRANT UPDATE (push_token) ON $dshSchema.actor_push_devices TO bthwani_dsh_runtime;"
-    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
-    Write-Output 'PG_DSH_PUSH_ADMISSION_PASS missing_relation_denied=yes missing_update_denied=yes opt_out_independent=yes'
     # Exercise the exact notification repository SQL permissions in a rolled-back
     # transaction. No provider or persistent device registration participates.
     $pushProof = @"
@@ -696,6 +687,16 @@ ROLLBACK;
     $null = Invoke-Docker @('cp',$wltBinary,"${container}:/tmp/wlt-runtime-proof")
     $null = Invoke-Docker @('cp',$dshServingBinary,"${container}:/tmp/dsh-serving-proof")
     $null = Invoke-Docker @('exec',$container,'chmod','755','/tmp/wlt-runtime-proof','/tmp/dsh-serving-proof')
+
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.actor_push_devices RENAME TO push_devices_unavailable;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.push_devices_unavailable RENAME TO actor_push_devices; REVOKE UPDATE (push_token) ON $dshSchema.actor_push_devices FROM bthwani_dsh_runtime;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; GRANT UPDATE (push_token) ON $dshSchema.actor_push_devices TO bthwani_dsh_runtime;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
+    Write-Output 'PG_DSH_PUSH_ADMISSION_PASS missing_relation_denied=yes missing_update_denied=yes opt_out_independent=yes'
 
     # Public discovery must refuse the same missing projection in preflight
     # that HTTP readiness refuses, independently of the optional Cart feature.
