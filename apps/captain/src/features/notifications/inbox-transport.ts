@@ -1,4 +1,6 @@
 import { type CaptainStanding, listActorNotifications, markActorNotificationRead, type PushDeviceRegistrationInput, registerCurrentActorPushDevice } from "@bthwani/dsh";
+import { readOrCreatePushInstallationId } from "@bthwani/expo-experience/push-registration";
+import { mobileRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { withVerifiedCaptainOwner } from "../access/admission-transport";
 import type { CaptainSessionView } from "../access/captain-session";
 
@@ -15,6 +17,8 @@ export async function acknowledgeCaptainNotification(signal: AbortSignal, expect
 export async function registerCaptainPushDevice(signal: AbortSignal, expected: CaptainStanding, session: CaptainSessionView,
   familyId: string | undefined, input: PushDeviceRegistrationInput) {
   return withVerifiedCaptainOwner(signal, expected, session, familyId, true,
-    (origin, bearer, actor, lifetime) =>
-      registerCurrentActorPushDevice(origin, bearer, actor, "captain", `captain-${input.platform}-primary`, input, lifetime));
+    async (origin, bearer, actor, lifetime) => {
+      const deviceId = await readOrCreatePushInstallationId(mobileRecoveryStorage, lifetime);
+      return registerCurrentActorPushDevice(origin, bearer, actor, "captain", deviceId, input, lifetime);
+    });
 }

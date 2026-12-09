@@ -1,8 +1,31 @@
+import type { RecoveryStorage } from "@bthwani/recovery-lock";
+
 export type NativePushTokenResult = Readonly<{
   platform: "android" | "ios";
   provider: "expo" | "fcm";
   pushToken: string;
 }>;
+
+const pushInstallationKey = "bthwani.push.installation.v1";
+const installationIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
+
+export async function readOrCreatePushInstallationId(
+  storage: Pick<RecoveryStorage, "lock" | "read" | "write" | "randomUUID">,
+  signal?: AbortSignal,
+): Promise<string> {
+  return storage.lock(pushInstallationKey, async () => {
+    const previous = await storage.read(pushInstallationKey);
+    if (previous !== null) {
+      if (!installationIdPattern.test(previous)) throw new Error("Invalid stored push installation identity");
+      return previous;
+    }
+
+    const deviceId = storage.randomUUID();
+    if (!installationIdPattern.test(deviceId)) throw new Error("Invalid new push installation identity");
+    await storage.write(pushInstallationKey, deviceId);
+    return deviceId;
+  }, signal);
+}
 
 export type NativePushTokenProvider = Readonly<{
   getExpoPushTokenAsync: (options: { projectId: string }) => Promise<{ data?: unknown }>;

@@ -1,4 +1,6 @@
 import { isNotificationId, listActorNotifications, markActorNotificationRead, type PushDeviceRegistrationInput, registerCurrentActorPushDevice } from "@bthwani/dsh";
+import { readOrCreatePushInstallationId } from "@bthwani/expo-experience/push-registration";
+import { mobileRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { createNativeCustomerOwner, ownerInvalid } from "../access/customer-owner-session";
 import { readCustomerAdmission, withVerifiedNativeCustomerRead } from "../access/customer-session-transport";
 import { customerOwnerConfiguration } from "../access/owner-configuration";
@@ -20,8 +22,10 @@ export function createCustomerNotificationTransport() {
         markActorNotificationRead(origin, bearer, current, id, lifetime));
     },
     registerPushDevice(signal: AbortSignal, input: PushDeviceRegistrationInput) {
-      return owner.execute(signal, undefined, true, (origin, bearer, current, lifetime) =>
-        registerCurrentActorPushDevice(origin, bearer, current, "customer", `customer-${input.platform}-primary`, input, lifetime));
+      return owner.execute(signal, undefined, true, async (origin, bearer, current, lifetime) => {
+        const deviceId = await readOrCreatePushInstallationId(mobileRecoveryStorage, lifetime);
+        return registerCurrentActorPushDevice(origin, bearer, current, "customer", deviceId, input, lifetime);
+      });
     },
   };
 }

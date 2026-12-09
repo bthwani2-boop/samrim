@@ -1,6 +1,38 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { acquireNativePushToken } from "./push-registration.ts";
+import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
+import { acquireNativePushToken, readOrCreatePushInstallationId } from "./push-registration.ts";
+
+function installationStorage(id) {
+  const values = new Map();
+  return {
+    read: async key => values.get(key) ?? null,
+    write: async (key, value) => { values.set(key, value); },
+    randomUUID: () => id,
+    lock: (key, action, signal) => withNativeRecoveryLock("android", `${id}.${key}`, signal, action),
+  };
+}
+
+test("concurrent registrations reuse the persisted installation ID and separate installations get distinct IDs", async () => {
+  const first = "12345678-1234-4234-8234-123456789abc";
+  const second = "abcdefab-1234-4234-8234-123456789abc";
+  const storage = installationStorage(first);
+  let generated = 0;
+  storage.randomUUID = () => (++generated === 1 ? first : second);
+  assert.deepEqual(await Promise.all([
+    readOrCreatePushInstallationId(storage),
+    readOrCreatePushInstallationId(storage),
+  ]), [first, first]);
+  assert.equal(await readOrCreatePushInstallationId(storage), first);
+  assert.equal(generated, 1);
+  assert.equal(await readOrCreatePushInstallationId(installationStorage(second)), second);
+});
+
+test("installation registration fails on unavailable or invalid local persistence", async () => {
+  const storage = installationStorage("12345678-1234-4234-8234-123456789abc");
+  await assert.rejects(readOrCreatePushInstallationId({ ...storage, write: async () => { throw new Error("unavailable"); } }), /unavailable/);
+  await assert.rejects(readOrCreatePushInstallationId({ ...storage, read: async () => "android-primary" }), /Invalid stored/);
+});
 
 test("acquireNativePushToken returns null when web or permission denied, and validates native tokens", async () => {
   let called = false;

@@ -3,6 +3,8 @@ import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import AppearancePreferences from "@bthwani/expo-experience/appearance-preferences";
 import { usePrimaryNavigation } from "@bthwani/expo-experience/navigation";
 import { DeviceNotificationSettings } from "@bthwani/expo-experience/notification-settings";
+import { readOrCreatePushInstallationId } from "@bthwani/expo-experience/push-registration";
+import { mobileRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { useLocalSearchParams, useRouter } from "expo-router";
 import { Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
@@ -314,8 +316,10 @@ export default function MerchantWorkspace({ section, access, actorId, stores, on
             <View style={{ gap: 10 }}>
               <AppearancePreferences />
               <DeviceNotificationSettings testIdPrefix="merchant" onRegisterPushDevice={async (token, signal) => {
-                await withNativeMerchantSession("dsh", signal, (bearer, origin) =>
-                  registerCurrentActorPushDevice(origin, bearer, actorId, "merchant", `merchant-${token.platform}-primary`, token, signal), actorId, true);
+                await withNativeMerchantSession("dsh", signal, async (bearer, origin) => {
+                  const deviceId = await readOrCreatePushInstallationId(mobileRecoveryStorage, signal);
+                  return registerCurrentActorPushDevice(origin, bearer, actorId, "merchant", deviceId, token, signal);
+                }, actorId, true);
               }} />
               {section === "more" ? merchantNavigation.filter(item => item.id !== "more" && item.id !== "home" && item.id !== "account")
                 .map(item => navigationButton(item)) : null}
