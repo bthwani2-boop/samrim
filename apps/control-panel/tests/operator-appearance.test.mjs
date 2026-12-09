@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { readdirSync, readFileSync } from "node:fs";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
@@ -7,7 +8,7 @@ import { parse } from "@babel/parser";
 import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
-import { buildOperatorCsp, operatorSecurityHeaders } from "../vite.config.ts";
+import { buildOperatorCsp, loadIsolatedOperatorEnv, operatorSecurityHeaders } from "../vite.config.ts";
 
 test("Operator HTML, CSS entry and initial appearance agree before preference restoration", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -56,8 +57,33 @@ test("Operator Vite security headers and CSP remain strict and fail-closed in pr
   assert.match(prodCsp, /frame-ancestors 'none'/);
   assert.match(prodCsp, /upgrade-insecure-requests/);
 
-  const devCsp = buildOperatorCsp(true);
+  const devNonce = Buffer.from("0123456789abcdef").toString("base64");
+  const devCsp = buildOperatorCsp(true, devNonce);
+  assert.match(devCsp, new RegExp(`script-src 'self' 'nonce-${devNonce.replace(/[+/=]/g, "\\$&")}';`));
+  assert.doesNotMatch(devCsp, /script-src[^;]*(?:unsafe-inline|unsafe-eval|strict-dynamic)/);
   for (const origin of [identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, wltDevelopmentBrowserOrigin]) {
     assert.ok(devCsp.includes(origin), `Development CSP missing canonical owner origin ${origin}`);
   }
+});
+
+test("Operator isolated env loader reads only the 4 non-secret flags and respects process.env precedence", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "operator-env-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, ".env.local"), [
+    "BTHWANI_ISOLATED_TEST_MODE=true",
+    "OPERATOR_ENABLE_ISOLATED_PASSKEY=true",
+    "OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP=true",
+    "OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY=false",
+    "UNRELATED_SECRET=must-not-leak",
+  ].join("\n"));
+  const loaded = loadIsolatedOperatorEnv("development", dir, {
+    NODE_ENV: "development",
+    OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY: "true",
+  });
+  assert.equal(loaded.NODE_ENV, "development");
+  assert.equal(loaded.BTHWANI_ISOLATED_TEST_MODE, "true");
+  assert.equal(loaded.OPERATOR_ENABLE_ISOLATED_PASSKEY, "true");
+  assert.equal(loaded.OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP, "true");
+  assert.equal(loaded.OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY, "true");
+  assert.equal("UNRELATED_SECRET" in loaded, false);
 });

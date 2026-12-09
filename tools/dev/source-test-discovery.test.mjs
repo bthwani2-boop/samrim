@@ -623,7 +623,6 @@ test("Windows native source and Web smoke safety require every owner and exclude
     "apps/customer/src/features/cart/cart-transport.test.mjs",
     "tools/dev/git-hooks.test.mjs",
     "tools/dev/live-development.test.mjs",
-    "tools/dev/operator-ssr-document.test.mjs",
     "tools/dev/source-snapshot.test.mjs",
     "tools/dev/web-document.test.mjs",
     "tools/dev/web-http.test.mjs",
@@ -648,7 +647,7 @@ test("Windows native source and Web smoke safety require every owner and exclude
   const result = run("--windows-platform");
   if (process.platform === "win32") {
     assert.equal(result.status, 0, result.stdout + result.stderr);
-    assert.match(result.stdout, /WINDOWS_PLATFORM_TESTS_PASS files=11 powershell_coverage=NOT_MEASURED/);
+    assert.match(result.stdout, /WINDOWS_PLATFORM_TESTS_PASS files=10 powershell_coverage=NOT_MEASURED/);
   } else {
     assert.equal(result.status, 1, result.stdout + result.stderr);
     assert.match(result.stderr, /Windows platform tests require Windows/);

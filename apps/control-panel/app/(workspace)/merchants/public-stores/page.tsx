@@ -1,9 +1,9 @@
-"use client";
-
 import { dshDevelopmentBrowserOrigin, listPublicStores, listPublicVerticals, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { publicSearchInputTitle } from "../../../../src/features/navigation/public-search-query";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -19,14 +19,14 @@ const orderabilityLabels: Record<PublicStore["orderabilityStatus"], string> = {
 
 async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // The layout gate alone is not an authorization check for parallel RSC rendering.
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="المتاجر المنشورة" description="يتطلب هذا العرض صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
-  const scope = parsePublicStoreBrowse(await searchParams);
+  const scope = parsePublicStoreBrowse(searchParams);
   const owner = dshDevelopmentBrowserOrigin;
   let page: PublicPage<PublicStore> | null = null;
   let verticals: PublicPage<PublicVertical> | null = null;
@@ -128,4 +128,4 @@ async function load({
   );
 }
 
-export default function PublicStoresMonitor(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function PublicStoresMonitor() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

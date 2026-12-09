@@ -25,7 +25,7 @@ if (live) {
   });
 }
 
-/** Actual Next and Chromium, isolated browser storage and synthetic owner
+/** Actual Vite and Chromium, isolated browser storage and synthetic owner
  * responses. No real owner traffic, credentials, funds or persisted claims.
  * Native owner integration tests remain responsible for real authorization. */
 export async function withOperatorBrowser(run, { bootstrap = false, recovery = false } = {}) {
@@ -66,8 +66,6 @@ export async function withOperatorBrowser(run, { bootstrap = false, recovery = f
         try {
           const req = route.request(), url = new URL(req.url()), method = req.method();
           if (url.origin === operatorOrigin) {
-            // Native Next development stack symbolication is not an owner relay.
-            if (method === "POST" && url.pathname === "/__nextjs_original-stack-frames" && !url.search) return await route.continue();
             if (url.pathname.startsWith("/api/") || method !== "GET" && method !== "HEAD") {
               events.push({ owner: "relay", method, path: url.pathname });
               return await route.abort();
@@ -144,8 +142,8 @@ export async function withOperatorBrowser(run, { bootstrap = false, recovery = f
   // The live path uses the existing app and Chrome; the isolated runner
   // still owns its disposable host, browser and clean environment.
   if (live) return verify();
-  const { app, nextCli, mode, env } = operatorInvocation(["--dev"]);
-  return withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", "13000"], {
+  const { app, viteCli, env } = operatorInvocation(["--dev"]);
+  return withOperatorHost(process.execPath, [viteCli, "--host", "127.0.0.1", "--port", "13000", "--strictPort"], {
     cwd: app, env: { ...env, BTHWANI_ISOLATED_TEST_MODE: "true", OPERATOR_ENABLE_ISOLATED_PASSKEY: "true",
       OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP: String(bootstrap), OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY: String(recovery) },
   }, "http://127.0.0.1:13000", verify);

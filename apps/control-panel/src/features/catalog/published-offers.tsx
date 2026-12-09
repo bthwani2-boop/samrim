@@ -12,7 +12,7 @@ import { marketplaceOfferHref, parsePublicCatalogQuery, publishedOfferHref } fro
 import catalogStyles from "./published-offers.module.css";
 
 async function load({ searchParams, pathname = "/catalog" }: Readonly<{
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  searchParams: Record<string, string | string[] | undefined>;
   pathname?: "/catalog" | "/catalog/products";
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // A route-group layout alone is not a data authorization boundary during RSC rendering.
@@ -22,7 +22,7 @@ async function load({ searchParams, pathname = "/catalog" }: Readonly<{
   }
 
   const products = pathname === "/catalog/products";
-  const selection = parsePublicCatalogQuery(await searchParams, pathname);
+  const selection = parsePublicCatalogQuery(searchParams, pathname);
   const marketplace = selection.kind === "marketplace";
   const scope = selection.kind === "offers" ? selection.scope : null;
   const marketScope = marketplace ? selection.scope : null;

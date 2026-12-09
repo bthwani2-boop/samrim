@@ -26,13 +26,15 @@ function runPowerShell(body) {
   return JSON.parse(result.stdout);
 }
 
-test("launcher declares the runtime required by native Next link resolution", () => {
-  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();child=$app.ChildScript;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
+test("launcher declares the runtime required by native Vite link resolution", () => {
+  const result = runPowerShell("$tokens=$null; $errors=$null; $ast=[System.Management.Automation.Language.Parser]::ParseFile('" + script.replaceAll("'", "''") + "',[ref]$tokens,[ref]$errors); $app=@(Get-AppDefinitions)[3]; [pscustomobject]@{minimum=$ast.ScriptRequirements.RequiredPSVersion.ToString();cli=$app.CliScript;child=$app.ChildScript;args=$app.DevArguments;parseErrors=$errors.Count}|ConvertTo-Json -Compress");
   assert.equal(result.parseErrors, 0);
   assert.equal(result.minimum, "7.2");
   // This is the application's installed executable on disk, not a root module import.
-  const serverFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/next/dist/server/lib/start-server.js");
-  assert.equal(result.child, realpathSync(serverFile));
+  const viteFile = resolve(import.meta.dirname, "../../apps/control-panel/node_modules/vite/bin/vite.js");
+  assert.equal(realpathSync(result.cli), realpathSync(viteFile));
+  assert.equal(result.child, null);
+  assert.equal(result.args, "--host 127.0.0.1 --port 13000 --strictPort");
 });
 
 test("only missing reverse mappings can be restored; unrelated and conflicting mappings are untouched", () => {
@@ -71,8 +73,8 @@ test("native app admission requires the exact manifest invocation, executable an
   assert.deepEqual(result, ["missing", "starting", "ready", ...Array(12).fill("conflict")]);
 });
 
-test("Next child listener must be the exact installed server entry and native executable", () => {
-  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[3]; $app | Add-Member -Force -NotePropertyName ChildScript -NotePropertyValue (Join-Path $app.Directory 'node_modules/next/dist/server/lib/start-server.js'); $node='native-node.exe'; $cmd='node "'+(Join-Path $app.Directory 'node_modules/next/dist/bin/next')+'" dev -H 127.0.0.1 -p '+$app.Port; $parent=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$cmd;ProcessId=10}; $childCmd='node "'+$app.ChildScript+'"'; $child=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$childCmd;ProcessId=11;ParentProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $states=@((Get-AppState $app @($parent,$child) @($listener) $node)); $child.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.ExecutablePath=$node; $child.CommandLine=$childCmd+' extra'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine='node "'+(Join-Path $app.Directory 'foreign/next/dist/server/lib/start-server.js')+'"'; $states+=Get-AppState $app @($parent,$child) @($listener) $node; $child.CommandLine=$childCmd; $child.ParentProcessId=12; $states+=Get-AppState $app @($parent,$child) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
+test("Operator Vite listener must be the exact installed CLI and native executable without foreign children", () => {
+  const result = runPowerShell(String.raw`$app=@(Get-AppDefinitions)[3]; $node='native-node.exe'; $cmd='node "'+(Join-Path $app.Directory 'node_modules/vite/bin/vite.js')+'" --host 127.0.0.1 --port '+$app.Port+' --strictPort'; $owner=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine=$cmd;ProcessId=10}; $child=[pscustomobject]@{Name='node.exe';ExecutablePath=$node;CommandLine='node "'+$app.Directory+'\foreign.js"';ProcessId=11;ParentProcessId=10}; $listener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=10}; $childListener=[pscustomobject]@{LocalAddress='127.0.0.1';LocalPort=$app.Port;OwningProcess=11}; $states=@((Get-AppState $app @($owner) @($listener) $node),(Get-AppState $app @($owner,$child) @($childListener) $node)); $owner.ExecutablePath='foreign-node.exe'; $states+=Get-AppState $app @($owner) @($listener) $node; $owner.ExecutablePath=$node; $owner.CommandLine=$cmd+' --host'; $states+=Get-AppState $app @($owner) @($listener) $node; $owner.CommandLine=$cmd; $listener.LocalAddress='0.0.0.0'; $states+=Get-AppState $app @($owner) @($listener) $node; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["ready", "conflict", "conflict", "conflict", "conflict"]);
 });
 

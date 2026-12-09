@@ -121,7 +121,7 @@ export function verifyGitIgnore(base, source = sourceReader(base)) {
     "Ignored tracked source");
   const excluded = [
     "node_modules/fixture.js", "apps/customer/node_modules/fixture.js",
-    "apps/control-panel/next-env.d.ts", "apps/merchant/.tmp/export/fixture.js",
+    "apps/control-panel/dist/fixture.js", "apps/merchant/.tmp/export/fixture.js",
     "coverage/lcov.info", "graphify-out/graph.json", ".bthwani-local/fixture.json",
     ".specify/feature.json", ".specify/workflows/runs/fixture.json",
     ".env", "infra/.env", "apps/customer/.env.local", "services/dsh/.env.test",

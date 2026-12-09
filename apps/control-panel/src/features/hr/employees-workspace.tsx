@@ -13,11 +13,11 @@ import styles from "./employees.module.css";
 
 async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="الموارد البشرية" description="لا توجد صلاحية حالية." reason="access-unverified" />;
   const owner = createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, browserAccess.session, { kind: "company" });
   const { actorId, familyId } = browserAccess.session;
-  const admitted = captureJsonRecord(await searchParams, [], ["cursor", "endState"]);
+  const admitted = captureJsonRecord(searchParams, [], ["cursor", "endState"]);
   const cursor = admitted?.cursor;
   const endState = admitted?.endState;
   if (!admitted || (cursor !== undefined && !isCompanyEmployeeId(cursor)) || (endState !== undefined && !validEmployeeEndState(endState))) {

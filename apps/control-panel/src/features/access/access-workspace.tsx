@@ -9,11 +9,11 @@ import OperatorPermissionSummary from "./operator-permission-summary";
 import OperatorWorkspaceGate from "./operator-workspace-gate";
 
 async function load({ searchParams }: Readonly<{
-  searchParams: Promise<{ actorId?: string | string[] }>;
+  searchParams: { actorId?: string | string[] };
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.originalOperator) return <OperatorWorkspaceGate hasWorkspace />;
   const permissions = await operatorIdentity.reviewOperatorPermissions(signal, browserAccess.session, browserAccess.session.actorId);
-  const admitted = captureJsonRecord(await searchParams, [], ["actorId"]);
+  const admitted = captureJsonRecord(searchParams, [], ["actorId"]);
   const actorId = admitted?.actorId;
   if (isOperatorActorId(actorId)) window.location.replace(`/access/operators/${actorId}`);
   return (

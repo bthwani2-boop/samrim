@@ -1,10 +1,10 @@
-"use client";
-
 import { type CatalogVerticalPage, createBrowserOperatorCatalog, DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type SharedCatalogProductPage } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { useMemo } from "react";
 import { Link } from "react-router";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -19,13 +19,13 @@ function pageLink(vertical?: string, after?: string): string {
 }
 
 async function load({ searchParams }: Readonly<{
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  searchParams: Record<string, string | string[] | undefined>;
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("catalog")) {
     return <WorkspaceUnavailable title="المنتجات المشتركة" description="تتطلب هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
-  const query = captureJsonRecord(await searchParams, [], ["vertical", "after"]);
+  const query = captureJsonRecord(searchParams, [], ["vertical", "after"]);
   const vertical = query?.vertical;
   const after = query?.after;
   const origin = dshDevelopmentBrowserOrigin;
@@ -74,4 +74,4 @@ async function load({ searchParams }: Readonly<{
   </main>;
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

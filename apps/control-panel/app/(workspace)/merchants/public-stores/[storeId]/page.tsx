@@ -1,10 +1,11 @@
-"use client";
 import { dshDevelopmentBrowserOrigin,
   getPublicStore, listPublicOffers, type PublicOffer, type PublicPage, type PublicStore, publicSearchInputPattern,
 } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
-import { Link } from "react-router";
+import { useMemo } from "react";
+import { Link, useParams } from "react-router";
 import { publicSearchInputTitle } from "../../../../../src/features/navigation/public-search-query";
+import { useRouteQuery } from "../../../../../src/features/navigation/route-query";
 import styles from "../../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../../src/features/session/operator-owner-view";
@@ -21,16 +22,16 @@ const statusLabels: Record<PublicStore["orderabilityStatus"], string> = {
 async function load({
   params, searchParams,
 }: Readonly<{
-  params: Promise<{ storeId: string }>;
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  params: { storeId: string };
+  searchParams: Record<string, string | string[] | undefined>;
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("merchant")) {
     return <WorkspaceUnavailable title="العروض العامة" description="تتطلب هذه القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
   }
 
-  const { storeId } = await params;
-  const scope = parsePublicStoreDetail(storeId, await searchParams);
+  const { storeId } = params;
+  const scope = parsePublicStoreDetail(storeId, searchParams);
   const owner = dshDevelopmentBrowserOrigin;
   let store: PublicStore | null = null;
   let offers: PublicPage<PublicOffer> | null = null;
@@ -128,4 +129,4 @@ async function load({
   );
 }
 
-export default function PublicStoreOffers(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function PublicStoreOffers() { const { storeId = "" } = useParams<{ storeId: string }>(); const searchParams = useRouteQuery(); const input = useMemo(() => ({ params: { storeId }, searchParams }), [storeId, searchParams]); return <OperatorOwnerView input={input} load={load} />; }

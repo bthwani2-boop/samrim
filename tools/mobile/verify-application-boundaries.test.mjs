@@ -332,9 +332,9 @@ test("uses native ignore rules without omitting tracked app modules", t => {
 
 test("authored modules cannot hide behind generated directory or declaration names", t => {
   const { put, git, check } = fixture(t);
-  put(".gitignore", "node_modules/\n.next/\napps/customer/expo-env.d.ts\napps/control-panel/next-env.d.ts\n");
+  put(".gitignore", "node_modules/\n.expo/\napps/customer/expo-env.d.ts\n");
   const hidden = [
-    "apps/customer/.next/retained.ts",
+    "apps/customer/.expo/retained.ts",
     "apps/merchant/src/features/catalog/node_modules/retained.ts",
     "packages/design-system/src/dist/retained.mts",
     "services/dsh/clients/coverage/retained.cts",
@@ -343,21 +343,19 @@ test("authored modules cannot hide behind generated directory or declaration nam
   git("add", "-f", "--", ...hidden.slice(0, 2));
   const spoofed = [
     "apps/customer/src/features/cart/expo-env.d.ts",
-    "packages/design-system/src/next-env.d.ts",
+    "packages/design-system/src/expo-env.d.ts",
     "services/dsh/clients/expo-env.d.ts",
   ];
   for (const file of spoofed) put(file, "import \"@bthwani/merchant\";");
   put("apps/customer/expo-env.d.ts", "import \"@bthwani/merchant\";");
-  put("apps/control-panel/next-env.d.ts", "import \"@bthwani/merchant\";");
-  put("apps/customer/.next/ignored.ts", "import \"@bthwani/merchant\";");
+  put("apps/customer/.expo/ignored.ts", "import \"@bthwani/merchant\";");
   let issues = check().issues;
   for (const file of [...hidden, ...spoofed]) assert.ok(issues.some(issue => issue.includes(file)), file);
-  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts", "apps/customer/.next/ignored.ts"])
+  for (const file of ["apps/customer/expo-env.d.ts", "apps/customer/.expo/ignored.ts"])
     assert.ok(!issues.some(issue => issue.includes(file)), file);
-  git("add", "-f", "--", "apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts");
+  git("add", "-f", "--", "apps/customer/expo-env.d.ts");
   issues = check().issues;
-  for (const file of ["apps/customer/expo-env.d.ts", "apps/control-panel/next-env.d.ts"])
-    assert.ok(issues.some(issue => issue.includes(file)), file);
+  assert.ok(issues.some(issue => issue.includes("apps/customer/expo-env.d.ts")));
 });
 test("public runtime modules remain within their scanned source roots", t => {
   const { put, check } = fixture(t);

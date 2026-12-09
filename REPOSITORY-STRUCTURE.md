@@ -356,7 +356,7 @@ For every component, identify the actual decision/fact, inputs/outputs, writer, 
 | Uncertain ownership or dependency | Investigate; unknown is neither KEEP proof nor DELETE authority |
 ## Dependency and runtime placement
 
-pnpm and Nx own the workspace task graph. Contract changes invalidate actual owner backend and client consumers; owner schema and WLT sandbox changes invalidate that backend. New paths must be included in affected routing. Next .next/types belongs to Operator typecheck. Evidence uses verified base/head, affected targets and required direct tests; cache or graph membership is not behavioral proof.
+pnpm and Nx own the workspace task graph. Contract changes invalidate actual owner backend and client consumers; owner schema and WLT sandbox changes invalidate that backend. New paths must be included in affected routing. Evidence uses verified base/head, affected targets and required direct tests; cache or graph membership is not behavioral proof.
 
 Keep one [environment Compose definition](infra/compose.yaml), with separate owner Dockerfiles, under the [single live development environment law](governance/engineering.md#repository-checks-and-isolated-runtime-acceptance). [Infrastructure](infra/README.md) documents the Surface application runtime, Lenovo Docker backend, native delivery, database isolation and provenance. Do not recreate the retired remote application launcher or source mirror. Missing Compose or owner Dockerfiles are open foundation defects, not operational proof. [Data lifecycle](governance/engineering.md#local-development-data-lifecycle) owns protected state and runtime requirements.
 

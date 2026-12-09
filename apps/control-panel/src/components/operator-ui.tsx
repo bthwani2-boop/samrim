@@ -110,12 +110,23 @@ export function OperatorDrawer({
   children: ReactNode;
 }>) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open) {
+      openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (!dialog.open) dialog.showModal();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+    return () => {
+      if (dialog.open) dialog.close();
+      const opener = openerRef.current;
+      if (opener?.isConnected) opener.focus();
+      openerRef.current = null;
+    };
   }, [open]);
 
   if (!open) return null;
@@ -128,10 +139,7 @@ export function OperatorDrawer({
         event.preventDefault();
         onClose();
       }}
-      onKeyDown={event => {
-        if (event.key === "Escape") onClose();
-      }}
-      onClick={event => {
+      onMouseDown={event => {
         if (event.target === dialogRef.current) onClose();
       }}
     >
@@ -168,12 +176,26 @@ export function OperatorConfirmDialog({
   onCancel: () => void;
 }>) {
   const dialogRef = useRef<HTMLDialogElement>(null);
+  const cancelRef = useRef<HTMLButtonElement>(null);
+  const openerRef = useRef<HTMLElement | null>(null);
 
   useEffect(() => {
     const dialog = dialogRef.current;
     if (!dialog) return;
-    if (open && !dialog.open) dialog.showModal();
-    else if (!open && dialog.open) dialog.close();
+    if (open) {
+      openerRef.current = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+      if (!dialog.open) dialog.showModal();
+      // Focus the non-destructive cancel action first rather than the sensitive confirm button.
+      cancelRef.current?.focus();
+    } else if (dialog.open) {
+      dialog.close();
+    }
+    return () => {
+      if (dialog.open) dialog.close();
+      const opener = openerRef.current;
+      if (opener?.isConnected) opener.focus();
+      openerRef.current = null;
+    };
   }, [open]);
 
   if (!open) return null;
@@ -191,11 +213,17 @@ export function OperatorConfirmDialog({
         <h2 className="op-dialog__title">{title}</h2>
         {description ? <p className="op-text-secondary">{description}</p> : null}
         <div className="op-row">
+          <button
+            ref={cancelRef}
+            type="button"
+            className="op-btn"
+            disabled={loading}
+            onClick={onCancel}
+          >
+            {cancelText}
+          </button>
           <OperatorButton variant="primary" danger={danger} loading={loading} onClick={onConfirm}>
             {okText}
-          </OperatorButton>
-          <OperatorButton disabled={loading} onClick={onCancel}>
-            {cancelText}
           </OperatorButton>
         </div>
       </div>

@@ -1,6 +1,12 @@
+import { randomBytes } from "node:crypto";
+import { dirname } from "node:path";
+import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
-import { defineConfig, type Plugin } from "vite";
+import { defineConfig, loadEnv, type Plugin } from "vite";
 import { canonicalOperatorEntryRedirect, resolveIsolatedOperatorConfig } from "./src/server/operator-passkey-config.ts";
+
+const configDir = dirname(fileURLToPath(import.meta.url));
+const cspNoncePlaceholder = "__BTHWANI_CSP_NONCE__";
 
 const developmentBrowserOrigins = [
   "http://identity.bthwani.localhost:3211",
@@ -8,11 +14,38 @@ const developmentBrowserOrigins = [
   "http://wlt.bthwani.localhost:3213",
 ] as const;
 
-export function buildOperatorCsp(development: boolean): string {
+const isolatedEnvKeys = [
+  "BTHWANI_ISOLATED_TEST_MODE",
+  "OPERATOR_ENABLE_ISOLATED_PASSKEY",
+  "OPERATOR_ENABLE_ISOLATED_ROOT_BOOTSTRAP",
+  "OPERATOR_ENABLE_ISOLATED_PASSKEY_RECOVERY",
+] as const;
+
+export function loadIsolatedOperatorEnv(
+  mode: string,
+  envDir = configDir,
+  processEnv: Readonly<Record<string, string | undefined>> = process.env,
+): Record<string, string | undefined> {
+  const loaded = loadEnv(mode, envDir, "");
+  const filtered: Record<string, string | undefined> = {
+    NODE_ENV: processEnv.NODE_ENV ?? (mode === "development" ? "development" : "production"),
+  };
+  for (const key of isolatedEnvKeys) {
+    filtered[key] = processEnv[key] ?? loaded[key];
+  }
+  return filtered;
+}
+
+export function buildOperatorCsp(development: boolean, nonce?: string): string {
   const connections = development ? ["'self'", "ws:", ...developmentBrowserOrigins].join(" ") : "'self'";
+  const scriptSrc = development
+    ? nonce
+      ? `script-src 'self' 'nonce-${nonce}'`
+      : "script-src 'self'"
+    : "script-src 'self'";
   return [
     "default-src 'self'",
-    development ? "script-src 'self' 'unsafe-inline'" : "script-src 'self'",
+    scriptSrc,
     "style-src 'self' 'unsafe-inline'",
     "img-src 'self' data: blob:",
     "font-src 'self' data:",
@@ -26,9 +59,9 @@ export function buildOperatorCsp(development: boolean): string {
   ].join("; ");
 }
 
-export function operatorSecurityHeaders(development: boolean): Record<string, string> {
+export function operatorSecurityHeaders(development: boolean, nonce?: string): Record<string, string> {
   return {
-    "Content-Security-Policy": buildOperatorCsp(development),
+    "Content-Security-Policy": buildOperatorCsp(development, nonce),
     "Cache-Control": "private, no-store",
     "X-Frame-Options": "DENY",
     "X-Content-Type-Options": "nosniff",
@@ -38,34 +71,60 @@ export function operatorSecurityHeaders(development: boolean): Record<string, st
 }
 
 function operatorHostPolicyPlugin(development: boolean): Plugin {
-  const headers = operatorSecurityHeaders(development);
-  const attach = (server: { middlewares: { use: (handler: (req: { headers: { host?: string } }, res: { statusCode: number; setHeader: (k: string, v: string) => void; end: () => void }, next: () => void) => void) => void } }) => {
-    server.middlewares.use((req, res, next) => {
-      const redirect = canonicalOperatorEntryRedirect(req.headers.host ?? null);
-      if (redirect) {
-        res.statusCode = 307;
-        res.setHeader("Location", redirect);
-        res.setHeader("Cache-Control", "private, no-store");
-        res.end();
-        return;
-      }
-      for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
-      next();
-    });
-  };
   return {
     name: "bthwani-operator-host-policy",
-    configureServer: attach,
-    configurePreviewServer: attach,
+    configureServer(server) {
+      server.middlewares.use((req, res, next) => {
+        const redirect = canonicalOperatorEntryRedirect(req.headers.host ?? null);
+        if (redirect) {
+          res.statusCode = 307;
+          res.setHeader("Location", redirect);
+          res.setHeader("Cache-Control", "private, no-store");
+          res.end();
+          return;
+        }
+        const nonce = development ? randomBytes(16).toString("base64") : undefined;
+        const headers = operatorSecurityHeaders(development, nonce);
+        for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+        if (nonce) {
+          const originalEnd = res.end.bind(res);
+          res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+            const contentType = String(res.getHeader("content-type") ?? "");
+            if (contentType.includes("text/html") && chunk !== undefined && chunk !== null) {
+              const html = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
+              const rewritten = html.replaceAll(cspNoncePlaceholder, nonce);
+              res.removeHeader("content-length");
+              return originalEnd(rewritten, "utf8", typeof encoding === "function" ? encoding : cb);
+            }
+            return originalEnd(chunk as never, encoding as never, cb as never);
+          }) as typeof res.end;
+        }
+        next();
+      });
+    },
+    configurePreviewServer(server) {
+      const headers = operatorSecurityHeaders(false);
+      server.middlewares.use((req, res, next) => {
+        const redirect = canonicalOperatorEntryRedirect(req.headers.host ?? null);
+        if (redirect) {
+          res.statusCode = 307;
+          res.setHeader("Location", redirect);
+          res.setHeader("Cache-Control", "private, no-store");
+          res.end();
+          return;
+        }
+        for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+        next();
+      });
+    },
   };
 }
 
-export default defineConfig(({ command }) => {
-  const development = command === "serve";
-  const isolatedConfig = development
-    ? resolveIsolatedOperatorConfig({ ...process.env, NODE_ENV: process.env.NODE_ENV ?? "development" })
-    : null;
+export default defineConfig(({ command, mode, isPreview }) => {
+  const development = command === "serve" && !isPreview && mode === "development";
+  const isolatedConfig = development ? resolveIsolatedOperatorConfig(loadIsolatedOperatorEnv(mode, configDir)) : null;
   return {
+    ...(development ? { html: { cspNonce: cspNoncePlaceholder } } : {}),
     plugins: [react(), operatorHostPolicyPlugin(development)],
     define: {
       __BTHWANI_OPERATOR_ISOLATED_CONFIG__: JSON.stringify(isolatedConfig),
@@ -74,13 +133,11 @@ export default defineConfig(({ command }) => {
       host: "127.0.0.1",
       port: 13000,
       strictPort: true,
-      headers: operatorSecurityHeaders(true),
     },
     preview: {
       host: "127.0.0.1",
       port: 13000,
       strictPort: true,
-      headers: operatorSecurityHeaders(false),
     },
     build: {
       outDir: "dist",

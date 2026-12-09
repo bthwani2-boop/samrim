@@ -83,7 +83,7 @@ type MarketOverviewProps = Readonly<{
   canVisitCatalog: boolean;
   canViewPublicMarket?: boolean;
 } & (
-  | { action?: "/workspace" | "/merchants" | "/marketing"; searchParams: Promise<Record<string, string | string[] | undefined>> }
+  | { action?: "/workspace" | "/merchants" | "/marketing"; searchParams: Record<string, string | string[] | undefined> }
   | { action: "/catalog/products"; storePicker: StoreBrowse | null }
 )>;
 
@@ -96,7 +96,7 @@ async function load(props: MarketOverviewProps, _browserAccess: BrowserOperatorW
   const productStores = props.action === "/catalog/products" ? props.storePicker : null;
   const city = props.action === "/catalog/products"
     ? props.storePicker?.city ?? null
-    : parseOperatorHomeCity(await props.searchParams);
+    : parseOperatorHomeCity(props.searchParams);
   function productStoresHref(cursor?: string) {
     const query = new URLSearchParams({ city: city ?? "" });
     if (productStores?.query) query.set("storeQ", productStores.query);

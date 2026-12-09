@@ -11,12 +11,12 @@ import { OperatorOwnerView } from "../session/operator-owner-view";
 import EmployeeProfileForm from "./employee-profile-form";
 import styles from "./employees.module.css";
 
-async function load({ id, searchParams }: Readonly<{ id: string; searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+async function load({ id, searchParams }: Readonly<{ id: string; searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!browserAccess.grants.includes("hr")) return <WorkspaceUnavailable title="ملف الموظف" description="لا توجد صلاحية حالية." reason="access-unverified" />;
   const owner = createBrowserEmployees(identityDevelopmentBrowserOrigin, dshDevelopmentBrowserOrigin, browserAccess.session, { kind: "company" });
   const actorId = browserAccess.session.actorId;
   if (!isCompanyEmployeeId(id)) return <UnavailableRecord message="معرّف سجل الموظف غير صالح." />;
-  const query = captureJsonRecord(await searchParams, [], ["beforeVersion"]);
+  const query = captureJsonRecord(searchParams, [], ["beforeVersion"]);
   const beforeVersion = query?.beforeVersion;
   if (!query || (beforeVersion !== undefined && (!isDshSafeVersionCursor(beforeVersion) || Number(beforeVersion) < 2))) {
     return <UnavailableRecord message="مؤشر سجل التغييرات غير صالح." />;

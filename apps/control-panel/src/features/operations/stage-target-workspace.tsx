@@ -36,13 +36,13 @@ function parseQuery(input: unknown) {
   } as const;
 }
 
-type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>>; manage?: true }>;
+type Input = Readonly<{ searchParams: Record<string, string | string[] | undefined>; manage?: true }>;
 
 async function load({ searchParams, manage }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!access.grants.includes("operations") || !access.grants.includes("platform_policies")) {
     return <WorkspaceUnavailable title="سياسات توقيت مراحل الطلب" description="تتطلب قراءة السياسة صلاحيتَي العمليات وسياسات المنصة." reason="access-unverified" />;
   }
-  const query = parseQuery(await searchParams);
+  const query = parseQuery(searchParams);
   let target: OrderStageTarget | undefined;
   let notice = "";
   if (query.kind === "invalid") notice = "اختر نوع التنفيذ والمرحلة، وأدخل رقم إصدار صحيحًا عند البحث في السجل.";

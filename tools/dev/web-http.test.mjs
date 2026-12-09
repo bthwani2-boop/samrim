@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import { createServer as createTcpServer } from "node:net";
 import { test } from "node:test";
 import { assertAssetResponse } from "../mobile/verify-expo-web-http.mjs";
-import { assertHtmlDocument } from "./operator-ssr-document.mjs";
+import { assertArabicHtmlDocument } from "./web-document.mjs";
 import { mimeEssence, requestWebHttp } from "./web-http.mjs";
 
 const script = "/_expo/static/js/web/index-abc.js";
@@ -72,7 +72,7 @@ test("Web HTTP admits only unambiguous UTF-8 text on the actual HTTP boundary", 
     const base = "http://127.0.0.1:" + server.address().port;
     for (const route of ["/valid", "/meta", "/bom"]) {
       const good = await requestWebHttp(base + route);
-      assertHtmlDocument(await good.text(), { body: arabic, route });
+      assertArabicHtmlDocument(await good.text(), { body: arabic, route });
     }
     for (const route of ["/legacy", "/duplicate", "/same", "/bad-utf8", "/bad-json", "/missing-meta", "/wrong-meta", "/late-meta", "/comment-meta", "/conflicting-meta", "/legacy-meta"]) {
       await assert.rejects(() => requestWebHttp(base + route), /Content-Type|UTF-8/, route);

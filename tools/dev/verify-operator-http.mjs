@@ -1,5 +1,5 @@
 #!/usr/bin/env node
-// Operator real-route CSP/SSR smoke. Default: production Next build; --dev: isolated Next development host.
+// Operator real-route CSP/CSR smoke. Default: production Vite preview build; --dev: isolated Vite development host.
 // No provider credentials, external network, user records, or application services.
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
@@ -8,11 +8,11 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { assertHtmlDocument, bodyText } from "./operator-ssr-document.mjs";
-import { attr, child, elements, htmlElement, isExecutableScriptEntry, scriptKind } from "./web-document.mjs";
+import { assertArabicHtmlDocument, attr, child, elements, htmlElement, isExecutableScriptEntry, scriptKind } from "./web-document.mjs";
 import { mimeEssence, requestWebHttp } from "./web-http.mjs";
 import { assertNoWebEnvironmentFiles, isolatedWebEnvironment } from "./web-smoke-environment.mjs";
 
+const cspNoncePlaceholder = "__BTHWANI_CSP_NONCE__";
 
 // The OS owns endpoint admission. The probe never accepts or sends an HTTP request
 // to an existing listener, and closes only its own disposable socket.
@@ -45,7 +45,7 @@ async function requireUnoccupiedLoopback(port, phase) {
   catch (error) { throw new Error("Operator " + phase + ": loopback endpoint already in use or unavailable", { cause: error }); }
 }
 
-// Independent exact contract for the currently admitted Operator proxy policy.
+// Independent exact contract for the currently admitted Operator Vite host policy.
 // HTTP fields must be ASCII: Unicode trimming can admit a browser-ignored directive.
 function asciiField(value, message) {
   assert.ok(value && !/[^\t\x20-\x7e]/u.test(value), message);
@@ -65,13 +65,18 @@ export function assertOperatorPolicy(response, route, development) {
     directives.set(name, values);
   }
   const nonceTokens = (directives.get("script-src") ?? []).filter(value => value.startsWith("'nonce-"));
-  assert.equal(nonceTokens.length, 1, route + ": expected exactly one script nonce");
-  const nonce = /^'nonce-([A-Za-z0-9+/]+={0,2})'$/u.exec(nonceTokens[0])?.[1];
-  assert.ok(nonce && Buffer.from(nonce, "base64").length >= 16 &&
-    Buffer.from(nonce, "base64").toString("base64") === nonce, route + ": malformed or short nonce");
+  let nonce = null;
+  if (development) {
+    assert.equal(nonceTokens.length, 1, route + ": expected exactly one script nonce in development");
+    nonce = /^'nonce-([A-Za-z0-9+/]+={0,2})'$/u.exec(nonceTokens[0])?.[1] ?? null;
+    assert.ok(nonce && Buffer.from(nonce, "base64").length >= 16 &&
+      Buffer.from(nonce, "base64").toString("base64") === nonce, route + ": malformed or short nonce");
+  } else {
+    assert.equal(nonceTokens.length, 0, route + ": unexpected script nonce in production static CSP");
+  }
   const expected = new Map([
     ["default-src", ["'self'"]],
-    ["script-src", ["'self'", nonceTokens[0], "'strict-dynamic'", ...(development ? ["'unsafe-eval'"] : [])]],
+    ["script-src", development ? ["'self'", nonceTokens[0]] : ["'self'"]],
     ["style-src", ["'self'", "'unsafe-inline'"]],
     ["img-src", ["'self'", "data:", "blob:"]],
     ["font-src", ["'self'", "data:"]],
@@ -93,20 +98,21 @@ export function assertOperatorPolicy(response, route, development) {
     assert.ok(actual?.length === values.length && distinct.size === values.length &&
       values.every(value => distinct.has(value)), route + ": CSP directive " + name);
   }
-  // Next's dynamic 404 adds stricter revalidation directives.
   const cache = asciiField(response.headers.get("cache-control"), route + ": expected ASCII Cache-Control")
     .split(",").map(value => value.trim().toLowerCase());
   const distinctCache = new Set(cache);
   const admitted = new Set(["no-store", "private", "max-age=0", "must-revalidate", "no-cache"]);
-  assert.ok(distinctCache.has("no-store") && (development || distinctCache.has("private")) &&
+  assert.ok(distinctCache.has("no-store") && distinctCache.has("private") &&
     distinctCache.size === cache.length && cache.every(value => admitted.has(value)),
-  route + ": nonce response must not be cached " + JSON.stringify(cache));
+  route + ": operator document must not be cached " + JSON.stringify(cache));
   return nonce;
 }
 
-export function assertOperatorDocument(html, { route, body, expectedStatus, nonce }) {
-  const doc = assertHtmlDocument(html, { route, body });
+export function assertOperatorDocument(html, { route, nonce = null, development = false }) {
+  assert.ok(!html.includes(cspNoncePlaceholder), route + ": leaked unreplaced CSP nonce placeholder");
+  const doc = assertArabicHtmlDocument(html, { route });
   const head = child(doc, "head");
+  const body = child(doc, "body");
   const robots = [...elements(head)].filter(node => htmlElement(node, "meta") &&
     attr(node, "name")?.toLowerCase() === "robots");
   assert.ok(robots.length > 0 && robots.every(node => {
@@ -114,50 +120,52 @@ export function assertOperatorDocument(html, { route, body, expectedStatus, nonc
     return tokens.includes("noindex") && !tokens.includes("index") && !tokens.includes("all");
   }),
   route + ": missing exact noindex metadata " + JSON.stringify(robots.map(node => attr(node, "content"))));
+  const mount = [...elements(body)].find(node => htmlElement(node, "div") && attr(node, "id") === "root");
+  assert.ok(mount, route + ": missing Operator #root mount element");
   const scripts = [...elements(doc)].filter(node => htmlElement(node, "script") && scriptKind(node));
-  assert.ok(scripts.some(script => isExecutableScriptEntry(script)), route + ": no executable SSR scripts");
-  for (const script of scripts) {
-    assert.equal(attr(script, "nonce"), nonce, route + ": SSR script nonce mismatch");
-  }
-  if (expectedStatus === 404) {
-    assert.ok([...elements(child(doc, "body"))].some(node => htmlElement(node, "a") &&
-      attr(node, "href") === "/" && bodyText(node).trim() === "العودة إلى لوحة المشغّل"),
-    route + ": missing safe Arabic recovery link");
+  assert.ok(scripts.some(script => isExecutableScriptEntry(script)), route + ": no executable CSR scripts");
+  if (development) {
+    assert.ok(typeof nonce === "string" && nonce.length > 0, route + ": development document requires CSP nonce");
+    for (const script of scripts) {
+      assert.equal(attr(script, "nonce"), nonce, route + ": development script nonce mismatch");
+    }
   }
 }
 
-async function verifyResponse(response, route, expectedStatus, body, development, seenNonces) {
-  assert.equal(response.status, expectedStatus, route + ": wrong status");
+async function verifyResponse(response, route, development, seenNonces) {
+  assert.equal(response.status, 200, route + ": wrong status");
   assert.equal(mimeEssence(response), "text/html", route + ": not HTML");
   for (const [name, value] of [
     ["x-frame-options", "DENY"], ["x-content-type-options", "nosniff"],
-    ["referrer-policy", "strict-origin-when-cross-origin"],
+    ["referrer-policy", "no-referrer"],
     ["permissions-policy", "camera=(), microphone=(), geolocation=(), payment=()"],
     ["x-powered-by", null],
   ]) assert.equal(response.headers.get(name), value, route + ": header " + name);
   const nonce = assertOperatorPolicy(response, route, development);
-  assert.ok(!seenNonces.has(nonce), route + ": repeated response nonce");
-  seenNonces.add(nonce);
-  assertOperatorDocument(await response.text(), { route, body, expectedStatus, nonce });
+  if (development) {
+    assert.ok(nonce && !seenNonces.has(nonce), route + ": repeated response nonce");
+    seenNonces.add(nonce);
+  }
+  assertOperatorDocument(await response.text(), { route, nonce, development });
   return nonce;
 }
 
 export function operatorInvocation(args, app = fileURLToPath(new URL("../../apps/control-panel/", import.meta.url))) {
   assert.ok(args.length === 0 || (args.length === 1 && args[0] === "--dev"),
-    "Use no arguments for the production build or --dev for the development host");
+    "Use no arguments for the production preview or --dev for the development host");
   const development = args[0] === "--dev";
   const directory = path.resolve(app);
 
   assertNoWebEnvironmentFiles(directory);
-  const nextCli = path.join(directory, "node_modules", "next", "dist", "bin", "next");
-  assert.ok(existsSync(nextCli), "Install the existing frozen workspace dependencies first");
+  const viteCli = path.join(directory, "node_modules", "vite", "bin", "vite.js");
+  assert.ok(existsSync(viteCli), "Install the existing frozen workspace dependencies first");
   if (!development) {
-    assert.ok(existsSync(path.join(directory, ".next", "BUILD_ID")),
+    assert.ok(existsSync(path.join(directory, "dist", "index.html")),
       "Run pnpm --dir apps/control-panel build before the production HTTP smoke");
   }
 
-  const mode = development ? "dev" : "start";
-  return { development, app: directory, nextCli, mode,
+  const mode = development ? "dev" : "preview";
+  return { development, app: directory, viteCli, mode,
     env: isolatedWebEnvironment(process.env, development ? "development" : "production") };
 }
 
@@ -167,7 +175,7 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
   const port = operatorHostPort(base, readinessPath);
   // An existing live or foreign host must not receive disposable test traffic.
   // A later bind race still belongs to the native child: its successful bind
-  // and Next readiness output are required before the callback.
+  // and Vite readiness output are required before the callback.
   await requireUnoccupiedLoopback(port, "startup");
   const server = spawn(executable, args, {
     cwd, env, windowsHide: true, stdio: ["ignore", "pipe", "pipe"],
@@ -202,12 +210,14 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
     while (performance.now() < expires) {
       if (childError || stopped()) throw new Error("Operator host exited before readiness: " + diagnostic());
       // Never probe HTTP before the native host reports that it has bound.
-      if (/Ready in\b/i.test(output)) {
+      if (/(?:Local:\s+http:\/\/127\.0\.0\.1:|Ready in\b)/i.test(output)) {
         try {
           const remaining = Math.max(1, Math.ceil(expires - performance.now()));
           const response = await requestWebHttp(base + readinessPath, { signal: AbortSignal.timeout(Math.min(2500, remaining)) });
           await response.arrayBuffer();
-          ready = response.status === 200 && performance.now() < expires;
+          const canonicalRedirect = base === "http://127.0.0.1:13000" && response.status === 307 &&
+            response.headers.get("location") === "http://localhost:13000/";
+          ready = (response.status === 200 || canonicalRedirect) && performance.now() < expires;
           if (ready) break;
         } catch { /* The owned listener may not yet serve its document. */ }
       }
@@ -240,37 +250,29 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
   return verified;
 }
 
-
 async function main(args) {
-  const { development, app, nextCli, mode, env } = operatorInvocation(args);
+  const { development, app, viteCli, env } = operatorInvocation(args);
   const port = await availableLoopbackPort(0);
   const base = "http://127.0.0.1:" + port;
-  const receipt = await withOperatorHost(process.execPath, [nextCli, mode, "-H", "127.0.0.1", "-p", String(port)],
-    { cwd: app, env }, base, async () => {
-    const routes = [
-      ["/", 200, "دخول المشغّل"],
-      ["/workspace", 200, "الوصول إلى هذه المساحة غير متاح"],
-      ["/health", 404, "الصفحة غير موجودة"],
-      ["/lab", 404, "الصفحة غير موجودة"],
-      ["/nonexistent-operator-route", 404, "الصفحة غير موجودة"],
-    ];
+  const hostArgs = [viteCli, ...(development ? [] : ["preview"]), "--host", "127.0.0.1", "--port", String(port), "--strictPort"];
+  const receipt = await withOperatorHost(process.execPath, hostArgs, { cwd: app, env }, base, async () => {
+    const routes = ["/", "/workspace", "/nonexistent-operator-route"];
     const seenNonces = new Set();
-    for (const [route, expectedStatus, visibleText] of routes) {
+    for (const route of routes) {
       await verifyResponse(await requestWebHttp(base + route, {
         signal: AbortSignal.timeout(7000),
-      }), route, expectedStatus, visibleText, development, seenNonces);
+      }), route, development, seenNonces);
     }
     await verifyResponse(await requestWebHttp(base + "/", { signal: AbortSignal.timeout(7000) }),
-      "/ repeated", 200, routes[0][2], development, seenNonces);
+      "/ repeated", development, seenNonces);
     const forged = await requestWebHttp(base + "/workspace", {
       signal: AbortSignal.timeout(7000),
       headers: { "x-nonce": "attacker-controlled", "Content-Security-Policy": "script-src 'unsafe-inline'" },
     });
-    const forgedNonce = await verifyResponse(forged, "/workspace forged request", 200, routes[1][2], development, seenNonces);
-    assert.notEqual(forgedNonce, "attacker-controlled", "client-supplied nonce was accepted");
+    const forgedNonce = await verifyResponse(forged, "/workspace forged request", development, seenNonces);
+    if (development) assert.notEqual(forgedNonce, "attacker-controlled", "client-supplied nonce was accepted");
     return "OPERATOR_" + (development ? "DEVELOPMENT" : "PRODUCTION") + "_HTTP_SMOKE_PASS routes=" + routes.length +
-      " nonce_unique=" + seenNonces.size + " forged_header_rejected=true script_csp=enforced unsafe_eval=" +
-      (development ? "development_only" : "disabled") + " style_inline_exception=true browser_hydration=NOT_RUN";
+      " nonce_unique=" + seenNonces.size + " forged_header_rejected=true script_csp=enforced unsafe_inline=disabled unsafe_eval=disabled browser_hydration=NOT_RUN";
   });
   // A receipt is publishable only after the owned host confirms closure.
   console.log(receipt);

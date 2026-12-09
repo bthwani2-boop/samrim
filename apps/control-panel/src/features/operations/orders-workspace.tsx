@@ -10,14 +10,14 @@ import { OperatorOwnerView } from "../session/operator-owner-view";
 import { parseOrderSelection } from "./order-selection";
 import { StageTargetSummary, stageLabels } from "./stage-target-summary";
 
-type Input = Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>;
+type Input = Readonly<{ searchParams: Record<string, string | string[] | undefined> }>;
 
 async function load({ searchParams }: Input, access: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   if (!access.grants.includes("operations")) {
     return <WorkspaceUnavailable title="العمليات والطلبات" description="تتطلب قراءة الطلبات صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
-  const selection = parseOrderSelection(await searchParams);
+  const selection = parseOrderSelection(searchParams);
   const canReadStageTarget = access.grants.includes("platform_policies");
   let snapshot: OrderPreparation | undefined;
   let stageTarget: OrderStageTarget | undefined;

@@ -32,7 +32,6 @@ const windowsPlatformOwners = [
   "apps/customer/src/features/cart/cart-transport.test.mjs",
   "tools/dev/git-hooks.test.mjs",
   "tools/dev/live-development.test.mjs",
-  "tools/dev/operator-ssr-document.test.mjs",
   "tools/dev/source-snapshot.test.mjs",
   "tools/dev/web-document.test.mjs",
   "tools/dev/web-http.test.mjs",

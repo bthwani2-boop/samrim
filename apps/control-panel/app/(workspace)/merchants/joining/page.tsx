@@ -1,8 +1,8 @@
-"use client";
-
 import { dshDevelopmentBrowserOrigin, listPublicCities, publicIdInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
+import { useMemo } from "react";
 import { Link } from "react-router";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -11,8 +11,8 @@ import { parsePublicationReviewScope, publicationReviewHref } from "../../../../
 import { PublicationReviewFacts, PublicationReviewPageSummary } from "../../../../src/features/stores/store-details";
 
 
-async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
-  const input = await searchParams;
+async function load({ searchParams }: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+  const input = searchParams;
   const review = await readOperatorPublicationReview(input, browserAccess, signal);
   if (review.kind === "denied") return <WorkspaceUnavailable title="مراجعة المتاجر"
     description="تتطلب القراءة صلاحية إدارة التجار الحالية." reason="access-unverified" />;
@@ -71,4 +71,4 @@ async function load({ searchParams }: Readonly<{ searchParams: Promise<Record<st
   </main>;
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

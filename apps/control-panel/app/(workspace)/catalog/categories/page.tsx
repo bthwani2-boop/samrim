@@ -1,13 +1,13 @@
-"use client";
-
 import { type CatalogCategoryPage, type CatalogVerticalPage, createBrowserOperatorCatalog, dshDevelopmentBrowserOrigin, listPublicCities, listPublicVerticals, type PublicPage, type PublicVertical, publicIdInputPattern } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { useMemo } from "react";
 import { Link } from "react-router";
 import { parseCatalogTaxonomyQuery, parsePublicVerticalQuery } from "../../../../src/features/catalog/catalog-route-query";
 import CategoryEditor from "../../../../src/features/catalog/category-editor";
 import VerticalEditor from "../../../../src/features/catalog/vertical-editor";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../../../../src/features/operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../../../../src/features/session/operator-owner-view";
@@ -20,7 +20,7 @@ function verticalPageHref(city: string, cursor?: string): string {
 }
 
 async function load({ searchParams }: Readonly<{
-  searchParams: Promise<Record<string, string | string[] | undefined>>;
+  searchParams: Record<string, string | string[] | undefined>;
 }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   // Layout metadata never grants access; verify Identity again before reading DSH.
   const access = { ...browserAccess.session, grants: browserAccess.grants };
@@ -28,7 +28,7 @@ async function load({ searchParams }: Readonly<{
     return <WorkspaceUnavailable title="الفئات" description="تحتاج هذه الصفحة صلاحية الكتالوج الحالية." reason="access-unverified" />;
   }
 
-  const params = captureJsonRecord(await searchParams, [], ["vertical", "after", "verticalAfter", "city", "cursor"]);
+  const params = captureJsonRecord(searchParams, [], ["vertical", "after", "verticalAfter", "city", "cursor"]);
   const taxonomy = parseCatalogTaxonomyQuery(params);
   if (taxonomy) {
     const owner = dshDevelopmentBrowserOrigin;
@@ -152,4 +152,4 @@ async function load({ searchParams }: Readonly<{
   );
 }
 
-export default function Page(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function Page() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }

@@ -1,8 +1,8 @@
-"use client";
-
 import { createBrowserStoreAvailability, dshDevelopmentBrowserOrigin, formatStoreScheduleMinute, publicIdInputPattern, type StoreOperationalAvailability } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
+import { useMemo } from "react";
+import { useRouteQuery } from "../../../../src/features/navigation/route-query";
 import { parseStoreAvailabilityQuery } from "../../../../src/features/operations/store-availability-query";
 import StorePauseForm from "../../../../src/features/operations/store-pause-form";
 import styles from "../../../../src/features/operator-shell/operator-shell.module.css";
@@ -14,13 +14,13 @@ const weekdays = ["الأحد", "الإثنين", "الثلاثاء", "الأر�
 
 async function load({
   searchParams,
-}: Readonly<{ searchParams: Promise<Record<string, string | string[] | undefined>> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
+}: Readonly<{ searchParams: Record<string, string | string[] | undefined> }>, browserAccess: BrowserOperatorWorkspaceAccess, signal: AbortSignal) {
   const access = { ...browserAccess.session, grants: browserAccess.grants };
   if (!access?.grants.includes("operations")) {
     return <WorkspaceUnavailable title="إتاحة المتجر التشغيلية" description="تتطلب قراءة بيانات التشغيل صلاحية العمليات الحالية." reason="access-unverified" />;
   }
 
-  const storeId = parseStoreAvailabilityQuery(await searchParams);
+  const storeId = parseStoreAvailabilityQuery(searchParams);
   const owner = dshDevelopmentBrowserOrigin;
   let snapshot: StoreOperationalAvailability | null = null;
   let message = "";
@@ -90,4 +90,4 @@ async function load({
   );
 }
 
-export default function StoreOperationalInspector(props: Parameters<typeof load>[0]) { return <OperatorOwnerView input={props} load={load} />; }
+export default function StoreOperationalInspector() { const searchParams = useRouteQuery(); const input = useMemo(() => ({ searchParams }), [searchParams]); return <OperatorOwnerView input={input} load={load} />; }
