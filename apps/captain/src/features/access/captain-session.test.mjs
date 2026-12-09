@@ -18,11 +18,12 @@ test("presentation accepts a canonical current Captain view, not another role", 
 test("session expiry denies exactly at the boundary and cannot be extended by presentation", t => {
   const clock = t.mock.method(Date, "now", () => now + 59_999);
   t.mock.method(performance, "now", () => 100);
-  assert.equal(hasActiveCaptainSession(valid), true);
+  const session = { ...valid };
+  assert.equal(hasActiveCaptainSession(session), true);
   clock.mock.mockImplementation(() => now + 60_000);
-  assert.equal(hasActiveCaptainSession(valid), false);
+  assert.equal(hasActiveCaptainSession(session), false);
   clock.mock.mockImplementation(() => now + 60_001);
-  assert.equal(hasActiveCaptainSession(valid), false);
+  assert.equal(hasActiveCaptainSession(session), false);
 });
 
 test("malformed, noncanonical and incomplete owner representations fail closed", t => {
