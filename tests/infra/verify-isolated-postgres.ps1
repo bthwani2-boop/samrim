@@ -567,6 +567,30 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     }
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
+    # Exercise the exact notification repository SQL permissions in a rolled-back
+    # transaction. No provider or persistent device registration participates.
+    $pushProof = @"
+BEGIN;
+INSERT INTO $dshSchema.actor_push_devices(actor_id,actor_role,device_id,platform,provider,push_token,registered_at,revoked_at)
+VALUES ('acl-proof-actor','customer','acl-device-01','android','expo','ExpoPushToken[synthetic-acl-proof]',transaction_timestamp(),NULL)
+ON CONFLICT (actor_id,actor_role,device_id) DO UPDATE SET platform=EXCLUDED.platform,provider=EXCLUDED.provider,push_token=EXCLUDED.push_token,registered_at=transaction_timestamp(),revoked_at=NULL;
+INSERT INTO $dshSchema.actor_push_devices(actor_id,actor_role,device_id,platform,provider,push_token,registered_at,revoked_at)
+VALUES ('acl-proof-actor','customer','acl-device-01','android','expo','ExpoPushToken[synthetic-acl-rotated]',transaction_timestamp(),NULL)
+ON CONFLICT (actor_id,actor_role,device_id) DO UPDATE SET platform=EXCLUDED.platform,provider=EXCLUDED.provider,push_token=EXCLUDED.push_token,registered_at=transaction_timestamp(),revoked_at=NULL;
+UPDATE $dshSchema.actor_push_devices SET revoked_at=transaction_timestamp() WHERE actor_id='acl-proof-actor' AND actor_role='customer' AND device_id='acl-device-01' AND revoked_at IS NULL;
+SELECT (count(*)=1 AND bool_and(revoked_at IS NOT NULL AND push_token='ExpoPushToken[synthetic-acl-rotated]'))::text FROM $dshSchema.actor_push_devices WHERE actor_id='acl-proof-actor';
+ROLLBACK;
+"@
+    $pushResult = $pushProof | & docker --context $DockerContext exec -i $container psql -X -qAt -h 127.0.0.1 -U bthwani_dsh_runtime -d $dshDb -v ON_ERROR_STOP=1 -f -
+    if ($LASTEXITCODE -ne 0 -or ($pushResult -join '').Trim() -cne 'true') { throw 'DSH push binding ACL proof failed' }
+    Assert-Pg $dshDb 'bthwani_dsh_runtime' "SELECT count(*) FROM $dshSchema.actor_push_devices;" '0'
+    foreach ($column in @('actor_id','actor_role','device_id')) {
+        Assert-Denied $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.actor_push_devices SET $column=$column WHERE false;"
+    }
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "DELETE FROM $dshSchema.actor_push_devices WHERE false;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "TRUNCATE $dshSchema.actor_push_devices;"
+    Assert-Denied $dshDb 'bthwani_dsh_runtime' "INSERT INTO $dshSchema.actor_notifications(recipient_actor_id,event_id,kind,occurred_at) VALUES ('acl-proof-actor','captain-standing-1','CAPTAIN_STANDING_APPROVED',transaction_timestamp());"
+    Write-Output 'PG_DSH_PUSH_ACL_PASS binding_write=yes immutable_identity=yes intent_insert_denied=yes rollback=yes'
     $withRuntimeAccess = Read-DshSnapshot $dshDb
     Assert-PgError $dshDb 'bthwani_dsh_runtime' "UPDATE $dshSchema.catalog_categories SET active=false,version=2 WHERE id='restore-parent';" '23514'
     Assert-PgError $dshDb 'bthwani_dsh_runtime' "INSERT INTO $dshSchema.catalog_categories(id,vertical_id,parent_id,name,active,version) VALUES ('restore-wrong-parent','restore-other','restore-parent','Invalid',true,1);" '23514'

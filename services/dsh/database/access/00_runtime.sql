@@ -57,6 +57,16 @@ REVOKE ALL ON __SCHEMA__.actor_notifications FROM PUBLIC;
 GRANT SELECT ON __SCHEMA__.actor_notifications TO bthwani_dsh_runtime;
 GRANT UPDATE (read_at) ON __SCHEMA__.actor_notifications TO bthwani_dsh_runtime;
 
+-- Device bindings are separate from immutable notification intent. The
+-- serving repository may register, rotate and revoke a binding, but may
+-- not rewrite its actor/role/device identity or erase it.
+REVOKE ALL ON __SCHEMA__.actor_push_devices FROM PUBLIC;
+GRANT SELECT ON __SCHEMA__.actor_push_devices TO bthwani_dsh_runtime;
+GRANT INSERT (actor_id, actor_role, device_id, platform, provider, push_token, registered_at, revoked_at)
+ON __SCHEMA__.actor_push_devices TO bthwani_dsh_runtime;
+GRANT UPDATE (platform, provider, push_token, registered_at, revoked_at)
+ON __SCHEMA__.actor_push_devices TO bthwani_dsh_runtime;
+
 -- Explicit current owner read inventory. No default grants on future objects.
 GRANT SELECT ON
     __SCHEMA__.public_revision, __SCHEMA__.service_cities,
