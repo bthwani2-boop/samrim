@@ -2,7 +2,6 @@ import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import {
   type CustomerManualWithdrawalReadback,
   createBrowserFinanceWithdrawalsAndRefunds,
-  type ManualWithdrawalStage,
   type OrderRefundCompensationsReadback,
   WltReadError,
   wltDevelopmentBrowserOrigin,
@@ -11,6 +10,8 @@ import { type FormEvent, useCallback, useState } from "react";
 import { useOperatorSession } from "../session/operator-session-context";
 
 const wltOrigin = wltDevelopmentBrowserOrigin;
+
+type AdmittedWithdrawalStage = "REQUESTED" | "APPROVED_HELD" | "REJECTED";
 
 export default function WithdrawalCompensationReview({
   initialWithdrawalId,
@@ -25,24 +26,15 @@ export default function WithdrawalCompensationReview({
   const [withdrawalError, setWithdrawalError] = useState<string | null>(null);
 
   const [wdOpId, setWdOpId] = useState("");
-  const [wdStage, setWdStage] = useState<ManualWithdrawalStage>("REQUESTED");
+  const [wdStage, setWdStage] = useState<AdmittedWithdrawalStage>("REQUESTED");
   const [wdCustomerId, setWdCustomerId] = useState("");
   const [wdAmount, setWdAmount] = useState("");
-  const [wdStmtRef, setWdStmtRef] = useState("");
   const [wdReason, setWdReason] = useState("");
   const [wdMessage, setWdMessage] = useState<string | null>(null);
 
   const [orderId, setOrderId] = useState(initialOrderId);
   const [compData, setCompData] = useState<OrderRefundCompensationsReadback | null>(null);
   const [compError, setCompError] = useState<string | null>(null);
-
-  const [adjId, setAdjId] = useState("");
-  const [lineId, setLineId] = useState("");
-  const [compCustomerId, setCompCustomerId] = useState("");
-  const [lineAmt, setLineAmt] = useState("");
-  const [compAmt, setCompAmt] = useState("");
-  const [compReason, setCompReason] = useState("");
-  const [compMessage, setCompMessage] = useState<string | null>(null);
 
   const buildOwner = useCallback(() => {
     if (sessionState.status !== "verified") return null;
@@ -81,7 +73,7 @@ export default function WithdrawalCompensationReview({
           stage: wdStage,
           customerActorId: wdCustomerId.trim(),
           amountYer: wdAmount.trim(),
-          statementReference: wdStage === "RECONCILED_COMPLETED" ? wdStmtRef.trim() : null,
+          statementReference: null,
           reason: wdReason.trim(),
         },
         AbortSignal.timeout(10_000),
@@ -94,7 +86,7 @@ export default function WithdrawalCompensationReview({
         setWdMessage("تعذّر تسجيل مرحلة السحب لدى WLT.");
       }
     }
-  }, [buildOwner, wdAmount, wdCustomerId, wdOpId, wdReason, wdStage, wdStmtRef, withdrawalId]);
+  }, [buildOwner, wdAmount, wdCustomerId, wdOpId, wdReason, wdStage, withdrawalId]);
 
   const handleReadCompensations = useCallback(async (e: FormEvent) => {
     e.preventDefault();
@@ -111,37 +103,6 @@ export default function WithdrawalCompensationReview({
       setCompError("تعذّر قراءة تعويضات الاسترداد للطلب من WLT.");
     }
   }, [buildOwner, orderId]);
-
-  const handleRecordCompensation = useCallback(async (e: FormEvent) => {
-    e.preventDefault();
-    setCompMessage(null);
-    const owner = buildOwner();
-    if (!owner) {
-      setCompMessage("تتطلب الجلسة تحققًا صالحًا من Identity.");
-      return;
-    }
-    try {
-      const res = await owner.recordOrderCompensation(
-        orderId.trim(),
-        {
-          adjustmentId: adjId.trim(),
-          orderLineId: lineId.trim(),
-          customerActorId: compCustomerId.trim(),
-          originalLineAmountYer: lineAmt.trim(),
-          compensatedAmountYer: compAmt.trim(),
-          reason: compReason.trim(),
-        },
-        AbortSignal.timeout(10_000),
-      );
-      setCompMessage(`تم تسجيل تعويض السطر (${res.value.adjustmentId} — ${res.value.state}).`);
-    } catch (err) {
-      if (err instanceof WltReadError && err.status === 409) {
-        setCompMessage("تعارض: تم تعويض هذا السطر مسبقًا أو يوجد تضارب في رقم التسوية.");
-      } else {
-        setCompMessage("تعذّر تسجيل تعويض الاسترداد لدى WLT.");
-      }
-    }
-  }, [adjId, buildOwner, compAmt, compCustomerId, compReason, lineAmt, lineId, orderId]);
 
   return (
     <div style={{ display: "grid", gap: "2rem" }}>
@@ -171,17 +132,19 @@ export default function WithdrawalCompensationReview({
 
         <form onSubmit={(e) => void handleRecordWithdrawal(e)} style={{ display: "grid", gap: "0.75rem", maxWidth: "36rem", marginTop: "1rem" }}>
           <h3>تسجيل مرحلة سحب جديدة</h3>
+          <p>
+            المراحل المتاحة حاليًا: الطلب، والاعتماد والحجز، والرفض قبل الحجز. تبقى المطابقة والإتمام وتحرير الحجز مغلقة حتى استكمال إثبات التحويل وكشف الحساب والقيد المالي لدى WLT.
+          </p>
           <label style={{ display: "grid", gap: "0.25rem" }}>
             معرّف العملية (operationId)
             <input value={wdOpId} onChange={(e) => setWdOpId(e.target.value)} required style={{ minHeight: 44 }} />
           </label>
           <label style={{ display: "grid", gap: "0.25rem" }}>
             المرحلة
-            <select value={wdStage} onChange={(e) => setWdStage(e.target.value as ManualWithdrawalStage)} style={{ minHeight: 44 }}>
+            <select value={wdStage} onChange={(e) => setWdStage(e.target.value as AdmittedWithdrawalStage)} style={{ minHeight: 44 }}>
               <option value="REQUESTED">REQUESTED (طلب سحب)</option>
               <option value="APPROVED_HELD">APPROVED_HELD (اعتماد وحجز)</option>
-              <option value="RECONCILED_COMPLETED">RECONCILED_COMPLETED (مطابقة وإتمام)</option>
-              <option value="REJECTED">REJECTED (رفض)</option>
+              <option value="REJECTED">REJECTED (رفض قبل الحجز)</option>
             </select>
           </label>
           <label style={{ display: "grid", gap: "0.25rem" }}>
@@ -192,12 +155,6 @@ export default function WithdrawalCompensationReview({
             المبلغ (ريال يمني)
             <input value={wdAmount} onChange={(e) => setWdAmount(e.target.value)} required style={{ minHeight: 44 }} />
           </label>
-          {wdStage === "RECONCILED_COMPLETED" ? (
-            <label style={{ display: "grid", gap: "0.25rem" }}>
-              مرجع كشف الحساب
-              <input value={wdStmtRef} onChange={(e) => setWdStmtRef(e.target.value)} required style={{ minHeight: 44 }} />
-            </label>
-          ) : null}
           <label style={{ display: "grid", gap: "0.25rem" }}>
             السبب الموثّق
             <input value={wdReason} onChange={(e) => setWdReason(e.target.value)} required style={{ minHeight: 44 }} />
@@ -209,7 +166,7 @@ export default function WithdrawalCompensationReview({
 
       <section aria-labelledby="refund-compensation-section">
         <h2 id="refund-compensation-section">تعويض الاسترداد لسطر طلب (مرة واحدة)</h2>
-        <p>قراءة وتسجيل تعويضات إزالة الأصناف المموّلة من المنصة بسقف قيمة السطر الأصلي لدى WLT.</p>
+        <p>قراءة تعويضات إزالة الأصناف المموّلة من المنصة لدى WLT. تسجيل تعويض جديد مغلق حاليًا حتى ربط إثبات تعديل الطلب المعتمد من DSH والتحصيل والقيد المالي المتوازن لدى WLT.</p>
         <form onSubmit={(e) => void handleReadCompensations(e)} style={{ display: "flex", gap: "0.75rem", flexWrap: "wrap", alignItems: "end", marginBlock: "1rem" }}>
           <label style={{ display: "grid", gap: "0.25rem", flex: "1 1 14rem" }}>
             معرّف الطلب
@@ -229,36 +186,6 @@ export default function WithdrawalCompensationReview({
             </ul>
           )
         ) : null}
-
-        <form onSubmit={(e) => void handleRecordCompensation(e)} style={{ display: "grid", gap: "0.75rem", maxWidth: "36rem", marginTop: "1rem" }}>
-          <h3>تسجيل تعويض استرداد لسطر طلب</h3>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            معرّف التسوية (adjustmentId)
-            <input value={adjId} onChange={(e) => setAdjId(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            معرّف سطر الطلب (orderLineId)
-            <input value={lineId} onChange={(e) => setLineId(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            معرّف العميل
-            <input value={compCustomerId} onChange={(e) => setCompCustomerId(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            قيمة السطر الأصلية (ريال يمني)
-            <input value={lineAmt} onChange={(e) => setLineAmt(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            مبلغ التعويض (ريال يمني)
-            <input value={compAmt} onChange={(e) => setCompAmt(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <label style={{ display: "grid", gap: "0.25rem" }}>
-            السبب الموثّق
-            <input value={compReason} onChange={(e) => setCompReason(e.target.value)} required style={{ minHeight: 44 }} />
-          </label>
-          <button type="submit" style={{ minHeight: 44 }}>تسجيل تعويض الاسترداد</button>
-          {compMessage ? <p role="status">{compMessage}</p> : null}
-        </form>
       </section>
     </div>
   );
