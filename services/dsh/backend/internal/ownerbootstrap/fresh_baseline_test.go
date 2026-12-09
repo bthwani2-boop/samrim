@@ -203,6 +203,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"captain_standing_audit": {"acting_actor_id"}, "captain_interest": {"contacted_by_actor"},
 			"employees": {"employer_id"}, "employee_registration_audit": {"acting_actor_id"},
 			"employee_profile_changes": {"acting_actor_id"}, "actor_notifications": {"recipient_actor_id"},
+			"actor_push_devices":                {"actor_id"},
 			"store_captain_invitations":         {"captain_actor_id", "invited_by_actor_id"},
 			"store_captain_invitation_outcomes": {"acting_actor_id"},
 			"store_captain_memberships":         {"captain_actor_id", "changed_by_actor_id"},
@@ -213,15 +214,20 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"store_handoff_confirmations":       {"confirmed_by_actor_id"},
 			"order_customer_pickups":            {"customer_actor_id", "released_by_actor_id"},
 		}
-		for table, fields := range columns {
-			for _, field := range fields {
-				var checked bool
-				err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=$3 WHERE n.nspname=$1 AND r.relname=$2 AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum] AND pg_catalog.pg_get_constraintdef(c.oid)=$4)", schema, table, field, "CHECK ("+schema+".valid_actor_id("+field+"))").Scan(&checked)
-				if err != nil || !checked {
-					t.Errorf("missing canonical actor domain %s.%s: %v", table, field, err)
-				}
+		assertDomainCheck := func(table, field, definition string) {
+			t.Helper()
+			var checked bool
+			err := db.QueryRowContext(ctx, "SELECT EXISTS (SELECT 1 FROM pg_catalog.pg_constraint c JOIN pg_catalog.pg_class r ON r.oid=c.conrelid JOIN pg_catalog.pg_namespace n ON n.oid=r.relnamespace JOIN pg_catalog.pg_attribute a ON a.attrelid=r.oid AND a.attname=$3 WHERE n.nspname=$1 AND r.relname=$2 AND c.contype='c' AND c.convalidated AND c.conkey=ARRAY[a.attnum] AND pg_catalog.pg_get_constraintdef(c.oid)=$4)", schema, table, field, definition).Scan(&checked)
+			if err != nil || !checked {
+				t.Errorf("missing canonical actor domain %s.%s: %v", table, field, err)
 			}
 		}
+		for table, fields := range columns {
+			for _, field := range fields {
+				assertDomainCheck(table, field, "CHECK ("+schema+".valid_actor_id("+field+"))")
+			}
+		}
+		assertDomainCheck("actor_push_devices", "actor_role", "CHECK ((actor_role = ANY (ARRAY['customer'::text, 'merchant'::text, 'captain'::text])))")
 
 		// Compare the actual physical actor-bearing inventory, not just a
 		// subset of named CHECKs. Child keys inherit admission by exact FK.
@@ -241,7 +247,7 @@ func TestOwnerBackedCaptainStandingFreshBaseline(t *testing.T) {
 			"captain_pickup_completions.captain_actor_id":     "captain_standing.actor_id",
 			"order_delivery_outcomes.captain_actor_id":        "captain_standing.actor_id",
 		}
-		expected := map[string]bool{}
+		expected := map[string]bool{"actor_push_devices.actor_role": true}
 		for table, fields := range columns {
 			for _, field := range fields {
 				expected[table+"."+field] = true
