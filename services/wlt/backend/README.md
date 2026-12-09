@@ -101,24 +101,18 @@ owner outside the authorized lifecycle.
 Follow [SQL-01](../../../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades),
 the [safety owner](../../../governance/safety.md#sql-finance-and-migration-protection)
 and the environment owner's fresh provisioning instructions. The owner
-schema source is [database/schema](../database/schema/); the native
-disposable integration fixture applies the following baseline in order:
-
-| File | Responsibility |
-| --- | --- |
-| 00_ledger.sql | Immutable funding intent and journal, exact UTC instant domain and reversal integrity |
-| 10_projections.sql | Ledger, balance and history projections |
-| 20_permissions.sql | Restricted read projections |
-| 30_commercial_agreements.sql | Proposal, decision, review and scoped grants |
-| 40_order_wallet_reservations.sql | Allocation, release, availability and reservation-aware reversal |
-| 50_captain_cod_coverage.sql | Captain physical COD coverage, atomic hold, pre-collection release, once-only debit and reversal guard |
+schema source is [database/schema](../database/schema/). The native disposable
+fixtures apply the complete numbered owner directory in filename order. The
+first ledger stage is deliberately checked for rejection before the remaining
+baseline is installed; no independent file inventory is maintained here.
 
 The baseline requires the bthwani_wlt_owner identity on the isolated
 bthwani_wlt_dev database and pre-existing non-owning runtime role.
 Keep administrative/owner authority separate from runtime credentials.
 PostgreSQL roles are cluster-scoped; proof must include effective privileges
 and membership, not merely names. The runtime receives required read
-projections and only the explicit proposal/decision functions. No direct
+projections and only explicitly granted commands in the owner catalog admission.
+Source admission is not acceptance of every financial effect. No direct
 table mutation, reservation/release execution, sandbox execution, role
 membership or grant options are admitted. The disposable test uses synthetic
 login principals; it is not a persistent provisioning procedure.

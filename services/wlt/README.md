@@ -20,7 +20,8 @@ and [SDK guide](clients/README.md) identify their admission boundaries.
   owner OpenAPI contract, plus development health. The agreement commands
   cover Finance proposal creation, Merchant consent/refusal and Finance
   approval/rejection. One restricted runtime principal reads projections and
-  executes only the two admitted transactional functions. Approval is not
+  executes only the explicit owner-catalog transactional grants. Grant admission
+  does not establish financial-effect acceptance. Approval is not
   effective-agreement activation.
 - The [SQL baseline](database/schema/) owns one immutable role-scoped
   Customer/Captain personal funding journal and derived balances,

@@ -17,6 +17,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"strconv"
 	"strings"
 	"sync"
@@ -105,15 +106,26 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 		}
 		executeFixture(t, ctx, owner, string(source))
 	}
-	apply("schema", "00_ledger.sql")
-	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
-		t.Fatal("current runtime accepted a ledger without runtime projections and commands")
+	// Read the complete canonical fixture directory in native filename order.
+	entries, err := os.ReadDir(filepath.Join(wltRoot, "schema"))
+	if err != nil || len(entries) < 2 || entries[0].Name() != "00_ledger.sql" {
+		t.Fatal("incomplete WLT owner baseline", err)
 	}
-	apply("schema", "10_projections.sql")
-	apply("schema", "20_permissions.sql")
-	apply("schema", "30_commercial_agreements.sql")
-	apply("schema", "40_order_wallet_reservations.sql")
-	apply("schema", "50_captain_cod_coverage.sql")
+	validBaselineName := regexp.MustCompile(`^[0-9]{2}_[a-z0-9_]+\.sql$`)
+	for i, entry := range entries {
+		if !entry.Type().IsRegular() || !validBaselineName.MatchString(entry.Name()) {
+			t.Fatalf("unexpected WLT baseline entry %q", entry.Name())
+		}
+		apply("schema", entry.Name())
+		if i == 0 {
+			if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {
+				t.Fatal("current runtime accepted a ledger without runtime projections and commands")
+			}
+		}
+	}
+	if err := wallet.VerifyRuntimeAdmission(ctx, reader); err != nil {
+		t.Fatal("complete fresh WLT baseline rejected", err)
+	}
 	t.Run("commercial agreement proposals", func(t *testing.T) {
 		verifyCommercialAgreementProposals(t, ctx, owner, reader, executor)
 		verifyAgreementDecisions(t, ctx, owner, reader, executor)
@@ -135,7 +147,7 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 	prepare("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
 	postPrepared("funding-0001", "wallet-one", "synthetic-a", 9007199254740993)
 	var baselineBalance string
-	err := reader.QueryRowContext(ctx,
+	err = reader.QueryRowContext(ctx,
 		"SELECT balance_yer::text FROM wlt.customer_wallet_balances WHERE actor_id = $1", "wallet-one").Scan(&baselineBalance)
 	if err != nil || baselineBalance != "9007199254740993" {
 		t.Fatalf("fresh Customer balance=%q err=%v", baselineBalance, err)
@@ -239,10 +251,33 @@ func TestWalletOwnerPostgresAndIdentity(t *testing.T) {
 			}
 		})
 	}
-	for _, signature := range []string{
-		"wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)",
-		"wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)",
-	} {
+	// Complete admission above proves the required grants. Enumerate the actual
+	// native grant inventory so each newly admitted command is challenged.
+	commandRows, err := owner.QueryContext(ctx, `SELECT p.oid::regprocedure::text
+		FROM pg_catalog.pg_proc p JOIN pg_catalog.pg_namespace n ON n.oid=p.pronamespace
+		WHERE n.nspname='wlt' AND pg_catalog.has_function_privilege('bthwani_wlt_runtime',p.oid,'EXECUTE')
+		ORDER BY p.oid::regprocedure::text COLLATE "C"`)
+	if err != nil {
+		t.Fatal(err)
+	}
+	var signatures []string
+	for commandRows.Next() {
+		var signature string
+		if err := commandRows.Scan(&signature); err != nil {
+			commandRows.Close()
+			t.Fatal(err)
+		}
+		signatures = append(signatures, signature)
+	}
+	if err := commandRows.Err(); err != nil {
+		commandRows.Close()
+		t.Fatal(err)
+	}
+	commandRows.Close()
+	if len(signatures) == 0 {
+		t.Fatal("empty admitted runtime command inventory")
+	}
+	for _, signature := range signatures {
 		t.Run("required execute "+signature, func(t *testing.T) {
 			withoutRuntimeExecute(t, ctx, owner, signature, func() {
 				if err := wallet.VerifyRuntimeAdmission(ctx, reader); err == nil {

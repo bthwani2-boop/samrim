@@ -334,8 +334,10 @@ database connection, schema usage and owner-specific object privileges,
 with separate non-serving ownership. Revoke inappropriate PUBLIC access;
 prove no cross-owner access, object ownership, DDL, elevated role membership
 or unauthorized writes by a serving role. Do not grant broad privileges
-to pass a startup check. WLT runtime targets owner-approved read projections and only the two
-admitted transactional agreement functions. No direct ledger/table
+to pass a startup check. WLT runtime targets owner-approved read projections and
+explicit transactional grants in its native catalog admission. Verify the actual
+command contract and durable financial effects before enabling a new capability.
+No direct ledger/table
 mutation or sandbox execution is admitted. Existing retained grants
 must not change without the separately authorized owner transition.
 
