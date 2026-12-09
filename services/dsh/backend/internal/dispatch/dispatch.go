@@ -4,17 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-	orderPattern  = regexp.MustCompile(`^order-[A-Za-z0-9._-]{1,122}$`)
-	schemaPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	idPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+	orderPattern = regexp.MustCompile(`^order-[A-Za-z0-9._-]{1,122}$`)
 )
 
 type OpenOffer struct {
@@ -102,7 +102,7 @@ type Store struct {
 }
 
 func NewStore(db *sql.DB, schema string) (*Store, error) {
-	if db == nil || !schemaPattern.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, errors.New("invalid dispatch store configuration")
 	}
 	return &Store{db: db, schema: schema}, nil
@@ -112,89 +112,41 @@ func (s *Store) IssueOffer(ctx context.Context, offerID, orderID, captainActorID
 	if !ValidOfferInput(offerID, orderID, captainActorID, batchOpID, coarseArea, expiresAt) {
 		return "", errors.New("invalid dispatch offer input")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var outcome string
-	q := fmt.Sprintf("SELECT %s.issue_dispatch_offer($1,$2,$3,$4,$5,$6)", s.schema)
-	if err := tx.QueryRowContext(ctx, q, offerID, orderID, captainActorID, batchOpID, coarseArea, expiresAt.UTC()).Scan(&outcome); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return outcome, nil
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT issue_dispatch_offer($1,$2,$3,$4,$5,$6)", offerID, orderID, captainActorID, batchOpID, coarseArea, expiresAt.UTC())
 }
 
 func (s *Store) AcceptOffer(ctx context.Context, offerID, captainActorID, assignmentID, operationID string) (string, error) {
 	if !ValidAcceptInput(offerID, captainActorID, assignmentID, operationID) {
 		return "", errors.New("invalid dispatch accept input")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var outcome string
-	q := fmt.Sprintf("SELECT %s.accept_dispatch_offer($1,$2,$3,$4)", s.schema)
-	if err := tx.QueryRowContext(ctx, q, offerID, captainActorID, assignmentID, operationID).Scan(&outcome); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return outcome, nil
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT accept_dispatch_offer($1,$2,$3,$4)", offerID, captainActorID, assignmentID, operationID)
 }
 
 func (s *Store) DeclineOffer(ctx context.Context, offerID, captainActorID, operationID string) (string, error) {
 	if !ValidDeclineInput(offerID, captainActorID, operationID) {
 		return "", errors.New("invalid dispatch decline input")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var outcome string
-	q := fmt.Sprintf("SELECT %s.decline_dispatch_offer($1,$2,$3)", s.schema)
-	if err := tx.QueryRowContext(ctx, q, offerID, captainActorID, operationID).Scan(&outcome); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return outcome, nil
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT decline_dispatch_offer($1,$2,$3)", offerID, captainActorID, operationID)
 }
 
 func (s *Store) ReleaseAssignment(ctx context.Context, assignmentID, actorID, operationID, reason string) (string, error) {
 	if !ValidReleaseInput(assignmentID, actorID, operationID, reason) {
 		return "", errors.New("invalid assignment release input")
 	}
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return "", err
-	}
-	defer tx.Rollback()
-	var outcome string
-	q := fmt.Sprintf("SELECT %s.release_delivery_assignment($1,$2,$3,$4)", s.schema)
-	if err := tx.QueryRowContext(ctx, q, assignmentID, actorID, operationID, reason).Scan(&outcome); err != nil {
-		return "", err
-	}
-	if err := tx.Commit(); err != nil {
-		return "", err
-	}
-	return outcome, nil
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT release_delivery_assignment($1,$2,$3,$4)", assignmentID, actorID, operationID, reason)
 }
 
 func (s *Store) ListOpenOffersForCaptain(ctx context.Context, captainActorID string) ([]OpenOffer, error) {
 	if !validActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
-	q := fmt.Sprintf(`SELECT offer_id, order_id, captain_actor_id, coarse_delivery_area, offered_at, expires_at
-		FROM %s.open_dispatch_offers WHERE captain_actor_id=$1 ORDER BY expires_at ASC, offer_id ASC`, s.schema)
-	rows, err := s.db.QueryContext(ctx, q, captainActorID)
+	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT offer_id, order_id, captain_actor_id, coarse_delivery_area, offered_at, expires_at
+		FROM open_dispatch_offers WHERE captain_actor_id=$1 ORDER BY expires_at ASC, offer_id ASC`, captainActorID)
 	if err != nil {
 		return nil, err
 	}
@@ -207,41 +159,52 @@ func (s *Store) ListOpenOffersForCaptain(ctx context.Context, captainActorID str
 		}
 		out = append(out, o)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) ReadActiveAssignmentForOrder(ctx context.Context, orderID string) (*ActiveAssignment, error) {
 	if !orderPattern.MatchString(orderID) {
 		return nil, errors.New("invalid order id")
 	}
-	q := fmt.Sprintf(`SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
-		FROM %s.active_delivery_assignments WHERE order_id=$1`, s.schema)
-	var a ActiveAssignment
-	err := s.db.QueryRowContext(ctx, q, orderID).Scan(
-		&a.AssignmentID, &a.OrderID, &a.OfferID, &a.CaptainActorID, &a.AssignedByActorID, &a.AssignedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
-	if err != nil {
-		return nil, err
-	}
-	return &a, nil
+	return s.readActiveAssignment(ctx, `SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
+		FROM active_delivery_assignments WHERE order_id=$1`, orderID)
 }
 
 func (s *Store) ReadActiveAssignmentForCaptain(ctx context.Context, captainActorID string) (*ActiveAssignment, error) {
 	if !validActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
-	q := fmt.Sprintf(`SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
-		FROM %s.active_delivery_assignments WHERE captain_actor_id=$1`, s.schema)
-	var a ActiveAssignment
-	err := s.db.QueryRowContext(ctx, q, captainActorID).Scan(
-		&a.AssignmentID, &a.OrderID, &a.OfferID, &a.CaptainActorID, &a.AssignedByActorID, &a.AssignedAt)
-	if errors.Is(err, sql.ErrNoRows) {
-		return nil, nil
-	}
+	return s.readActiveAssignment(ctx, `SELECT assignment_id, order_id, offer_id, captain_actor_id, assigned_by_actor_id, assigned_at
+		FROM active_delivery_assignments WHERE captain_actor_id=$1`, captainActorID)
+}
+
+func (s *Store) readActiveAssignment(ctx context.Context, statement, selector string) (*ActiveAssignment, error) {
+	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
 	if err != nil {
 		return nil, err
+	}
+	defer tx.Rollback()
+	var a ActiveAssignment
+	err = tx.QueryRowContext(ctx, statement, selector).Scan(
+		&a.AssignmentID, &a.OrderID, &a.OfferID, &a.CaptainActorID, &a.AssignedByActorID, &a.AssignedAt)
+	missing := errors.Is(err, sql.ErrNoRows)
+	if err != nil && !missing {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	if missing {
+		return nil, nil
 	}
 	return &a, nil
 }

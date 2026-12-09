@@ -4,17 +4,17 @@ import (
 	"context"
 	"database/sql"
 	"errors"
-	"fmt"
 	"regexp"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 )
 
 var (
-	idPattern     = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
-	storePattern  = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
-	schemaPattern = regexp.MustCompile(`^[a-z][a-z0-9_]{0,62}$`)
+	idPattern    = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+	storePattern = regexp.MustCompile(`^[a-z0-9-]{1,64}$`)
 )
 
 const maxVersion = 9007199254740991
@@ -75,7 +75,7 @@ type Store struct {
 }
 
 func NewStore(db *sql.DB, schema string) (*Store, error) {
-	if db == nil || !schemaPattern.MatchString(schema) {
+	if db == nil || !ownerschema.Valid(schema) {
 		return nil, errors.New("invalid storecaptain store configuration")
 	}
 	return &Store{db: db, schema: schema}, nil
@@ -87,7 +87,7 @@ func (s *Store) Invite(ctx context.Context, invitationID, storeID, captainActorI
 		!idPattern.MatchString(operationID) || !validTrimmedText(labelName, 2, 100) || expiresAt.IsZero() {
 		return "", errors.New("invalid store captain invite input")
 	}
-	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.invite_store_captain($1,$2,$3,$4,$5,$6,$7)", s.schema),
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT invite_store_captain($1,$2,$3,$4,$5,$6,$7)",
 		invitationID, storeID, captainActorID, invitedBy, operationID, labelName, expiresAt.UTC())
 }
 
@@ -105,7 +105,7 @@ func (s *Store) decideInvitation(ctx context.Context, invitationID, captainActor
 	if !idPattern.MatchString(invitationID) || !validActorID(captainActorID) || !idPattern.MatchString(operationID) {
 		return "", errors.New("invalid store captain decision input")
 	}
-	state, err := s.execCommand(ctx, fmt.Sprintf("SELECT %s.decide_store_captain_invitation($1,$2,$3,$4)", s.schema),
+	state, err := ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT decide_store_captain_invitation($1,$2,$3,$4)",
 		invitationID, captainActorID, operationID, decision)
 	if err != nil {
 		return "", err
@@ -125,7 +125,7 @@ func (s *Store) ChangeMembership(ctx context.Context, storeID, captainActorID st
 		!validActorID(actingActorID) || !idPattern.MatchString(operationID) || !validTrimmedText(reason, 1, 300) {
 		return "", errors.New("invalid store captain membership change input")
 	}
-	return s.execCommand(ctx, fmt.Sprintf("SELECT %s.change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)", s.schema),
+	return ownerschema.TextCommand(ctx, s.db, s.schema, "SELECT change_store_captain_membership($1,$2,$3,$4,$5,$6,$7)",
 		storeID, captainActorID, expectedVersion, newStatus, actingActorID, operationID, reason)
 }
 
@@ -133,9 +133,13 @@ func (s *Store) ListOpenInvitationsForCaptain(ctx context.Context, captainActorI
 	if !validActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
-	q := fmt.Sprintf(`SELECT invitation_id, store_id, invited_by_actor_id, label_name, invited_at, expires_at
-		FROM %s.open_store_captain_invitations WHERE captain_actor_id=$1 ORDER BY invited_at DESC LIMIT 50`, s.schema)
-	rows, err := s.db.QueryContext(ctx, q, captainActorID)
+	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT invitation_id, store_id, invited_by_actor_id, label_name, invited_at, expires_at
+		FROM open_store_captain_invitations WHERE captain_actor_id=$1 ORDER BY invited_at DESC LIMIT 50`, captainActorID)
 	if err != nil {
 		return nil, err
 	}
@@ -148,16 +152,29 @@ func (s *Store) ListOpenInvitationsForCaptain(ctx context.Context, captainActorI
 		}
 		out = append(out, inv)
 	}
-	return out, rows.Err()
+	if err := rows.Err(); err != nil {
+		return nil, err
+	}
+	if err := rows.Close(); err != nil {
+		return nil, err
+	}
+	if err := tx.Commit(); err != nil {
+		return nil, err
+	}
+	return out, nil
 }
 
 func (s *Store) ListActiveMembershipsForCaptain(ctx context.Context, captainActorID string) ([]Membership, error) {
 	if !validActorID(captainActorID) {
 		return nil, errors.New("invalid captain actor id")
 	}
-	q := fmt.Sprintf(`SELECT store_id, captain_actor_id, 'ACTIVE', version, source_invitation_id, updated_at
-		FROM %s.active_store_captain_memberships WHERE captain_actor_id=$1 ORDER BY store_id ASC`, s.schema)
-	rows, err := s.db.QueryContext(ctx, q, captainActorID)
+	tx, err := ownerschema.BeginTransaction(ctx, s.db, s.schema, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelReadCommitted})
+	if err != nil {
+		return nil, err
+	}
+	defer tx.Rollback()
+	rows, err := tx.QueryContext(ctx, `SELECT store_id, captain_actor_id, 'ACTIVE', version, source_invitation_id, updated_at
+		FROM active_store_captain_memberships WHERE captain_actor_id=$1 ORDER BY store_id ASC`, captainActorID)
 	if err != nil {
 		return nil, err
 	}
@@ -170,21 +187,14 @@ func (s *Store) ListActiveMembershipsForCaptain(ctx context.Context, captainActo
 		}
 		out = append(out, m)
 	}
-	return out, rows.Err()
-}
-
-func (s *Store) execCommand(ctx context.Context, query string, args ...any) (string, error) {
-	tx, err := s.db.BeginTx(ctx, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
-	if err != nil {
-		return "", err
+	if err := rows.Err(); err != nil {
+		return nil, err
 	}
-	defer tx.Rollback()
-	var result string
-	if err := tx.QueryRowContext(ctx, query, args...).Scan(&result); err != nil {
-		return "", err
+	if err := rows.Close(); err != nil {
+		return nil, err
 	}
 	if err := tx.Commit(); err != nil {
-		return "", err
+		return nil, err
 	}
-	return result, nil
+	return out, nil
 }

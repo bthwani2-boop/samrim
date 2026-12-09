@@ -11,7 +11,10 @@ import (
 	"testing"
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/browseraccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/dispatch"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/fulfillment"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/identityaccess"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/storecaptain"
 )
 
 type stubIdentitySessions struct {
@@ -210,6 +213,31 @@ func TestFulfillmentBrowserRouteAdmission(t *testing.T) {
 			rec = send(route.method, route.path, route.origin, "", native, route.body)
 			if rec.Code != 403 || len(identity.operations) != count || identity.nativeCalls != 0 {
 				t.Errorf("native bearer via browser status=%d", rec.Code)
+			}
+		})
+	}
+}
+
+// Every fulfillment repository consumes the same DSH namespace contract;
+// valid SQL identifier syntax alone does not admit a foreign owner.
+func TestFulfillmentStoreNamespaceAdmission(t *testing.T) {
+	db := &sql.DB{}
+	constructors := map[string]func(string) error{
+		"dispatch":     func(schema string) error { _, err := dispatch.NewStore(db, schema); return err },
+		"fulfillment":  func(schema string) error { _, err := fulfillment.NewStore(db, schema); return err },
+		"storecaptain": func(schema string) error { _, err := storecaptain.NewStore(db, schema); return err },
+	}
+	for name, construct := range constructors {
+		t.Run(name, func(t *testing.T) {
+			for _, schema := range []string{"dsh", "dsh_test_mount", "dsh_test_" + strings.Repeat("x", 54)} {
+				if err := construct(schema); err != nil {
+					t.Errorf("canonical DSH schema %q refused: %v", schema, err)
+				}
+			}
+			for _, schema := range []string{"public", "identity", "wlt", "pg_catalog", "pg_temp", "identity_test_x", "dsh_test_", "dsh_test_" + strings.Repeat("x", 55), "dsh_test_A", "dsh_test_a.b", "dsh_test_a;", ""} {
+				if err := construct(schema); err == nil {
+					t.Errorf("foreign or invalid namespace %q admitted", schema)
+				}
 			}
 		})
 	}

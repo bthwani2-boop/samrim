@@ -105,6 +105,56 @@ func TestCaptainDispatchRealPostgres(t *testing.T) {
 	}
 	future := time.Now().Add(5 * time.Minute).UTC()
 
+	t.Run("owner namespace is transaction local and fails closed", func(t *testing.T) {
+		pool, err := sql.Open("postgres", dsn)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer pool.Close()
+		pool.SetMaxOpenConns(1)
+		if _, err := pool.ExecContext(ctx, "SET search_path TO pg_catalog, public"); err != nil {
+			t.Fatal(err)
+		}
+		assertPath := func() {
+			t.Helper()
+			var path string
+			if err := pool.QueryRowContext(ctx, "SHOW search_path").Scan(&path); err != nil || path != "pg_catalog, public" {
+				t.Fatalf("session path changed: %q %v", path, err)
+			}
+		}
+		bound, err := NewStore(pool, schema)
+		if err != nil {
+			t.Fatal(err)
+		}
+		offers, err := bound.ListOpenOffersForCaptain(ctx, "captain-a")
+		if err != nil || len(offers) != 0 {
+			t.Fatalf("owner read failed: %v %v", offers, err)
+		}
+		assertPath()
+		missing, err := NewStore(pool, "dsh_test_dispatch_missing")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := missing.ReadActiveAssignmentForOrder(ctx, orderReady1); err == nil || errors.Is(err, sql.ErrNoRows) {
+			t.Fatalf("missing namespace treated as domain result: %v", err)
+		}
+		assertPath()
+		if _, err := pool.ExecContext(ctx, "CREATE TEMP TABLE open_dispatch_offers (offer_id text)"); err != nil {
+			t.Fatal(err)
+		}
+		if _, err := bound.ListOpenOffersForCaptain(ctx, "captain-a"); err == nil {
+			t.Fatal("temporary namespace admitted for read")
+		}
+		if _, err := bound.IssueOffer(ctx, "offer-scope-test", orderReady1, "captain-a", "batch-scope-test", "Sana'a", future); err == nil {
+			t.Fatal("temporary namespace admitted for write")
+		}
+		assertPath()
+		var count int
+		if err := db.QueryRowContext(ctx, "SELECT count(*) FROM dsh_test_dispatch.dispatch_offers WHERE offer_id=$1", "offer-scope-test").Scan(&count); err != nil || count != 0 {
+			t.Fatalf("rejected command persisted: %d %v", count, err)
+		}
+	})
+
 	// Expiry is a durable deadline owned by the offer. Historical fixtures
 	// cannot be created via IssueOffer after expiry, so seed one past offer
 	// explicitly in this fresh isolated schema (never a retained database).
