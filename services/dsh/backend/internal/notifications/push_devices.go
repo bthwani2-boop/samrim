@@ -29,19 +29,41 @@ const (
 		    registered_at=transaction_timestamp(), revoked_at=NULL`
 	revokePushBindingSQL = `UPDATE %s.actor_push_devices SET revoked_at=transaction_timestamp()
 		WHERE actor_id=$1 AND actor_role=$2 AND device_id=$3 AND revoked_at IS NULL`
+	listActivePushDevicesSQL = `SELECT device_id, platform, provider, push_token
+		FROM %s.actor_push_devices
+		WHERE actor_id=$1 AND actor_role=$2 AND revoked_at IS NULL
+		ORDER BY registered_at DESC, device_id ASC
+		LIMIT 50`
+	revokeStalePushTokenSQL = `UPDATE %s.actor_push_devices SET revoked_at=transaction_timestamp()
+		WHERE actor_id=$1 AND actor_role=$2 AND device_id=$3 AND provider=$4 AND push_token=$5 AND revoked_at IS NULL`
 )
 
 var pushDeviceIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
 
-// VerifyPushDeviceStorage plans the same statements used to register, rotate
-// and revoke a binding under the connected role, without executing a write.
+// VerifyPushDeviceStorage plans the same statements used to register, rotate,
+// list and revoke a binding under the connected role, without executing a write.
 func (r *Repository) VerifyPushDeviceStorage(ctx context.Context) error {
-	for _, statement := range []string{revokeOtherPushBindingSQL, upsertPushBindingSQL, revokePushBindingSQL} {
+	for _, statement := range []string{
+		revokeOtherPushBindingSQL,
+		upsertPushBindingSQL,
+		revokePushBindingSQL,
+		listActivePushDevicesSQL,
+		revokeStalePushTokenSQL,
+	} {
 		if _, err := r.db.ExecContext(ctx, "EXPLAIN (GENERIC_PLAN TRUE) "+fmt.Sprintf(statement, r.schema)); err != nil {
 			return ErrUnavailable
 		}
 	}
 	return nil
+}
+
+type ActivePushDevice struct {
+	ActorID   string
+	Role      string
+	DeviceID  string
+	Platform  string
+	Provider  string
+	PushToken string
 }
 
 type PushDeviceStore interface {
