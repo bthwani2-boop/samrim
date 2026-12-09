@@ -91,6 +91,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 5s
+      start_interval: 1s
 
   dsh:
     <<: *owner
@@ -139,6 +141,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 5s
+      start_interval: 1s
 
   wlt:
     <<: *owner
@@ -170,6 +174,8 @@ services:
       interval: 10s
       timeout: 5s
       retries: 6
+      start_period: 5s
+      start_interval: 1s
 
   mailpit:
     profiles: [phone]

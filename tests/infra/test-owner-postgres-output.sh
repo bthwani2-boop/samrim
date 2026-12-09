@@ -35,6 +35,9 @@ validate_compose_model() {
       .environment.BTHWANI_ISOLATED_TEST_MODE == "true" and
       .environment.BTHWANI_ISOLATED_CONTAINER_MODE == "true" and
       ready($dependencies) and loopback_port($published;$port) and
+      .healthcheck.interval == "10s" and .healthcheck.timeout == "5s" and
+      .healthcheck.retries == 6 and .healthcheck.start_period == "5s" and
+      .healthcheck.start_interval == "1s" and
       .healthcheck.test == ["CMD","wget","-q","-O","/dev/null",("http://127.0.0.1:"+($port|tostring)+"/health")];
     . as $model |
     .name == "bthwani-live" and
@@ -289,6 +292,11 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.identity.user = "0:0"'
     '.services.dsh.read_only = false'
     '.services.dsh.privileged = true'
+    '.services.identity.healthcheck.start_interval = "10s"'
+    'del(.services.dsh.healthcheck.start_period)'
+    '.services.wlt.healthcheck.interval = "1s"'
+    '.services.identity.healthcheck.test = ["CMD","true"]'
+    '.services.dsh.healthcheck.retries = 1'
     '.services.identity.network_mode = "host"'
     '.services.dsh.cap_add = ["SYS_ADMIN"]'
     '.services.dsh.build = {"context":"../../other"}'

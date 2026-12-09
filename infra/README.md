@@ -478,7 +478,10 @@ command serially, with initial reconciliation and source-triggered updates.
 It does not run a second Compose lifecycle, load private environment values
 into its configuration, prune images, provision Kubernetes or publish ports.
 An invalid build or owner admission failure leaves the previous serving
-container untouched; independent admitted resources continue. An identical
+container untouched; independent admitted resources continue.
+Owner API healthchecks use native one-second startup probes within the
+five-second startup period, retaining the ten-second normal interval and
+requiring a successful original health probe. An identical
 healthy platform manifest does not cause a replacement. A refused unchanged
 image is not restarted. A confirmed transient loss of the owned scheduler
 requires fresh native readback; a known denial stops recovery.
