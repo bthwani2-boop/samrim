@@ -251,6 +251,55 @@ test("mount, subscription, continuation and stale action boundaries use one snap
   assert.equal(f.c.getSnapshot(), server);
 });
 
+test("asynchronous admission failure retires the visit and a fresh refresh can recover", async t => {
+  const f = await fixture(t);
+  f.suspend();
+  let failed = false;
+  const stop = f.c.subscribe(() => {
+    if (!failed && f.view().busy) {
+      failed = true;
+      throw new Error("synthetic admission notification failure");
+    }
+  });
+  t.after(stop);
+  await f.resume();
+  assert.equal(failed, true);
+  assert.equal(f.view().ready, false);
+  assert.equal(f.view().busy, false);
+  assert.deepEqual(f.view().items, []);
+  assert.equal(f.view().recovery, null);
+  assert.notEqual(f.view().directoryError, "");
+  stop();
+  await f.c.refresh();
+  assert.equal(f.view().ready, true);
+  assert.equal(f.view().busy, false);
+  assert.deepEqual(f.view().items, [employee]);
+});
+
+test("a rejected old admission cannot retire a reentrant replacement visit", async t => {
+  const f = await fixture(t);
+  f.suspend();
+  let failed = false;
+  let replacement;
+  const stop = f.c.subscribe(() => {
+    if (!failed && f.view().busy) {
+      failed = true;
+      f.suspend();
+      replacement = f.resume();
+      throw new Error("synthetic retired admission failure");
+    }
+  });
+  t.after(stop);
+  await f.resume();
+  await replacement;
+  assert.equal(failed, true);
+  assert.equal(f.view().ready, true);
+  assert.equal(f.view().busy, false);
+  assert.deepEqual(f.view().items, [employee]);
+  assert.ok(f.view().recovery);
+  assert.equal(f.view().directoryError, "");
+});
+
 test("refresh cancels stale reads; a new denial cannot be overwritten by an older page", async t => {
   const delayed = Promise.withResolvers();
   const entered = Promise.withResolvers();

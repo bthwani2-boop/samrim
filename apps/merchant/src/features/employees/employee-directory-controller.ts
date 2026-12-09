@@ -195,7 +195,16 @@ export function createEmployeeDirectoryController({
       const s: Session = { scope: admitted, controller: new AbortController(), request: null, refresh: false, validUntil: Infinity };
       session = s;
       notify({ ...initialView, foreground: true, endState: owned.endState });
-      if (current(s)) return Promise.all([load(s, owned.endState), restore(s)]).then(() => undefined);
+      if (current(s)) return Promise.all([load(s, owned.endState), restore(s)]).then(() => undefined, () => {
+        // Retire only the failed visit and its requests; a newer admission
+        // may already own the directory after a reentrant notification.
+        if (binding !== owned || session !== s) return;
+        retire({ ...initialView, foreground: true, endState: owned.endState, directoryError: readUnavailable });
+      });
+    }
+    function reconcileFromSource() {
+      // Source notifications cannot await. The admission owns its rejection.
+      void reconcile();
     }
     function stop() {
       if (binding !== owned) return;
@@ -204,8 +213,8 @@ export function createEmployeeDirectoryController({
       finally { unsubscribe?.(); }
     }
     try {
-      unsubscribe = source.subscribe(reconcile);
-      reconcile();
+      unsubscribe = source.subscribe(reconcileFromSource);
+      reconcileFromSource();
       return stop;
     } catch (error) {
       stop();
