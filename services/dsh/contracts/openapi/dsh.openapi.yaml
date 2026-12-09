@@ -65,13 +65,13 @@ paths:
   /v1/stores/mine:
     $ref: './paths/store-access.yaml#/paths/~1v1~1stores~1mine'
   /v1/operators/verticals:
-    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals'
+    $ref: './paths/catalog-classification.yaml#/paths/~1v1~1operators~1verticals'
   /v1/operators/verticals/{verticalID}:
-    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}'
+    $ref: './paths/catalog-classification.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}'
   /v1/operators/verticals/{verticalID}/categories:
-    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
+    $ref: './paths/catalog-classification.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories'
   /v1/operators/verticals/{verticalID}/categories/{categoryID}:
-    $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
+    $ref: './paths/catalog-classification.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1categories~1{categoryID}'
   /v1/operators/verticals/{verticalID}/shared-products:
     $ref: './paths/catalog.yaml#/paths/~1v1~1operators~1verticals~1{verticalID}~1shared-products'
   /v1/stores/{storeID}/catalog:
@@ -83,7 +83,7 @@ paths:
   /v1/stores/{storeID}/catalog/shared-offers:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog~1shared-offers'
   /v1/stores/{storeID}/catalog-imports/{runID}:
-    $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog-imports~1{runID}'
+    $ref: './paths/catalog-imports.yaml#/paths/~1v1~1stores~1{storeID}~1catalog-imports~1{runID}'
   /v1/stores/{storeID}/catalog/{offerID}/draft-history:
     $ref: './paths/catalog.yaml#/paths/~1v1~1stores~1{storeID}~1catalog~1{offerID}~1draft-history'
   /v1/stores/{storeID}/inventory-summary:
@@ -234,9 +234,9 @@ components:
     CityFulfillmentPolicyChange:
       $ref: ./paths/operational-policies.yaml#/components/schemas/CityFulfillmentPolicyChange
     MerchantCatalogImportChange:
-      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogImportChange
+      $ref: ./paths/catalog-imports.yaml#/components/schemas/MerchantCatalogImportChange
     MerchantCatalogImportResult:
-      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogImportResult
+      $ref: ./paths/catalog-imports.yaml#/components/schemas/MerchantCatalogImportResult
     MerchantCatalogDraftEditChange:
       $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogDraftEditChange
     MerchantCatalogDraftEditResult:
@@ -250,15 +250,15 @@ components:
     MerchantInventorySummary:
       $ref: ./paths/catalog.yaml#/components/schemas/MerchantInventorySummary
     CatalogCategory:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategory
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogCategory
     CatalogVertical:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVertical
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogVertical
     CatalogVerticalPage:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalPage
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogVerticalPage
     CatalogVerticalChange:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalChange
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogVerticalChange
     CatalogVerticalReceipt:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalReceipt
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogVerticalReceipt
     SharedCatalogDraftChange:
       $ref: ./paths/catalog.yaml#/components/schemas/SharedCatalogDraftChange
     SharedCatalogDraftReceipt:
@@ -266,11 +266,11 @@ components:
     SharedCatalogProductPage:
       $ref: ./paths/catalog.yaml#/components/schemas/SharedCatalogProductPage
     CatalogCategoryPage:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryPage
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogCategoryPage
     CatalogCategoryChange:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryChange
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogCategoryChange
     CatalogCategoryReceipt:
-      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryReceipt
+      $ref: ./paths/catalog-classification.yaml#/components/schemas/CatalogCategoryReceipt
     MerchantSharedCatalogVariant:
       $ref: ./paths/catalog.yaml#/components/schemas/MerchantSharedCatalogVariant
     MerchantSharedCatalogPage:
@@ -719,7 +719,15 @@ components:
     StoreMissing:
       $ref: ./paths/store-access.yaml#/components/responses/StoreMissing
     CatalogInvalidChange:
-      $ref: ./paths/catalog.yaml#/components/responses/CatalogInvalidChange
+      description: Invalid or unsupported catalog request or command
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ code ]
+            properties:
+              code: { type: string, const: INVALID_OPERATIONAL_CHANGE }
     StoreInvalidChange:
       description: Invalid or unsupported Store operational command
       content:

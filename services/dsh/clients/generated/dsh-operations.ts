@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: f8c2eb91ea5273b19316cac85a7141bca835cc7b2950ac9c53d19b93d478df08
+// Normalized OpenAPI SHA-256: fe17535d5814c41e92d1ad9865933bb2dc3981cfbf9f56f691bba4812983b742
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   acceptCurrentCaptainDispatchOffer: { method: "POST", path: "/v1/captains/me/dispatch-offers/{offerID}/accept" },

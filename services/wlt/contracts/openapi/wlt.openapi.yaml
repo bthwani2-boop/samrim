@@ -13,9 +13,9 @@ paths:
   /v1/captains/me/personal-funding/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1personal-funding~1transactions'
   /v1/captains/me/cod-coverage:
-    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1cod-coverage'
+    $ref: './paths/cod-coverage.yaml#/paths/~1v1~1captains~1me~1cod-coverage'
   /v1/captains/me/cod-holds/{assignmentID}:
-    $ref: './paths/wallets.yaml#/paths/~1v1~1captains~1me~1cod-holds~1{assignmentID}'
+    $ref: './paths/cod-coverage.yaml#/paths/~1v1~1captains~1me~1cod-holds~1{assignmentID}'
   /v1/wallets/me/transactions:
     $ref: './paths/wallets.yaml#/paths/~1v1~1wallets~1me~1transactions'
   /v1/wallets/me/order-payment-allocations/{checkoutID}:
@@ -93,11 +93,11 @@ components:
     CaptainPersonalFundingBalance:
       $ref: ./paths/wallets.yaml#/components/schemas/CaptainPersonalFundingBalance
     CaptainCodCoverage:
-      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodCoverage
+      $ref: ./paths/cod-coverage.yaml#/components/schemas/CaptainCodCoverage
     CaptainCodHoldReadback:
-      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodHoldReadback
+      $ref: ./paths/cod-coverage.yaml#/components/schemas/CaptainCodHoldReadback
     CaptainCodHold:
-      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodHold
+      $ref: ./paths/cod-coverage.yaml#/components/schemas/CaptainCodHold
     FinancialUtcInstant:
       type: string
       format: date-time

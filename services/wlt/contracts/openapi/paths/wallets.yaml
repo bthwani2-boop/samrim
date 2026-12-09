@@ -166,89 +166,6 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-
-  /v1/captains/me/cod-coverage:
-    get:
-      operationId: getCurrentCaptainCodCoverage
-      summary: Read the verified Captain's physical COD coverage snapshot
-      description: WLT reads the current Identity Captain's derived physical COD coverage (posted personal funding, active COD holds, debited COD collections, and available COD cover) in one owner snapshot and rechecks Identity before returning. Distinct from earnings, settlement, or withdrawal entitlement. Query parameters and request bodies are rejected.
-      security:
-        - OpaqueSession: []
-        - BrowserOwnerGrant: []
-      responses:
-        '200':
-          description: Verified Captain physical COD coverage snapshot
-          headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainCodCoverage' }
-        '400':
-          description: Invalid request envelope
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
-        '403':
-          description: The session does not carry the Captain role
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '405':
-          description: This read-only wallet resource permits GET only
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '503':
-          description: Identity or WLT could not verify the current COD coverage
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-
-  /v1/captains/me/cod-holds/{assignmentID}:
-    get:
-      operationId: getCurrentCaptainCodHold
-      summary: Read the current Captain's exact COD hold, release, or debit state for an assignment
-      description: Isolated read-only recovery for a known assignment identity. Current Identity Captain is checked before and after the actor-bound WLT read. Unknown assignment and assignment belonging to another Captain return the same null hold. Never implies dispatch assignment, custody transfer, or settlement authority.
-      security:
-        - OpaqueSession: []
-        - BrowserOwnerGrant: []
-      parameters:
-        - name: assignmentID
-          in: path
-          required: true
-          schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-      responses:
-        '200':
-          description: Actor-scoped COD hold readback or explicit absence
-          headers:
-            Cache-Control:
-              schema: { type: string, const: no-store }
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainCodHoldReadback' }
-        '400':
-          description: Invalid assignment ID, query, or body
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
-        '403':
-          description: Current Captain role required
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '405':
-          description: Read-only resource permits GET only
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
-        '503':
-          description: Owner unavailable or current authorization could not be verified
-          content:
-            application/json:
-              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
 components:
   schemas:
     CustomerWalletBalance:
@@ -274,46 +191,6 @@ components:
         postedPersonalFundingYer:
           $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
           description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
-    CaptainCodCoverage:
-      type: object
-      additionalProperties: false
-      required: [ actorId, currency, postedPersonalFundingYer, activeCodHoldYer, debitedCodYer, availableCodCoverYer ]
-      description: Exact whole-YER Captain physical COD coverage snapshot derived by WLT. Posted personal funding equals active COD holds plus debited COD collections plus available COD cover; distinct from earnings, settlement, and withdrawal entitlement.
-      properties:
-        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
-        currency: { type: string, const: YER }
-        postedPersonalFundingYer:
-          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
-        activeCodHoldYer:
-          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
-        debitedCodYer:
-          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
-        availableCodCoverYer:
-          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
-    CaptainCodHoldReadback:
-      type: object
-      additionalProperties: false
-      required: [ actorId, assignmentId, hold ]
-      properties:
-        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
-        assignmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        hold:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainCodHold' }
-    CaptainCodHold:
-      type: object
-      additionalProperties: false
-      required: [ orderId, storeId, relationshipRevision, orderTotalYer, cashYer, currency, state ]
-      description: Exact actor-scoped Captain physical COD hold, release, or once-only collection debit evidence. Cash is positive and never exceeds the confirmed order total.
-      properties:
-        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        storeId: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
-        relationshipRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        orderTotalYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
-        cashYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [ HELD, RELEASED, DEBITED ] }
     FundingHistoryCursor:
       type: string
       minLength: 39

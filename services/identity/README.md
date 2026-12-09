@@ -34,7 +34,8 @@ authorization.
 The [browser session contract](contracts/openapi/paths/browser-sessions.yaml)
 exposes direct phone verification, original Operator passkey authentication,
 family observation, renewal and revocation, Operator access and permission
-administration, and operation-scoped owner grants. It uses the same persistent
+administration. [Operation-scoped owner grants](contracts/openapi/paths/browser-owner-grants.yaml)
+share the same persistent
 family writer, not another session engine. Phone roles receive host-only Secure
 HttpOnly SameSite Strict cookies; the exact original Operator origin uses
 host-only Secure HttpOnly SameSite None Partitioned cookies. The browser does not

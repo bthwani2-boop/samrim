@@ -14,7 +14,7 @@
 
 ## Requirements
 
-- Extend `services/wlt/contracts/openapi/wlt.openapi.yaml` and `paths/wallets.yaml` with `GET /v1/captains/me/cod-coverage` (`getCurrentCaptainCodCoverage`) and `GET /v1/captains/me/cod-holds/{assignmentID}` (`getCurrentCaptainCodHold`).
+- Extend `services/wlt/contracts/openapi/wlt.openapi.yaml` and `paths/cod-coverage.yaml` with `GET /v1/captains/me/cod-coverage` (`getCurrentCaptainCodCoverage`) and `GET /v1/captains/me/cod-holds/{assignmentID}` (`getCurrentCaptainCodHold`).
 - Admit both operations in `services/identity/contracts/openapi/identity.openapi.yaml` for role `captain` / destination `wlt` and regenerate native Go/TS operation policies via `tools/dev/generate-openapi-operations.mjs`.
 - Implement owner-side readback in `services/wlt/backend/internal/wallet/cod_coverage_readback.go` querying the already-admitted least-privilege views `wlt.captain_cod_coverage` and `wlt.captain_cod_hold_readback` through `readAdmittedRuntime`, with pre/post Identity verification and exact `math/big` conservation invariants.
 - Implement strict TypeScript parsers and native/browser readers in `services/wlt/clients/` (`cod-coverage-readback.ts`, `wallet-read.ts`, `index.ts`).

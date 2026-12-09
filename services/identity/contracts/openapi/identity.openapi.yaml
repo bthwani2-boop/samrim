@@ -6,9 +6,9 @@ info:
     Isolated Identity phone and passkey verification, session and role admission, credential recovery and Operator permission administration. Except the explicitly admitted anonymous browser phone challenge, isolated browser-session operations and health, other operations use native or server transport: browser Origin, Cookie, Fetch Metadata site/destination/user and CORS request headers are rejected with 403 before owner access. This is transport admission, never authentication. Identity session, role and permission operations without a requestBody, and passkey authentication options, admit only a complete empty request: no query component (including an empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding or trailers. Content-Length may be absent or zero. JSON commands admit one complete bounded UTF-8 JSON document with exactly one application/json Content-Type (an optional UTF-8 charset), no query component, fragment, Content-Encoding or trailers, and exact declared length when present. Native chunked or HTTP/2 streaming is allowed within the operation's byte limit. Other representations are rejected before owner access.
 paths:
   /v1/browser/sessions/owner-grant:
-    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
+    $ref: './paths/browser-owner-grants.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
   /v1/internal/browser/owner-session:
-    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1owner-session'
+    $ref: './paths/browser-owner-grants.yaml#/paths/~1v1~1internal~1browser~1owner-session'
   /v1/browser/operators/passkey/bootstrap/options:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap~1options'
   /v1/browser/operators/passkey/bootstrap:
@@ -76,7 +76,7 @@ paths:
 components:
   parameters:
     BrowserOwnerOperation:
-      $ref: ./paths/browser-sessions.yaml#/components/parameters/BrowserOwnerOperation
+      $ref: ./paths/browser-owner-grants.yaml#/components/parameters/BrowserOwnerOperation
   securitySchemes:
     BrowserOwnerGrant:
       type: http
@@ -149,13 +149,19 @@ components:
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$'
       description: Identity-issued expiry instant in RFC 3339 with a valid Gregorian date, uppercase T and Z, explicit UTC or numeric offset, no leap-second representation, and at most nine fractional digits. Consumers must reject invalid calendar values and excess precision; millisecond clocks truncate, never extend, the observed expiry. This representation does not establish current authority.
     Principal:
-      $ref: ./paths/browser-sessions.yaml#/components/schemas/Principal
+      type: object
+      additionalProperties: false
+      required: [ actorId, role, sessionExpiresAt ]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        role: { type: string, enum: [ customer, merchant, captain, operator ] }
+        sessionExpiresAt: { $ref: '#/components/schemas/IdentityCredentialExpiry' }
     VerifiedIdentitySession:
       $ref: ./paths/session.yaml#/components/schemas/VerifiedIdentitySession
     MerchantAgreementPrincipal:
-      $ref: ./paths/browser-sessions.yaml#/components/schemas/MerchantAgreementPrincipal
+      $ref: ./paths/browser-owner-grants.yaml#/components/schemas/MerchantAgreementPrincipal
     FinanceAgreementPrincipal:
-      $ref: ./paths/browser-sessions.yaml#/components/schemas/FinanceAgreementPrincipal
+      $ref: ./paths/browser-owner-grants.yaml#/components/schemas/FinanceAgreementPrincipal
     IssuedRoleSession:
       type: object
       additionalProperties: false

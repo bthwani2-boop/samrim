@@ -379,19 +379,24 @@ function readOwnerContract(owner, base) {
 
   const normalized = JSON.stringify(Object.fromEntries(documents), (_key, value) => isObject(value)
     ? Object.fromEntries(Object.keys(value).sort(compare).map(key => [key, value[key]])) : value);
-  return { grants: owner === "identity" ? readGrantPolicy(main, documents, reference) : [], rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
+  return { grants: owner === "identity" ? readGrantPolicy(main, reference) : [], rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
 }
 
 // Identity owns purpose metadata. Independent method/path security floors
 // remain regression protections, not a second source of role or permission.
-function readGrantPolicy(main, documents, resolveReference) {
+function readGrantPolicy(main, resolveReference) {
   const declaration = main.components?.parameters?.BrowserOwnerOperation;
-  assert.deepEqual(declaration, { $ref: "./paths/browser-sessions.yaml#/components/parameters/BrowserOwnerOperation" }, "Missing canonical grant domain reference");
-  const { value: parameter } = resolveReference("identity.openapi.yaml", declaration.$ref);
+  const mainName = "identity.openapi.yaml";
+  const pointer = "#/components/parameters/BrowserOwnerOperation";
+  assert.ok(isObject(declaration) && typeof declaration.$ref === "string", "Missing canonical grant domain reference");
+  const { target: grantDomain, value: parameter } = resolveReference(mainName, declaration.$ref);
+  assert.deepEqual(declaration, { $ref: "./" + grantDomain + pointer }, "Missing canonical grant domain reference");
   assert.ok(parameter?.name === "X-Bthwani-Owner-Operation" && parameter.in === "header" && parameter.required === true, "Missing canonical owner grant parameter");
-  const reference = "../identity.openapi.yaml#/components/parameters/BrowserOwnerOperation";
-  const paths = documents.get("paths/browser-sessions.yaml").paths;
-  for (const operation of [paths["/v1/browser/sessions/owner-grant"].post, paths["/v1/internal/browser/owner-session"].get]) {
+  const reference = "../" + mainName + pointer;
+  for (const [route, method] of [["/v1/browser/sessions/owner-grant", "post"], ["/v1/internal/browser/owner-session", "get"]]) {
+    const { target, value: item } = resolveReference(mainName, main.paths[route].$ref);
+    assert.equal(target, grantDomain, "Grant operation and policy must share their canonical domain");
+    const operation = item[method];
     assert.equal(operation.parameters.filter(p => p.$ref === reference).length, 1, "Grant header must use canonical parameter");
     assert.ok(!operation.parameters.some(p => p.name === parameter.name), "Parallel grant header");
   }

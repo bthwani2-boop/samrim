@@ -1,0 +1,54 @@
+paths: { "/v1/stores/{storeID}/catalog-imports/{runID}": { parameters: [ { name: storeID, in: path, required: true, schema: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' } }, { name: runID, in: path, required: true, schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' } } ], get: { operationId: readMerchantCatalogImport, summary: Read durable scoped import results up to 25 rows, security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ], parameters: [ { name: offset, in: query, schema: { type: integer, minimum: 0, maximum: 5000, default: 0 } } ], responses: { '200': { description: Manifest identity and bounded durable outcomes, content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' } } } }, '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }, '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }, '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }, '404': { description: Run not found, content: { application/json: { schema: { type: object, required: [ code ], properties: { code: { type: string } } } } } }, '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }, '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' } } }, put: { operationId: startMerchantCatalogImport, summary: Record the confirmed immutable draft-edit and draft-create manifest, security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ], requestBody: { required: true, content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportChange' } } } }, responses: { '200': { description: Manifest identity and bounded durable outcomes, content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' } } } }, '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }, '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }, '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }, '404': { description: Run not found, content: { application/json: { schema: { type: object, required: [ code ], properties: { code: { type: string } } } } } }, '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }, '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' } } }, patch: { operationId: advanceMerchantCatalogImport, summary: Process the next bounded group with canonical DSH draft writers, security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ], responses: { '200': { description: Manifest identity and bounded durable outcomes, content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantCatalogImportResult' } } } }, '400': { $ref: '../dsh.openapi.yaml#/components/responses/CatalogInvalidChange' }, '401': { $ref: '../dsh.openapi.yaml#/components/responses/StoreUnauthorized' }, '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }, '404': { description: Run not found, content: { application/json: { schema: { type: object, required: [ code ], properties: { code: { type: string } } } } } }, '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }, '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' } } } } }
+components:
+  schemas:
+    MerchantCatalogImportChange:
+      type: object
+      additionalProperties: false
+      required: [ sourceSha256, rows ]
+      properties:
+        sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
+        rows:
+          type: array
+          minItems: 1
+          maxItems: 5000
+          items:
+            type: object
+            additionalProperties: false
+            required: [ row, name, priceYer, stockUnits ]
+            properties:
+              row: { type: integer, minimum: 2, maximum: 5001 }
+              name: { type: string, maxLength: 4096 }
+              priceYer: { type: string, maxLength: 128 }
+              stockUnits: { type: string, maxLength: 128 }
+              sourceIssue: { type: string, enum: [ INVALID_ROW ], description: Malformed source record retained for diagnosis only. Cannot be selected or carry an offer version. }
+              offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+              expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+              createDraft: { type: boolean, const: true, description: Explicit request to create a fresh inactive STORE_SCOPED draft. DSH rechecks Store and shared catalog names within the owner transaction. }
+    MerchantCatalogImportResult:
+      type: object
+      additionalProperties: false
+      required: [ actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        runId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
+        total: { type: integer, minimum: 1, maximum: 5000 }
+        processed: { type: integer, minimum: 0, maximum: 5000, description: Number of durably processed rows. Zero or a complete multiple of 25 until all rows are processed; the final chunk may be shorter. }
+        accepted: { type: integer, minimum: 0, maximum: 5000, description: Accepted rows across the entire processed run. }
+        held: { type: integer, minimum: 0, maximum: 5000, description: Held rows across the entire processed run. }
+        failed: { type: integer, minimum: 0, maximum: 5000, description: Failed rows across the entire processed run. The three counts sum to processed independently of pagination. }
+        offset: { type: integer, minimum: 0, maximum: 5000 }
+        outcomes:
+          type: array
+          maxItems: 25
+          items:
+            type: object
+            additionalProperties: false
+            required: [ row, status, reason ]
+            properties:
+              row: { type: integer, minimum: 2, maximum: 5001 }
+              status: { type: string, enum: [ ACCEPTED, HELD, FAILED ] }
+              reason: { type: string, enum: [ UPDATED, CREATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT ] }
+              offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+              resultVersion: { type: integer, minimum: 1, maximum: 9007199254740991, description: Created drafts start at version 1; edits advance an existing draft version. }

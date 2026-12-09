@@ -903,7 +903,7 @@ test("Identity persistent session contract distinguishes isolated original Opera
 
 test("Identity scoped grant contracts enumerate exact owner refusal codes", () => {
   const folder = path.join(root, "services", "identity", "contracts", "openapi");
-  const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-sessions.yaml"), "utf8"));
+  const { paths } = YAML.parse(readFileSync(path.join(folder, "paths", "browser-owner-grants.yaml"), "utf8"));
   const cases = [
     [paths["/v1/browser/sessions/owner-grant"].post, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 409: "SESSION_CONTEXT_CHANGED", 503: "OWNER_UNAVAILABLE"}],
     [paths["/v1/internal/browser/owner-session"].get, {400: "INVALID_REQUEST", 401: "UNAUTHORIZED", 403: "FORBIDDEN", 503: "OWNER_UNAVAILABLE"}],
@@ -934,7 +934,7 @@ test("one grant contract rejects ambiguous groups and destination drift", async 
   const identityFolder = path.join(base, "services", "identity", "contracts", "openapi");
   cpSync(path.join(root, "services", "wlt", "contracts", "openapi"),
     path.join(base, "services", "wlt", "contracts", "openapi"), { recursive: true });
-  const file = path.join(identityFolder, "paths", "browser-sessions.yaml");
+  const file = path.join(identityFolder, "paths", "browser-owner-grants.yaml");
   const original = readFileSync(file, "utf8");
   const permissionKey = "x-bthwani-operator-permissions";
   const roleKey = "x-bthwani-roles";

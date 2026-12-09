@@ -2,7 +2,7 @@
 
 ## Architecture & Placement
 
-- **Contracts**: `services/wlt/contracts/openapi/wlt.openapi.yaml`, `services/wlt/contracts/openapi/paths/wallets.yaml`, `services/identity/contracts/openapi/identity.openapi.yaml`, `tools/dev/generate-openapi-operations.mjs` + regenerated artifacts.
+- **Contracts**: `services/wlt/contracts/openapi/wlt.openapi.yaml`, `services/wlt/contracts/openapi/paths/cod-coverage.yaml`, `services/identity/contracts/openapi/identity.openapi.yaml`, `tools/dev/generate-openapi-operations.mjs` + regenerated artifacts.
 - **WLT Owner Backend**:
   - `services/wlt/backend/internal/wallet/cod_coverage_readback.go`: domain structs, exact `math/big` conservation & field validators, and SQL readers for `wlt.captain_cod_coverage` and `wlt.captain_cod_hold_readback`.
   - `services/wlt/backend/internal/wallet/request_admission.go`: add `walletTargetAssignment` admitting `financialIDPattern` on `assignmentID`.

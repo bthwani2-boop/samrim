@@ -14,6 +14,7 @@ const root = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.y
 const catalog = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/catalog.yaml", import.meta.url), "utf8"));
 const schemas = root.components.schemas;
 const catalogSchemas = catalog.components.schemas;
+const importSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/catalog-imports.yaml", import.meta.url), "utf8")).components.schemas;
 const cartSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/cart.yaml", import.meta.url), "utf8")).components.schemas;
 const offerSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/offers.yaml", import.meta.url), "utf8")).components.schemas;
 const policySchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/operational-policies.yaml", import.meta.url), "utf8")).components.schemas;
@@ -36,14 +37,14 @@ test("all DSH int64 price and merchandise fields use their canonical exact monet
   assert.equal(catalogSchemas.MerchantCatalogOffer.properties.draftVersion.maximum, Number.MAX_SAFE_INTEGER);
   assert.equal(catalogSchemas.MerchantCatalogOffer.properties.stockUnits.maximum, 2147483647);
   assert.equal(catalogSchemas.MerchantCatalogDraftEditChange.properties.expectedVersion.maximum, Number.MAX_SAFE_INTEGER - 1);
-  assert.equal(catalogSchemas.MerchantCatalogImportResult.properties.outcomes.items.properties.resultVersion.maximum, Number.MAX_SAFE_INTEGER);
+  assert.equal(importSchemas.MerchantCatalogImportResult.properties.outcomes.items.properties.resultVersion.maximum, Number.MAX_SAFE_INTEGER);
   for (const field of ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"])
     assert.equal(catalogSchemas.MerchantInventorySummary.properties[field].maximum, Number.MAX_SAFE_INTEGER);
   assert.deepEqual(history.previousPriceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/NonnegativeInt64Yer" });
   assert.deepEqual(history.priceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer" });
   assert.deepEqual(schemas.NonnegativeInt64Yer.anyOf, [{ const: "0" }, reference("PositiveInt64Yer", "")]);
   // Import rows carry raw source text for owner per-row validation; they are not accepted price commands.
-  assert.deepEqual(catalogSchemas.MerchantCatalogImportChange.properties.rows.items.properties.priceYer, { type: "string", maxLength: 128 });
+  assert.deepEqual(importSchemas.MerchantCatalogImportChange.properties.rows.items.properties.priceYer, { type: "string", maxLength: 128 });
 });
 
 test("positive price schema agrees with native SDK and exact int64 at every decimal boundary", () => {
