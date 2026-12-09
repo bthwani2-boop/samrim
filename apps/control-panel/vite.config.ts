@@ -71,6 +71,19 @@ export function operatorSecurityHeaders(development: boolean, nonce?: string): R
 }
 
 function operatorHostPolicyPlugin(development: boolean): Plugin {
+  const enforceHeaders = (res: import("node:http").ServerResponse, headers: Record<string, string>) => {
+    for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+    const originalWriteHead = res.writeHead.bind(res);
+    res.writeHead = ((statusCode: number, statusMessage?: unknown, headerArg?: unknown) => {
+      if (!res.headersSent) {
+        for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+      }
+      if (typeof statusMessage === "string") {
+        return originalWriteHead(statusCode, statusMessage, headerArg as never);
+      }
+      return originalWriteHead(statusCode, statusMessage as never);
+    }) as typeof res.writeHead;
+  };
   return {
     name: "bthwani-operator-host-policy",
     configureServer(server) {
@@ -85,10 +98,13 @@ function operatorHostPolicyPlugin(development: boolean): Plugin {
         }
         const nonce = development ? randomBytes(16).toString("base64") : undefined;
         const headers = operatorSecurityHeaders(development, nonce);
-        for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+        enforceHeaders(res, headers);
         if (nonce) {
           const originalEnd = res.end.bind(res);
           res.end = ((chunk?: unknown, encoding?: unknown, cb?: unknown) => {
+            if (!res.headersSent) {
+              for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+            }
             const contentType = String(res.getHeader("content-type") ?? "");
             if (contentType.includes("text/html") && chunk !== undefined && chunk !== null) {
               const html = Buffer.isBuffer(chunk) ? chunk.toString("utf8") : String(chunk);
@@ -113,7 +129,7 @@ function operatorHostPolicyPlugin(development: boolean): Plugin {
           res.end();
           return;
         }
-        for (const [key, value] of Object.entries(headers)) res.setHeader(key, value);
+        enforceHeaders(res, headers);
         next();
       });
     },
