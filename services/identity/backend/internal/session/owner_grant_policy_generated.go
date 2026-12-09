@@ -69,6 +69,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainSettlementDestination":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "getCurrentCaptainSettlementIntake":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainStanding":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCustomerAddress":
@@ -187,6 +189,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"platform_policies", "operations"}}, true
 	case "recordCurrentCaptainDeliveryOutcome":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "recordCurrentCaptainSettlementIntake":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutComposition":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"customer"}, permissions: []string{}}, true
 	case "recordCurrentCustomerCheckoutIntent":

@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: 14469007dee10ce51b79aa182065d0c9e307e3680a9279871aa6c74f2d0c2142
+// Normalized OpenAPI SHA-256: c187d08ea62e965ee418f64a94ce1a586b6b33a57b3a27b14655a11e8f62f388
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -75,6 +75,7 @@ export const browserOwnerOperations = {
   getCurrentCaptainCodHold: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainPersonalFundingBalance: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainSettlementDestination: {"destination":"wlt","roles":["captain"],"permissions":[]},
+  getCurrentCaptainSettlementIntake: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainStanding: {"destination":"dsh","roles":["captain"],"permissions":[]},
   getCurrentCustomerAddress: {"destination":"dsh","roles":["customer"],"permissions":[]},
   getCurrentCustomerCart: {"destination":"dsh","roles":["customer"],"permissions":[]},
@@ -134,6 +135,7 @@ export const browserOwnerOperations = {
   readOrderPreparation: {"destination":"dsh","roles":["customer","operator"],"permissions":["operations"]},
   readOrderStageTarget: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies","operations"]},
   recordCurrentCaptainDeliveryOutcome: {"destination":"dsh","roles":["captain"],"permissions":[]},
+  recordCurrentCaptainSettlementIntake: {"destination":"wlt","roles":["captain"],"permissions":[]},
   recordCurrentCustomerCheckoutComposition: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordCurrentCustomerCheckoutIntent: {"destination":"dsh","roles":["customer"],"permissions":[]},
   recordIsolatedFinanceAgreementDecision: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},

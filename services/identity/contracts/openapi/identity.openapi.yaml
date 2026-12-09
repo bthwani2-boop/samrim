@@ -136,6 +136,8 @@ components:
               - getCurrentCaptainCodCoverage
               - getCurrentCaptainCodHold
               - getCurrentCaptainSettlementDestination
+              - getCurrentCaptainSettlementIntake
+              - recordCurrentCaptainSettlementIntake
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - captain

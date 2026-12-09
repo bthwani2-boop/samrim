@@ -92,6 +92,16 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			return recordBeneficiaryDestination(ctx, db, peers.identity, auth, cmd)
 		},
 	)
+	mountCaptainSettlementIntakeRoutes(mux, peers.identity,
+		func(ctx context.Context, actor string) (captainSettlementIntakeReadback, error) {
+			return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (captainSettlementIntakeReadback, error) {
+				return readCaptainSettlementIntake(ctx, tx, actor)
+			})
+		},
+		func(ctx context.Context, auth string, cmd captainSettlementIntakeCommand) (captainSettlementIntakeReceipt, time.Time, error) {
+			return recordCaptainSettlementIntake(ctx, db, peers.identity, auth, cmd)
+		},
+	)
 	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)

@@ -37,6 +37,91 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+  /v1/captains/me/settlement-intake:
+    get:
+      operationId: getCurrentCaptainSettlementIntake
+      summary: Read the current Captain's latest settlement intake request
+      description: Read-only projection of the latest settlement intake recorded in WLT for the authenticated Captain. Absence returns null.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Latest Captain settlement intake or explicit absence
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainSettlementIntakeReadback' }
+        '400':
+          description: Invalid request representation
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Captain role required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: Method not allowed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Owner unavailable
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+    post:
+      operationId: recordCurrentCaptainSettlementIntake
+      summary: Submit an idempotent settlement intake request for the current Captain
+      description: Records a positive whole-YER settlement intake in WLT. Pins the Captain's verified receiving destination when present (READY_FOR_PAYOUT), or records a Finance review request (FINANCE_REVIEW_REQUEST) without creating a hold or payout.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainSettlementIntakeInput' }
+      responses:
+        '200':
+          description: Settlement intake recorded or exact idempotent replay confirmed
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainSettlementIntakeReceipt' }
+        '400':
+          description: Invalid request or amount
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/SettlementIntakeError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Captain role required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/SettlementIntakeError' }
+        '405':
+          description: Method not allowed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/SettlementIntakeError' }
+        '409':
+          description: Conflicting operation replay
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/SettlementIntakeError' }
+        '503':
+          description: Owner unavailable or unconfirmed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/SettlementIntakeError' }
   /v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination:
     get:
       operationId: getOperatorBeneficiaryDestination

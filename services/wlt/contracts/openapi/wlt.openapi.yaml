@@ -38,6 +38,8 @@ paths:
     $ref: './paths/commission-receivables.yaml#/paths/~1v1~1merchants~1stores~1{storeID}~1commission-receivables'
   /v1/captains/me/settlement-destination:
     $ref: './paths/settlement.yaml#/paths/~1v1~1captains~1me~1settlement-destination'
+  /v1/captains/me/settlement-intake:
+    $ref: './paths/settlement.yaml#/paths/~1v1~1captains~1me~1settlement-intake'
   /v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination:
     $ref: './paths/settlement.yaml#/paths/~1v1~1operators~1beneficiaries~1{beneficiaryRole}~1{actorId}~1destination'
 components:
@@ -468,6 +470,54 @@ components:
       required: [error]
       properties:
         error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, DESTINATION_CONFLICT, DESTINATION_UNCONFIRMED] }
+    CaptainSettlementIntake:
+      type: object
+      additionalProperties: false
+      required: [intakeId, operationId, requestedAmountYer, currency, destinationId, intakeState]
+      properties:
+        intakeId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        destinationId:
+          oneOf:
+            - { type: 'null' }
+            - { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        intakeState: { type: string, enum: [FINANCE_REVIEW_REQUEST, READY_FOR_PAYOUT] }
+    CaptainSettlementIntakeReadback:
+      type: object
+      additionalProperties: false
+      required: [actorId, intake]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        intake:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/CaptainSettlementIntake' }
+    CaptainSettlementIntakeInput:
+      type: object
+      additionalProperties: false
+      required: [operationId, requestedAmountYer]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+    CaptainSettlementIntakeReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, intakeId, operationId, requestedAmountYer, currency, state]
+      properties:
+        actorId: { $ref: '#/components/schemas/IdentityActorId' }
+        intakeId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [RECORDED, REPLAYED] }
+    SettlementIntakeError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, INTAKE_CONFLICT, INTAKE_UNCONFIRMED] }
     Error:
       type: object
       additionalProperties: false

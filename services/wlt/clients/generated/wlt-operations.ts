@@ -1,12 +1,13 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: b6e783bb5c601223c360f1d042f3d2455e4bb01327e73ec3fddb1d605bd2c27d
+// Normalized OpenAPI SHA-256: d9875848df8f8dde40f2efc2b077dedd156617362308f7d07322d4c7d35dcf2f
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCaptainCodCoverage: { method: "GET", path: "/v1/captains/me/cod-coverage" },
   getCurrentCaptainCodHold: { method: "GET", path: "/v1/captains/me/cod-holds/{assignmentID}" },
   getCurrentCaptainPersonalFundingBalance: { method: "GET", path: "/v1/captains/me/personal-funding" },
   getCurrentCaptainSettlementDestination: { method: "GET", path: "/v1/captains/me/settlement-destination" },
+  getCurrentCaptainSettlementIntake: { method: "GET", path: "/v1/captains/me/settlement-intake" },
   getCurrentCustomerOrderPaymentAllocation: { method: "GET", path: "/v1/wallets/me/order-payment-allocations/{checkoutID}" },
   getCurrentCustomerWalletBalance: { method: "GET", path: "/v1/wallets/me" },
   getOperatorBeneficiaryDestination: { method: "GET", path: "/v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination" },
@@ -17,6 +18,7 @@ export const wltOperations = {
   getWltDevelopmentHealth: { method: "GET", path: "/health" },
   listCurrentCaptainPersonalFundingTransactions: { method: "GET", path: "/v1/captains/me/personal-funding/transactions" },
   listCurrentCustomerWalletTransactions: { method: "GET", path: "/v1/wallets/me/transactions" },
+  recordCurrentCaptainSettlementIntake: { method: "POST", path: "/v1/captains/me/settlement-intake" },
   recordIsolatedFinanceAgreementDecision: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/decisions" },
   recordIsolatedFinanceAgreementProposal: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/proposals" },
   recordIsolatedMerchantAgreementDecision: { method: "POST", path: "/v1/merchants/stores/{storeID}/commercial-agreement/decisions" },
@@ -29,6 +31,7 @@ export const wltBrowserGrantRoles = {
   getCurrentCaptainCodHold: ["captain"],
   getCurrentCaptainPersonalFundingBalance: ["captain"],
   getCurrentCaptainSettlementDestination: ["captain"],
+  getCurrentCaptainSettlementIntake: ["captain"],
   getCurrentCustomerOrderPaymentAllocation: ["customer"],
   getCurrentCustomerWalletBalance: ["customer"],
   getOperatorBeneficiaryDestination: ["operator"],
@@ -38,6 +41,7 @@ export const wltBrowserGrantRoles = {
   getOwnedMerchantStoreCommissionReceivables: ["merchant"],
   listCurrentCaptainPersonalFundingTransactions: ["captain"],
   listCurrentCustomerWalletTransactions: ["customer"],
+  recordCurrentCaptainSettlementIntake: ["captain"],
   recordIsolatedFinanceAgreementDecision: ["operator"],
   recordIsolatedFinanceAgreementProposal: ["operator"],
   recordIsolatedMerchantAgreementDecision: ["merchant"],

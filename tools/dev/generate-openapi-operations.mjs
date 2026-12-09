@@ -168,6 +168,8 @@ const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/captains/me/cod-coverage", "getCurrentCaptainCodCoverage"],
   ["GET", "/v1/captains/me/cod-holds/{assignmentID}", "getCurrentCaptainCodHold"],
   ["GET", "/v1/captains/me/settlement-destination", "getCurrentCaptainSettlementDestination"],
+  ["GET", "/v1/captains/me/settlement-intake", "getCurrentCaptainSettlementIntake"],
+  ["POST", "/v1/captains/me/settlement-intake", "recordCurrentCaptainSettlementIntake"],
   ["GET", "/v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination", "getOperatorBeneficiaryDestination"],
   ["POST", "/v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination", "recordOperatorBeneficiaryDestination"],
 ].map(row => JSON.stringify(row)));
