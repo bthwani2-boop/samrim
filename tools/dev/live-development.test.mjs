@@ -161,7 +161,7 @@ test("the independent backend writer check rejects native mutations and retired 
       (Proc 'docker.exe' 'docker compose -p bthwani-live build identity'),
       (Proc 'docker-compose.exe' 'docker compose -p bthwani-live watch'),
       (Proc 'docker.exe' 'docker compose -p bthwani-live up --watch'),
-      (Proc 'pwsh.exe' 'pwsh -File tools/dev/update-owner.ps1 -Service wlt'),
+      (Proc 'pwsh.exe' 'pwsh -File tools/dev/update-owner.ps1 -Service wlt'), (Proc 'pwsh.exe' 'pwsh -NoProfile -File tools/dev/update-owner.ps1 -Service wlt -Inspect'),
       (Proc 'tilt.exe' 'tilt up --file D:\samrim\infra\Tiltfile'),
       (Proc 'docker.exe' 'docker compose -p bthwani-live ps'),
       (Proc 'docker.exe' 'docker compose -p unrelated build app'),
@@ -170,7 +170,7 @@ test("the independent backend writer check rejects native mutations and retired 
     )
     ConvertTo-Json -InputObject @(foreach($row in $commands){Test-ConflictingOwnerWriter @($row)}) -Compress
   `);
-  assert.deepEqual(result,[true,true,true,true,true,false,false,false,false]);
+  assert.deepEqual(result,[true,true,true,true,false,true,false,false,false,false]);
 });
 
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
@@ -280,19 +280,21 @@ test("scoped owner source admission rejects missing, drifted, unhealthy and ambi
       $selected=@{services=@{}};foreach($member in $members){$selected.services[$member]=$model.services[$member]}
       Get-ScopedOwnerContract $name $selected
     }
-    function Reject($name,$inputRows){try{Get-ScopedOwnerAdmission $name $inputRows $hashes $dir (Contract $name)|Out-Null;$false}catch{$true}}
-    $scopes=@(foreach($name in 'identity','dsh','wlt','payment-mock'){(@((Get-ScopedOwnerAdmission $name $rows $hashes $dir (Contract $name)).Keys|Sort-Object) -join ',')})
+    function ScopedRows($name,$inputRows){$c=Contract $name; @($inputRows|Where-Object Service -cin (@($c.Dependencies)+@($name)))}
+    function Reject($name,$inputRows){try{Get-ScopedOwnerAdmission $name (ScopedRows $name $inputRows) $hashes $dir (Contract $name)|Out-Null;$false}catch{$true}}
+    $scopes=@(foreach($name in 'identity','dsh','wlt','payment-mock'){(@((Get-ScopedOwnerAdmission $name (ScopedRows $name $rows) $hashes $dir (Contract $name)).Keys|Sort-Object) -join ',')})
     $missing=Reject 'wlt' @($rows|Where-Object Service -ne 'wlt')
     $optional=Reject 'payment-mock' @($rows|Where-Object Service -ne 'payment-mock')
     $rows[1].Health='unhealthy';$unhealthy=Reject 'dsh' $rows;$independent=!(Reject 'payment-mock' $rows)
     $rows[1].Health='healthy';$rows[2].Labels=$rows[2].Labels.Replace($hash,('c'*64));$drift=Reject 'wlt' $rows
     $rows[2].Labels=$rows[2].Labels.Replace(('c'*64),$hash)
     $ambiguous=Reject 'identity' ($rows+@($rows[1]))
+    $independentRecreate=!(Reject 'payment-mock' ($rows+@($rows[1])))
     $rows[1].ID='b'*12;$short=Reject 'identity' $rows;$rows[1].ID='b'*64
     $rows[1].State='exited';$rows[1].Health='';$refused=!(Reject 'identity' $rows);$blockedDependency=Reject 'dsh' $rows
-    [pscustomobject]@{scopes=$scopes;missing=$missing;optional=$optional;unhealthy=$unhealthy;independent=$independent;drift=$drift;ambiguous=$ambiguous;short=$short;refused=$refused;blockedDependency=$blockedDependency}|ConvertTo-Json -Compress
+    [pscustomobject]@{scopes=$scopes;missing=$missing;optional=$optional;unhealthy=$unhealthy;independent=$independent;drift=$drift;ambiguous=$ambiguous;independentRecreate=$independentRecreate;short=$short;refused=$refused;blockedDependency=$blockedDependency}|ConvertTo-Json -Compress
   `);
-  assert.deepEqual(result,{scopes:["identity,postgres","dsh,identity,postgres","dsh,identity,postgres,wlt","payment-mock"],missing:true,optional:true,unhealthy:true,independent:true,drift:true,ambiguous:true,short:true,refused:true,blockedDependency:true});
+  assert.deepEqual(result,{scopes:["identity,postgres","dsh,identity,postgres","dsh,identity,postgres,wlt","payment-mock"],missing:true,optional:true,unhealthy:true,independent:true,drift:true,ambiguous:true,independentRecreate:true,short:true,refused:true,blockedDependency:true});
 });
 
 test("native Compose owns the complete image and dependency contract", () => {
@@ -368,4 +370,20 @@ test("scoped owner update builds and admits before replacing, preserving unchang
     {name:"success",ok:true,calls:[build,admit,up]},
     {name:"inspect",ok:true,calls:[]},
   ]);
+});
+
+test("native admission requests only the selected service and its native dependency closure", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    $script:calls=@()
+    function Invoke-OwnerCompose([string[]]$Arguments) {
+      $script:calls+=($Arguments -join ' ')
+      if($Arguments[2] -eq 'config'){"identity "+('a'*64); "postgres "+('b'*64); "payment-mock "+('c'*64)}
+    }
+    function Get-ScopedOwnerAdmission($name,$rows,$hashes,$dir,$contract) {
+      [pscustomobject]@{name=$name;scope=@($contract.Dependencies)+@($name);calls=$script:calls}
+    }
+    Read-ScopedOwnerAdmission identity ([pscustomobject]@{Dependencies=@('postgres')})|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{name:"identity",scope:["postgres","identity"],calls:["--profile * ps --all --no-trunc --format json postgres identity","--profile * config --hash *"]});
 });

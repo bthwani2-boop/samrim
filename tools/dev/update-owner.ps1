@@ -56,7 +56,8 @@ function Test-ConflictingOwnerWriter($Processes) {
             $command -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
                 $command -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create|run|update|watch|--watch)(?:\s|$)'
         } elseif ($_.Name -ieq 'pwsh.exe') {
-            $command -match '(?i)tools[\\/]dev[\\/]update-owner\.ps1'
+            $command -match '(?i)tools[\\/]dev[\\/]update-owner\.ps1' -and
+                $command -notmatch '(?i)^\s*(?:"[^"]*\\pwsh\.exe"|pwsh(?:\.exe)?)\s+-NoProfile\s+-File\s+(?:"(?:D:[\\/]samrim[\\/])?tools[\\/]dev[\\/]update-owner\.ps1"|(?:D:[\\/]samrim[\\/])?tools[\\/]dev[\\/]update-owner\.ps1)\s+-Service\s+(?:identity|dsh|wlt|payment-mock)\s+-Inspect\s*$'
         } elseif ($_.Name -ieq 'tilt.exe') {
             $command -match '(?i)samrim[\\/]infra[\\/]'
         }
@@ -93,13 +94,19 @@ function Read-ScopedOwnerContract([string]$Name) {
     Get-ScopedOwnerContract $Name $model
 }
 
+# Compose selects the target and its dependency closure. An unrelated
+# service's recreation, failure or orphan cannot block scoped admission.
 function Get-ScopedOwnerAdmission([string]$Name, $Rows, $Hashes, [string]$Directory, $Contract) {
-    $inventory = Get-CanonicalComposeInventory $Rows $Hashes $Directory
-    $admitted = @{}
-    foreach ($key in (@($Contract.Dependencies) + @($Name))) {
+    $scope = @($Contract.Dependencies) + @($Name)
+    $scopeHashes = @{}
+    foreach ($key in $scope) {
+        if (!$Hashes.ContainsKey($key)) { throw "Missing native configuration hash: $key" }
+        $scopeHashes[$key] = $Hashes[$key]
+    }
+    $inventory = Get-CanonicalComposeInventory $Rows $scopeHashes $Directory
+    foreach ($key in $scope) {
         $row = $inventory[$key]
-        if (!$row -or !$Hashes.ContainsKey($key) -or
-            "com.docker.compose.config-hash=$($Hashes[$key])" -cnotin ($row.Labels -split ',')) {
+        if (!$row -or "com.docker.compose.config-hash=$($scopeHashes[$key])" -cnotin ($row.Labels -split ',')) {
             throw "Missing or configuration-diverged existing service: $key"
         }
         if ($key -cne $Name) {
@@ -110,13 +117,13 @@ function Get-ScopedOwnerAdmission([string]$Name, $Rows, $Hashes, [string]$Direct
             ($row.State -ceq 'running' -and $row.Health -cne 'healthy')) {
             throw "Target not in an admitted update state: $key"
         }
-        $admitted[$key] = $row
     }
-    return $admitted
+    return $inventory
 }
 
 function Read-ScopedOwnerAdmission([string]$Name, $Contract) {
-    $rows = @(Invoke-OwnerCompose @('--profile','*','ps','--all','--no-trunc','--format','json') |
+    $scope = @($Contract.Dependencies) + @($Name)
+    $rows = @(Invoke-OwnerCompose (@('--profile','*','ps','--all','--no-trunc','--format','json') + $scope) |
         Where-Object { $_.Trim() } | ForEach-Object { $_ | ConvertFrom-Json })
     $hashes = Get-ComposeConfigHashes ((Invoke-OwnerCompose @('--profile','*','config','--hash','*')) -join [char]10)
     Get-ScopedOwnerAdmission $Name $rows $hashes (Join-Path $root 'infra') $Contract
