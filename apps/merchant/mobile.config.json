@@ -7,6 +7,5 @@
   "androidPackage": "com.bthwani.merchant",
   "iosBundleIdentifier": "com.bthwani.merchant",
   "projectId": "c56092bf-d41b-4944-a28c-de227b3d8e8a",
-  "firebaseProjectId": "bthwani-platform",
-  "firebaseProjectNumber": "663095381335"
+  "firebaseAndroidAppId": "1:663095381335:android:0173fc03f2d7aa5cda0212"
 }

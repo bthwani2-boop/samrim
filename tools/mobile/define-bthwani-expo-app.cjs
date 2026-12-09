@@ -12,6 +12,9 @@ const PERMISSION_TEXT = {
   captainBackground: "يستخدم بثواني موقعك أثناء مهمة التوصيل النشطة في الخلفية فقط بموافقتك مع إشعار دائم.",
 };
 
+// All three registered Android apps share one approved Firebase project.
+const FIREBASE_PROJECT = Object.freeze({ id: "bthwani-platform", number: "663095381335" });
+
 const MAP_KEY_NAMES = {
   "customer": { android: "GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER", ios: "GOOGLE_MAPS_IOS_API_KEY_CUSTOMER" },
   "app-captain": { android: "GOOGLE_MAPS_ANDROID_API_KEY_APP_CAPTAIN", ios: "GOOGLE_MAPS_IOS_API_KEY_APP_CAPTAIN" },
@@ -20,12 +23,7 @@ const MAP_KEY_NAMES = {
 
 function mobileMapsApiKeys(appKey) {
   const names = MAP_KEY_NAMES[appKey];
-  const packageScoped = appKey !== "app-captain";
-  const resolveKey = (source, platform) => {
-    const specific = source[names[platform]]?.trim();
-    const shared = packageScoped ? undefined : source[`GOOGLE_MAPS_${platform.toUpperCase()}_API_KEY`]?.trim();
-    return specific || shared || undefined;
-  };
+  const resolveKey = (source, platform) => source[names[platform]]?.trim() || undefined;
   const android = resolveKey(process.env, "android");
   const ios = resolveKey(process.env, "ios");
   const secretsRoot = process.env.BTHWANI_SECRETS_ROOT?.trim();
@@ -58,7 +56,11 @@ function readMobileConfig(appKey) {
   if (!fs.existsSync(configPath)) {
     throw new Error("Missing app-owned mobile config: " + configPath);
   }
-  return JSON.parse(fs.readFileSync(configPath, "utf8"));
+  const app = JSON.parse(fs.readFileSync(configPath, "utf8"));
+  if (typeof app.firebaseAndroidAppId !== "string" || !app.firebaseAndroidAppId.startsWith("1:" + FIREBASE_PROJECT.number + ":android:") || !/^1:[0-9]+:android:[0-9a-f]+$/.test(app.firebaseAndroidAppId)) {
+    throw new Error("Invalid registered Firebase Android app identity for " + appKey);
+  }
+  return app;
 }
 
 function appAsset(appKey, fileName) {
@@ -216,47 +218,39 @@ function defineBthwaniExpoApp(appKey, options = {}) {
   if (options.maps && missingRequiredMapKey) {
     throw new Error("Missing approved Google Maps API keys for " + appKey + " in the explicitly configured native build environment.");
   }
-  const firebaseClientApps = ["customer", "merchant", "app-captain"];
   const easFirebaseFile = process.env.GOOGLE_SERVICES_JSON?.trim();
-  const localFirebaseFile = fs.existsSync(path.join(appRoot(appKey), "google-services.json"))
-    ? "./google-services.json" : undefined;
-  // EAS file secrets are runner-local paths; never embed this file in the git archive.
-  // Do not attempt a native Android build with the wrong Firebase project/app.
-  if (process.env.EAS_BUILD === "true" && process.env.EAS_BUILD_PLATFORM === "android" && ["customer", "merchant"].includes(appKey)) {
-    if (!easFirebaseFile) {
-      throw new Error("Missing GOOGLE_SERVICES_JSON EAS file secret for " + appKey);
-    }
-    // Open once: checking a path then reading that path risks a file-swap race.
-    // fstat and read the same open descriptor; never expose secret contents in errors.
+  const localFirebasePath = path.join(appRoot(appKey), "google-services.json");
+  const localFirebaseFile = fs.existsSync(localFirebasePath) ? "./google-services.json" : undefined;
+  const firebaseFile = easFirebaseFile || localFirebaseFile;
+  // Every Android build consumes its registered app identity; cloud builds
+  // must not substitute a local file for a missing EAS file secret.
+  if (nativeBuildPlatform === "android" && !easFirebaseFile) {
+    throw new Error("Missing GOOGLE_SERVICES_JSON EAS file secret for " + appKey);
+  }
+  if (nativeBuildPlatform !== "ios" && firebaseFile) {
+    // Validate the selected open descriptor, not a stat/read pair.
+    // Never expose file contents or credential values in errors.
     let fd;
     try {
-      fd = fs.openSync(easFirebaseFile, "r");
+      fd = fs.openSync(easFirebaseFile || localFirebasePath, "r");
     } catch {
       throw new Error("Missing GOOGLE_SERVICES_JSON EAS file secret for " + appKey);
     }
     let firebase;
     try {
-      if (!fs.fstatSync(fd).isFile()) {
-        throw new Error("Missing GOOGLE_SERVICES_JSON EAS file secret for " + appKey);
-      }
-      try {
-        firebase = JSON.parse(fs.readFileSync(fd, "utf8"));
-      } catch {
-        throw new Error("Invalid GOOGLE_SERVICES_JSON file for " + appKey);
-      }
-    } finally {
-      fs.closeSync(fd);
+      if (!fs.fstatSync(fd).isFile()) throw new Error("Missing GOOGLE_SERVICES_JSON EAS file secret for " + appKey);
+      try { firebase = JSON.parse(fs.readFileSync(fd, "utf8")); }
+      catch { throw new Error("Invalid GOOGLE_SERVICES_JSON file for " + appKey); }
+    } finally { fs.closeSync(fd); }
+    const clients = Array.isArray(firebase?.client) ? firebase.client.filter(
+      client => client?.client_info?.android_client_info?.package_name === app.androidPackage,
+    ) : [];
+    if (clients.length !== 1) throw new Error("GOOGLE_SERVICES_JSON Android package mismatch for " + appKey);
+    if (clients[0].client_info.mobilesdk_app_id !== app.firebaseAndroidAppId) {
+      throw new Error("GOOGLE_SERVICES_JSON Firebase app identity mismatch for " + appKey);
     }
-    if (!Array.isArray(firebase?.client) || !firebase.client.some(
-      client => client?.client_info?.android_client_info?.package_name === app.androidPackage
-    )) {
-      throw new Error("GOOGLE_SERVICES_JSON Android package mismatch for " + appKey);
-    }
-    if (
-      !app.firebaseProjectId || !app.firebaseProjectNumber ||
-      firebase?.project_info?.project_id !== app.firebaseProjectId ||
-      String(firebase?.project_info?.project_number ?? "") !== String(app.firebaseProjectNumber)
-    ) {
+    if (firebase?.project_info?.project_id !== FIREBASE_PROJECT.id ||
+        String(firebase?.project_info?.project_number ?? "") !== FIREBASE_PROJECT.number) {
       throw new Error("GOOGLE_SERVICES_JSON Firebase project mismatch for " + appKey);
     }
   }
@@ -265,8 +259,7 @@ function defineBthwaniExpoApp(appKey, options = {}) {
     // Contact selection never writes back to the phone's address book.
     ...(["customer", "merchant"].includes(appKey)
       ? { blockedPermissions: ["android.permission.WRITE_CONTACTS"] } : {}),
-    ...(firebaseClientApps.includes(appKey) && (easFirebaseFile || localFirebaseFile)
-      ? { googleServicesFile: easFirebaseFile || localFirebaseFile } : {}),
+    ...(firebaseFile ? { googleServicesFile: firebaseFile } : {}),
     ...(adaptiveIcon ? { adaptiveIcon: { foregroundImage: adaptiveIcon, backgroundColor: "#FFFFFF" } } : {}),
   };
 

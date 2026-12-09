@@ -54,6 +54,13 @@ test("isolated native config rejects missing owner sources and retains optional 
     assert.throws(() => define("customer"), /Missing app-owned mobile config/);
     copyFileSync(new URL("../../apps/customer/mobile.config.json", import.meta.url), manifest);
     const config = define("customer");
+    const registered = JSON.parse(fs.readFileSync(manifest, "utf8"));
+    const localFirebase = join(base, "apps/customer/google-services.json");
+    writeFileSync(localFirebase, JSON.stringify({ project_info: { project_id: "bthwani-platform", project_number: "663095381335" }, client: [{ client_info: { android_client_info: { package_name: registered.androidPackage }, mobilesdk_app_id: registered.firebaseAndroidAppId } }] }));
+    assert.equal(define("customer").android.googleServicesFile, "./google-services.json");
+    writeFileSync(localFirebase, "{}");
+    assert.throws(() => define("customer"), /Android package mismatch/);
+    fs.unlinkSync(localFirebase);
     assert.equal(config.icon, undefined);
     assert.equal(config.android.adaptiveIcon, undefined);
     assert.ok(config.plugins.includes("expo-splash-screen"));
@@ -80,118 +87,56 @@ test("native permissions differ between delivery captain and customer", () => {
   assert.deepEqual(captain.platforms, ["ios", "android"]);
 });
 
-test("remote Android build fails closed for missing maps/Firebase or mismatched Firebase app", () => {
-  const folder = mkdtempSync(join(tmpdir(), "bthwani-eas-synthetic-"));
-  const names = [
-    "EAS_BUILD", "EAS_BUILD_PLATFORM", "BTHWANI_SECRETS_ROOT",
-    "GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER", "GOOGLE_MAPS_ANDROID_API_KEY",
-    "GOOGLE_MAPS_IOS_API_KEY_MERCHANT", "GOOGLE_SERVICES_JSON", "BTHWANI_ENFORCE_NATIVE_KEYS",
-  ];
-  const originals = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  try {
-    for (const name of names) delete process.env[name];
-    process.env.EAS_BUILD = "true";
-    process.env.EAS_BUILD_PLATFORM = "android";
-    process.env.BTHWANI_SECRETS_ROOT = folder;
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      /Missing approved Google Maps API keys/
-    );
-    process.env.GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER = "synthetic-android-key";
-    process.env.GOOGLE_MAPS_IOS_API_KEY_CUSTOMER = "synthetic-ios-key";
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      /Missing GOOGLE_SERVICES_JSON EAS file secret/
-    );
-    process.env.GOOGLE_SERVICES_JSON = join(folder, "missing-firebase.json");
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      /Missing GOOGLE_SERVICES_JSON EAS file secret/
-    );
-    const directory = join(folder, "firebase-directory-not-file");
-    mkdirSync(directory);
-    process.env.GOOGLE_SERVICES_JSON = directory;
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      error => error.message === "Missing GOOGLE_SERVICES_JSON EAS file secret for customer"
-    );
-    const file = join(folder, "synthetic-google-services.json");
-    process.env.GOOGLE_SERVICES_JSON = file;
-    writeFileSync(file, "{invalid-json", "utf8");
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      /Invalid GOOGLE_SERVICES_JSON/
-    );
-    writeFileSync(file, JSON.stringify({client: [{client_info: {android_client_info: {package_name: "com.other.app"}}}]}));
-    assert.throws(
-      () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-      /GOOGLE_SERVICES_JSON Android package mismatch/
-    );
-    writeFileSync(file, JSON.stringify({
-      project_info: { project_id: "bthwani-platform", project_number: "663095381335" },
-      client: [{client_info: {android_client_info: {package_name: "com.bthwani.customer"}}}],
-    }));
-    const config = defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" });
-    assert.equal(config.android.googleServicesFile, file);
-    assert.ok(config.plugins.some(plugin => Array.isArray(plugin) && plugin[0] === "react-native-maps"));
-    for (const wrongProject of [
-      { project_id: "not-bthwani-platform", project_number: "663095381335" },
-      { project_id: "bthwani-platform", project_number: "111111111111" },
-      { project_id: "bthwani-platform" },
-    ]) {
-      writeFileSync(file, JSON.stringify({
-        project_info: wrongProject,
-        client: [{ client_info: { android_client_info: { package_name: "com.bthwani.customer" } } }],
-      }));
-      assert.throws(
-        () => defineBthwaniExpoApp("customer", { maps: true, locationMode: "foreground" }),
-        /GOOGLE_SERVICES_JSON Firebase project mismatch/,
-      );
+for (const [key, folderName, suffix] of [["customer", "customer", "CUSTOMER"], ["merchant", "merchant", "MERCHANT"], ["app-captain", "captain", "APP_CAPTAIN"]]) {
+  test(key + " Android build admits only the registered Firebase project, package and app identity", () => {
+    const folder = mkdtempSync(join(tmpdir(), "bthwani-eas-synthetic-"));
+    const names = ["EAS_BUILD", "EAS_BUILD_PLATFORM", "BTHWANI_SECRETS_ROOT", "BTHWANI_ENFORCE_NATIVE_KEYS", "GOOGLE_SERVICES_JSON",
+      "GOOGLE_MAPS_ANDROID_API_KEY_" + suffix, "GOOGLE_MAPS_IOS_API_KEY_" + suffix, "GOOGLE_MAPS_ANDROID_API_KEY"];
+    const saved = Object.fromEntries(names.map(name => [name, process.env[name]]));
+    const manifest = require("../../apps/" + folderName + "/mobile.config.json");
+    const client = { client_info: { mobilesdk_app_id: manifest.firebaseAndroidAppId, android_client_info: { package_name: manifest.androidPackage } } };
+    const project = { project_id: "bthwani-platform", project_number: "663095381335" };
+    const config = () => defineBthwaniExpoApp(key, { maps: true });
+    try {
+      for (const name of names) delete process.env[name];
+      process.env.EAS_BUILD = "true";
+      process.env.EAS_BUILD_PLATFORM = "android";
+      process.env.BTHWANI_SECRETS_ROOT = folder;
+      process.env.GOOGLE_MAPS_ANDROID_API_KEY = "unapproved-shared";
+      assert.throws(config, /Missing approved Google Maps API keys/);
+      process.env["GOOGLE_MAPS_ANDROID_API_KEY_" + suffix] = "synthetic-scoped";
+      assert.throws(config, /Missing GOOGLE_SERVICES_JSON EAS file secret/);
+      const file = join(folder, "firebase.json");
+      process.env.GOOGLE_SERVICES_JSON = file;
+      assert.throws(config, /Missing GOOGLE_SERVICES_JSON EAS file secret/);
+      process.env.GOOGLE_SERVICES_JSON = folder;
+      assert.throws(config, /Missing GOOGLE_SERVICES_JSON EAS file secret/);
+      process.env.GOOGLE_SERVICES_JSON = file;
+      writeFileSync(file, "{invalid-json");
+      assert.throws(config, /Invalid GOOGLE_SERVICES_JSON/);
+      for (const clients of [[], [client, client], [{ client_info: { android_client_info: { package_name: "com.other.app" } } }]]) {
+        writeFileSync(file, JSON.stringify({ project_info: project, client: clients }));
+        assert.throws(config, /Android package mismatch/);
+      }
+      for (const id of [undefined, "1:663095381335:android:0000000000000000000000"]) {
+        writeFileSync(file, JSON.stringify({ project_info: project, client: [{ client_info: { ...client.client_info, mobilesdk_app_id: id } }] }));
+        assert.throws(config, /Firebase app identity mismatch/);
+      }
+      for (const wrongProject of [{project_id:"other",project_number:project.project_number},{project_id:project.project_id,project_number:"111111111111"},{project_id:project.project_id}]) {
+        writeFileSync(file, JSON.stringify({project_info:wrongProject,client:[client]}));
+        assert.throws(config, /Firebase project mismatch/);
+      }
+      writeFileSync(file, JSON.stringify({ project_info: project, client: [client] }));
+      const admitted = config();
+      assert.equal(admitted.android.googleServicesFile, file);
+      assert.equal(admitted.android.package, manifest.androidPackage);
+      assert.ok(admitted.plugins.some(plugin => Array.isArray(plugin) && plugin[0] === "react-native-maps"));
+    } finally {
+      for (const name of names) { if (saved[name] === undefined) delete process.env[name]; else process.env[name] = saved[name]; }
+      rmSync(folder, { recursive: true, force: true });
     }
-  } finally {
-    for (const name of names) {
-      if (originals[name] === undefined) delete process.env[name];
-      else process.env[name] = originals[name];
-    }
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
-
-test("merchant cloud native config rejects Customer Firebase package and accepts its own", () => {
-  const folder = mkdtempSync(join(tmpdir(), "bthwani-merchant-eas-synthetic-"));
-  const names = ["EAS_BUILD", "EAS_BUILD_PLATFORM", "BTHWANI_SECRETS_ROOT",
-    "GOOGLE_MAPS_ANDROID_API_KEY_MERCHANT", "GOOGLE_MAPS_ANDROID_API_KEY",
-    "GOOGLE_MAPS_IOS_API_KEY_MERCHANT", "GOOGLE_SERVICES_JSON"];
-  const originals = Object.fromEntries(names.map(name => [name, process.env[name]]));
-  try {
-    for (const name of names) delete process.env[name];
-    process.env.EAS_BUILD = "true";
-    process.env.EAS_BUILD_PLATFORM = "android";
-    process.env.BTHWANI_SECRETS_ROOT = folder;
-    process.env.GOOGLE_MAPS_ANDROID_API_KEY_MERCHANT = "synthetic-merchant-android";
-    process.env.GOOGLE_MAPS_IOS_API_KEY_MERCHANT = "synthetic-merchant-ios";
-    const file = join(folder, "synthetic-merchant-firebase.json");
-    process.env.GOOGLE_SERVICES_JSON = file;
-    writeFileSync(file, JSON.stringify({client: [{client_info: {android_client_info: {package_name: "com.bthwani.customer"}}}]}));
-    assert.throws(() => defineBthwaniExpoApp("merchant", { maps: true, cameraMode: "barcode" }),
-      /GOOGLE_SERVICES_JSON Android package mismatch/);
-    writeFileSync(file, JSON.stringify({
-      project_info: { project_id: "bthwani-platform", project_number: "663095381335" },
-      client: [{client_info: {android_client_info: {package_name: "com.bthwani.merchant"}}}],
-    }));
-    const config = defineBthwaniExpoApp("merchant", { maps: true, cameraMode: "barcode" });
-    assert.equal(config.android.googleServicesFile, file);
-    assert.equal(config.android.package, "com.bthwani.merchant");
-    assert.ok(config.plugins.some(p => Array.isArray(p) && p[0] === "react-native-maps"));
-  } finally {
-    for (const name of names) {
-      if (originals[name] === undefined) delete process.env[name];
-      else process.env[name] = originals[name];
-    }
-    rmSync(folder, { recursive: true, force: true });
-  }
-});
-
+  });
+}
 
 test("EAS Firebase validation cannot swap the verified file path before its read", { concurrency: false }, () => {
   const folder = mkdtempSync(join(tmpdir(), "bthwani-eas-race-synthetic-"));
@@ -211,7 +156,7 @@ test("EAS Firebase validation cannot swap the verified file path before its read
     writeFileSync(file, JSON.stringify({
       project_info: { project_id: "bthwani-platform", project_number: "663095381335" },
       client: [
-        { client_info: { android_client_info: { package_name: "com.bthwani.customer" } } },
+        { client_info: { mobilesdk_app_id: require("../../apps/customer/mobile.config.json").firebaseAndroidAppId, android_client_info: { package_name: "com.bthwani.customer" } } },
       ],
     }));
     // An attacker can replace a path between stat(path) and readFile(path).
@@ -288,8 +233,7 @@ test("Maps config requires explicit opt-in to mobile.env and rejects missing key
       "GOOGLE_MAPS_ANDROID_API_KEY=synthetic-shared-android\nGOOGLE_MAPS_IOS_API_KEY=synthetic-shared-ios\n", "utf8");
     const captain = defineBthwaniExpoApp("app-captain", { maps: true });
     const captainMaps = captain.plugins.find(p => Array.isArray(p) && p[0] === "react-native-maps");
-    assert.equal(captainMaps?.[1].androidGoogleMapsApiKey, "synthetic-shared-android");
-    assert.equal(captainMaps?.[1].iosGoogleMapsApiKey, "synthetic-shared-ios");
+    assert.equal(captainMaps, undefined, "shared donor keys must not enable Captain Maps");
     process.env.GOOGLE_MAPS_ANDROID_API_KEY_APP_CAPTAIN = "synthetic-specific";
     const specific = defineBthwaniExpoApp("app-captain", { maps: true });
     assert.equal(specific.plugins.find(p => Array.isArray(p) && p[0] === "react-native-maps")?.[1].androidGoogleMapsApiKey,
@@ -343,7 +287,7 @@ test("Maps uses native dotenv syntax and one explicit file snapshot without impo
     assert.equal(reads, 1);
     assert.deepEqual(maps("merchant"), { androidGoogleMapsApiKey: "merchant-android", iosGoogleMapsApiKey: "merchant-ios" });
     assert.equal(reads, 2);
-    assert.deepEqual(maps("app-captain"), { androidGoogleMapsApiKey: "captain-android", iosGoogleMapsApiKey: "shared-ios" });
+    assert.deepEqual(maps("app-captain"), { androidGoogleMapsApiKey: "captain-android" });
     assert.equal(reads, 3);
     process.env.GOOGLE_MAPS_ANDROID_API_KEY_CUSTOMER = "explicit-android";
     process.env.GOOGLE_MAPS_IOS_API_KEY_CUSTOMER = "explicit-ios";
@@ -414,7 +358,7 @@ test("native maps keys are scoped to the EAS platform, not required for another 
     delete process.env.GOOGLE_MAPS_IOS_API_KEY_CUSTOMER;
     writeFileSync(file, JSON.stringify({
       project_info: { project_id: "bthwani-platform", project_number: "663095381335" },
-      client: [{ client_info: { android_client_info: { package_name: "com.bthwani.customer" } } }],
+      client: [{ client_info: { mobilesdk_app_id: require("../../apps/customer/mobile.config.json").firebaseAndroidAppId, android_client_info: { package_name: "com.bthwani.customer" } } }],
     }));
     process.env.GOOGLE_SERVICES_JSON = file;
     const android = defineBthwaniExpoApp("customer", { maps: true });
