@@ -31,13 +31,16 @@ when removing containers. The retained `bthwani` volumes are
 `bthwani-live_postgres-data`, `bthwani-live_identity-trust`,
 `bthwani-live_dsh-trust`, and `bthwani-live_mailpit-trust` volumes.
 Owner containers run non-root, read-only, without Linux capabilities, with no-new-privileges.
-All six services use Docker's native `restart: unless-stopped` policy.
-On Lenovo, Docker Desktop starts at Windows sign-in. Existing containers
-resume when the engine returns unless intentionally stopped; optional profiles
-remain opt-in for initial creation. Compose health and dependency conditions
-order explicit Compose startup, not daemon-managed restoration. Health and
-owner readback establish actual recovery; neither policy nor sign-in alone
-proves pre-login startup or complete business readiness.
+PostgreSQL, Mailpit and Payment Mock use `restart: unless-stopped`. Docker can
+resume their existing containers when its engine returns. Mailpit and Payment
+Mock remain opt-in for initial creation. Identity, DSH and WLT use
+`restart: "no"` to keep rejected database admission visible and avoid retry
+loops. After the engine returns, confirm the dependencies are healthy and use
+the [scoped owner admission procedure](#schema-aware-native-owner-update) for
+each stopped owner. Compose dependency conditions order explicit Compose
+startup. Verify recovery with the running image, health and owner readback.
+The Lenovo Windows sign-in lifecycle must bring Docker Desktop up before any
+container recovery can occur.
 
 ### Unified database and geographic capability
 
