@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
-import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
 import { isCityDeliveryPolicyPreview } from "./city-policies.ts";
 import { parseDeliveryServiceability } from "./customer-addresses.ts";
 import { parseCustomerCart, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
@@ -11,36 +10,40 @@ import { parseMerchantCatalogDraftHistory, parseMerchantCatalogPage, validMercha
 import { isPublicOfferPriceYer } from "./public-discovery.ts";
 import { isDshInt64Yer } from "./wire-values.ts";
 
-const root = readBundledContract("dsh");
+const root = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
 const catalog = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/catalog.yaml", import.meta.url), "utf8"));
 const schemas = root.components.schemas;
+const catalogSchemas = catalog.components.schemas;
+const cartSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/cart.yaml", import.meta.url), "utf8")).components.schemas;
+const offerSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/offers.yaml", import.meta.url), "utf8")).components.schemas;
+const policySchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/operational-policies.yaml", import.meta.url), "utf8")).components.schemas;
 const max = 9223372036854775807n;
 const safe = BigInt(Number.MAX_SAFE_INTEGER);
 const maxQuantity = 2147483647n;
 const maxFee = maxQuantity * 100000n;
-const reference = (name) => ({ $ref: "#/components/schemas/" + name });
+const reference = (name, document = "../dsh.openapi.yaml") => ({ $ref: document + "#/components/schemas/" + name });
 const positive = () => new RegExp(schemas.PositiveInt64Yer.pattern, "u");
 
 test("all DSH int64 price and merchandise fields use their canonical exact monetary schemas", () => {
-  for (const [name, field] of [
-    ["MerchantCatalogDraftEditChange", "priceYer"], ["MerchantCatalogDraftChange", "priceYer"],
-    ["CustomerCartMerchandiseEstimateLine", "unitYer"], ["CustomerCartMerchandiseEstimateLine", "lineTotalYer"],
-    ["CustomerCartMerchandiseEstimate", "merchandiseSubtotalYer"], ["PublicOfferEstimate", "unitYer"],
-  ]) assert.deepEqual(schemas[name].properties[field], reference("PositiveInt64Yer"));
-  for (const [name, field] of [["MerchantCatalogOffer", "priceYer"], ["CustomerCartLine", "previewUnitYer"]])
-    assert.deepEqual(schemas[name].properties[field], reference("NonnegativeInt64Yer"));
+  for (const [schema, field] of [
+    [catalogSchemas.MerchantCatalogDraftEditChange, "priceYer"], [catalogSchemas.MerchantCatalogDraftChange, "priceYer"],
+    [cartSchemas.CustomerCartMerchandiseEstimateLine, "unitYer"], [cartSchemas.CustomerCartMerchandiseEstimateLine, "lineTotalYer"],
+    [cartSchemas.CustomerCartMerchandiseEstimate, "merchandiseSubtotalYer"], [offerSchemas.PublicOfferEstimate, "unitYer"],
+  ]) assert.deepEqual(schema.properties[field], reference("PositiveInt64Yer"));
+  for (const [schema, field] of [[catalogSchemas.MerchantCatalogOffer, "priceYer"], [cartSchemas.CustomerCartLine, "previewUnitYer"]])
+    assert.deepEqual(schema.properties[field], reference("NonnegativeInt64Yer"));
   const history = catalog.paths["/v1/stores/{storeID}/catalog/{offerID}/draft-history"].get.responses["200"].content["application/json"].schema.properties.entries.items.properties;
-  assert.equal(schemas.MerchantCatalogOffer.properties.draftVersion.maximum, Number.MAX_SAFE_INTEGER);
-  assert.equal(schemas.MerchantCatalogOffer.properties.stockUnits.maximum, 2147483647);
-  assert.equal(schemas.MerchantCatalogDraftEditChange.properties.expectedVersion.maximum, Number.MAX_SAFE_INTEGER - 1);
-  assert.equal(schemas.MerchantCatalogImportResult.properties.outcomes.items.properties.resultVersion.maximum, Number.MAX_SAFE_INTEGER);
+  assert.equal(catalogSchemas.MerchantCatalogOffer.properties.draftVersion.maximum, Number.MAX_SAFE_INTEGER);
+  assert.equal(catalogSchemas.MerchantCatalogOffer.properties.stockUnits.maximum, 2147483647);
+  assert.equal(catalogSchemas.MerchantCatalogDraftEditChange.properties.expectedVersion.maximum, Number.MAX_SAFE_INTEGER - 1);
+  assert.equal(catalogSchemas.MerchantCatalogImportResult.properties.outcomes.items.properties.resultVersion.maximum, Number.MAX_SAFE_INTEGER);
   for (const field of ["totalOffers", "publishedOffers", "availableOffers", "unavailableOffers", "stockoutOffers"])
-    assert.equal(schemas.MerchantInventorySummary.properties[field].maximum, Number.MAX_SAFE_INTEGER);
+    assert.equal(catalogSchemas.MerchantInventorySummary.properties[field].maximum, Number.MAX_SAFE_INTEGER);
   assert.deepEqual(history.previousPriceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/NonnegativeInt64Yer" });
   assert.deepEqual(history.priceYer, { $ref: "../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer" });
-  assert.deepEqual(schemas.NonnegativeInt64Yer.anyOf, [{ const: "0" }, reference("PositiveInt64Yer")]);
+  assert.deepEqual(schemas.NonnegativeInt64Yer.anyOf, [{ const: "0" }, reference("PositiveInt64Yer", "")]);
   // Import rows carry raw source text for owner per-row validation; they are not accepted price commands.
-  assert.deepEqual(schemas.MerchantCatalogImportChange.properties.rows.items.properties.priceYer, { type: "string", maxLength: 128 });
+  assert.deepEqual(catalogSchemas.MerchantCatalogImportChange.properties.rows.items.properties.priceYer, { type: "string", maxLength: 128 });
 });
 
 test("positive price schema agrees with native SDK and exact int64 at every decimal boundary", () => {
@@ -97,22 +100,22 @@ test("positive price schema agrees with native SDK and exact int64 at every deci
 });
 
 test("public price keeps canonical numeric versus string split and wider estimate and fee bounds", () => {
-  const [numeric, textual] = schemas.PublicOffer.properties.priceYer.oneOf;
+  const [numeric, textual] = offerSchemas.PublicOffer.properties.priceYer.oneOf;
   assert.deepEqual(numeric, { type: "integer", minimum: 1, maximum: Number.MAX_SAFE_INTEGER });
   assert.deepEqual(textual.allOf[0], reference("PositiveInt64Yer"));
   const safeRule = new RegExp(textual.allOf[1].not.pattern, "u");
   for (const value of ["0", "1", String(safe), String(safe + 1n), String(max), String(max + 1n), "01", "1\n"]) {
     assert.equal(positive().test(value) && !safeRule.test(value), isPublicOfferPriceYer(value), value);
   }
-  assert.deepEqual(schemas.PublicOfferEstimate.properties.subtotalYer, reference("PublicOfferSubtotalYer"));
-  const subtotal = new RegExp(schemas.PublicOfferSubtotalYer.pattern, "u");
+  assert.deepEqual(offerSchemas.PublicOfferEstimate.properties.subtotalYer, reference("PublicOfferSubtotalYer"));
+  const subtotal = new RegExp(offerSchemas.PublicOfferSubtotalYer.pattern, "u");
   assert.equal(subtotal.test("0"), false);
   assert.equal(subtotal.test(String(max * maxQuantity)), true);
   assert.equal(subtotal.test(String(max * maxQuantity + 1n)), false);
-  assert.deepEqual(schemas.CityDeliveryPolicyPreview.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
-  assert.deepEqual(schemas.CustomerDistanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
-  assert.equal(schemas.CustomerCheckoutReview.properties.distanceFeeEstimate.$ref, reference("CustomerDistanceFeeEstimate").$ref);
-  assert.deepEqual(schemas.CustomerDeliveryServiceability.properties.distanceFeeEstimate, reference("CustomerDistanceFeeEstimate"));
+  assert.deepEqual(policySchemas.CityDeliveryPolicyPreview.properties.feeYer, reference("AdvisoryDistanceFeeYer"));
+  assert.deepEqual(schemas.CustomerDistanceFeeEstimate.properties.feeYer, reference("AdvisoryDistanceFeeYer", ""));
+  assert.equal(cartSchemas.CustomerCheckoutReview.properties.distanceFeeEstimate.$ref, reference("CustomerDistanceFeeEstimate").$ref);
+  assert.deepEqual(schemas.CustomerDeliveryServiceability.properties.distanceFeeEstimate, reference("CustomerDistanceFeeEstimate", ""));
   const fee = new RegExp(schemas.AdvisoryDistanceFeeYer.pattern, "u");
   assert.equal(fee.test("0"), true);
   assert.equal(fee.test(String(maxFee)), true);

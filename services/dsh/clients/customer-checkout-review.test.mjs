@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { test } from "node:test";
-import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
+import YAML from "yaml";
 import { parseCustomerCheckoutReview, reviewCurrentCustomerCheckout, validCustomerCheckoutReviewInput } from "./customer-checkout-review.ts";
 
 const input = { expectedCartVersion: 4, salesChannel: "DIRECT", recipientPurpose: "SELF", fulfillmentMode: "CUSTOMER_PICKUP" };
@@ -185,7 +186,7 @@ test("checkout rejects oversized recipient text before scanning whitespace", () 
 });
 
 test("current checkout pause evidence and its OpenAPI schema preserve only PostgreSQL microsecond precision", () => {
-  const schema = readBundledContract("dsh");
+  const schema = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/cart.yaml", import.meta.url), "utf8"));
   const rule = new RegExp(schema.components.schemas.CustomerCheckoutReview.properties.storeSchedule.properties.pausedUntil.pattern, "u");
   for (const [fraction, admitted] of [
     ["", true], [".1", true], [".000001", true], [".123456", true],

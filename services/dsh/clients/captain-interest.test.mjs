@@ -2,7 +2,6 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import YAML from "yaml";
-import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
 import {
   captainInterestFilterQuery,
   captainInterestRequiresPlate,
@@ -381,12 +380,12 @@ test("owner enum authority and exact filter limits cannot be widened by callers"
 });
 
 test("plate requirement matches the owner contract for every vehicle and answer", async t => {
-  const { components: { schemas } } = readBundledContract("dsh");
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/captain-interest.yaml", import.meta.url), "utf8"));
   const rule = schemas.CaptainInterestFieldRules.allOf[0];
   for (const name of ["CaptainInterestInput", "CaptainInterestRecord"]) {
     const schema = schemas[name];
-    assert.deepEqual(schema.allOf, [{ $ref: "#/components/schemas/CaptainInterestFieldRules" }]);
-    assert.deepEqual(schema.properties.vehicleType, { $ref: "#/components/schemas/CaptainInterestVehicleType" });
+    assert.deepEqual(schema.allOf, [{ $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestFieldRules" }]);
+    assert.deepEqual(schema.properties.vehicleType, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestVehicleType" });
     assert.deepEqual(schemas.CaptainInterestVehicleType.enum, [...captainVehicleTypes]);
     assert.equal(schema.properties.plateRegistered.type, "boolean");
     assert.ok(schema.required.includes("vehicleType"));
@@ -418,11 +417,11 @@ test("plate requirement matches the owner contract for every vehicle and answer"
 });
 
 test("interest contact text, experience and filter contracts match owner admission", () => {
-  const { components: { schemas } } = readBundledContract("dsh");
+  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/captain-interest.yaml", import.meta.url), "utf8"));
   const input = schemas.CaptainInterestInput.properties;
   const output = schemas.CaptainInterestRecord.properties;
   const text = schemas.CaptainInterestContactText;
-  const ref = { $ref: "#/components/schemas/CaptainInterestContactText" };
+  const ref = { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestContactText" };
   assert.equal(text.minLength, 1);
   assert.equal(text.type, "string");
   const experience = schemas.CaptainInterestFieldRules.allOf[1];
@@ -432,7 +431,7 @@ test("interest contact text, experience and filter contracts match owner admissi
   assert.deepEqual(input.experienceDetails.anyOf, [{ const: "" }, { ...ref, maxLength: 200 }]);
   assert.deepEqual(output.experienceDetails, { ...ref, maxLength: 200 });
   assert.deepEqual(input.phoneType, output.phoneType);
-  assert.deepEqual(input.phoneType, { $ref: "#/components/schemas/CaptainInterestPhoneType" });
+  assert.deepEqual(input.phoneType, { $ref: "../dsh.openapi.yaml#/components/schemas/CaptainInterestPhoneType" });
   assert.deepEqual(schemas.CaptainInterestPhoneType.enum, [...captainPhoneTypes]);
   const paths = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/captain-interest.yaml", import.meta.url), "utf8")).paths;
   const filters = paths["/v1/operators/captain-interest"].get.parameters;

@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import test from "node:test";
-import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
+import YAML from "yaml";
 import {
   createBrowserStoreAvailability, DshPublicError, deriveStorePauseChange, getStoreOperationalAvailability, storePauseActive, updateStoreOperationalAvailability,
 } from "./index.ts";
@@ -207,7 +208,7 @@ test("Store PATCH owner transport stops oversized streamed confirmations without
 });
 
 test("weekly window schema preserves weekday semantics and exact validation constraints", () => {
-  const contract = readBundledContract("dsh");
+  const contract = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
   assert.deepEqual(contract.components.schemas.OperationalWeeklyWindow, {
     type: "object",
     additionalProperties: false,
@@ -405,13 +406,15 @@ test("weekly intervals preserve overnight and adjacent boundaries, including wee
 
 test("operational version and preparation domains agree with owner contracts", async () => {
   const max=Number.MAX_SAFE_INTEGER;
-  const schemas=readBundledContract("dsh").components.schemas;
+  const schemas=YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8")).components.schemas;
+  const accessSchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/store-access.yaml", import.meta.url), "utf8")).components.schemas;
+  const policySchemas = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/operational-policies.yaml", import.meta.url), "utf8")).components.schemas;
   assert.equal(schemas.OperationalAvailability.properties.version.maximum,max);
-  assert.equal(schemas.OperationalAvailabilityChange.properties.expectedVersion.maximum,max-1);
-  assert.equal(schemas.CityStoreOperationalPolicy.properties.version.maximum,max);
-  assert.equal(schemas.CityStoreOperationalPolicyChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(accessSchemas.OperationalAvailabilityChange.properties.expectedVersion.maximum,max-1);
+  assert.equal(policySchemas.CityStoreOperationalPolicy.properties.version.maximum,max);
+  assert.equal(policySchemas.CityStoreOperationalPolicyChange.properties.expectedVersion.maximum,max-1);
   assert.equal(schemas.OperationalAvailability.properties.preparationMinutes.maximum,1440);
-  assert.equal(schemas.OperationalAvailabilityChange.properties.preparationMinutes.maximum,1440);
+  assert.equal(accessSchemas.OperationalAvailabilityChange.properties.preparationMinutes.maximum,1440);
   const last={...change,expectedVersion:max-1,preparationMinutes:1440};
   const committed={...availability,version:max,preparationMinutes:1440};
   await withFetch(async()=>ownerJson({availability:committed,replay:true}),async()=>{
