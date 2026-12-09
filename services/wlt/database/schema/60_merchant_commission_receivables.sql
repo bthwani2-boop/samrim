@@ -122,12 +122,12 @@ BEGIN
 END;
 $accrue$;
 
--- Owner-only transactional clearance: advisory-locked per Store so concurrent
+-- Runtime-admitted transactional clearance: advisory-locked per Store so concurrent
 -- remittances cannot over-clear outstanding_yer, and bound to the same liable Merchant.
 CREATE FUNCTION wlt.record_store_commission_remittance(
     p_remittance text, p_operation text, p_store text, p_merchant text,
     p_kind text, p_amount bigint, p_evidence_ref text, p_recorded_by text, p_reason text
-) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $remit$
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $remit$
 DECLARE
     prior wlt.store_commission_remittances%ROWTYPE;
     accrued_for_merchant numeric;
@@ -135,8 +135,9 @@ DECLARE
     outstanding_for_store numeric;
 BEGIN
     IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
+        OR session_user NOT IN ('bthwani_wlt_owner', 'bthwani_wlt_runtime')
         OR current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE = '42501';
+        RAISE EXCEPTION 'isolated owner/runtime read committed required' USING ERRCODE = '42501';
     END IF;
     IF p_remittance IS NULL OR p_remittance !~ '^[A-Za-z0-9._-]{8,128}$'
        OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
@@ -190,3 +191,4 @@ $remit$;
 
 REVOKE ALL ON FUNCTION wlt.record_store_commission_receivable(text, text, text, text, bigint, bigint, integer) FROM PUBLIC;
 REVOKE ALL ON FUNCTION wlt.record_store_commission_remittance(text, text, text, text, text, bigint, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.record_store_commission_remittance(text, text, text, text, text, bigint, text, text, text) TO bthwani_wlt_runtime;

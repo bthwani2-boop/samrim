@@ -32,6 +32,8 @@ paths:
     $ref: './paths/commercial-agreements.yaml#/paths/~1v1~1operators~1stores~1{storeID}~1commercial-agreement~1proposals'
   /v1/operators/stores/{storeID}/commission-receivables:
     $ref: './paths/commission-receivables.yaml#/paths/~1v1~1operators~1stores~1{storeID}~1commission-receivables'
+  /v1/operators/stores/{storeID}/commission-receivables/remittances:
+    $ref: './paths/commission-receivables.yaml#/paths/~1v1~1operators~1stores~1{storeID}~1commission-receivables~1remittances'
   /v1/merchants/stores/{storeID}/commission-receivables:
     $ref: './paths/commission-receivables.yaml#/paths/~1v1~1merchants~1stores~1{storeID}~1commission-receivables'
 components:
@@ -383,6 +385,34 @@ components:
         outstandingYer: { $ref: '#/components/schemas/NonnegativeAggregateYer' }
         receivableCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
         remittanceCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    CommissionRemittanceInput:
+      type: object
+      additionalProperties: false
+      required: [operationId, clearanceKind, amountYer, evidenceReference, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        clearanceKind: { type: string, enum: [VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL] }
+        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    CommissionRemittanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [storeId, operationId, clearanceKind, amountYer, currency, evidenceReference, state]
+      properties:
+        storeId: { $ref: '#/components/schemas/StoreId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        clearanceKind: { type: string, enum: [VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL] }
+        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
+        state: { type: string, enum: [RECORDED, REPLAYED] }
+    CommissionRemittanceError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, REMITTANCE_CONFLICT, REMITTANCE_UNCONFIRMED] }
     Error:
       type: object
       additionalProperties: false

@@ -42,6 +42,59 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+  /v1/operators/stores/{storeID}/commission-receivables/remittances:
+    post:
+      operationId: recordOperatorStoreCommissionRemittance
+      summary: Record a verified commission remittance, lawful offset, or reversal for a Store
+      description: Requires a current Operator session, explicit Identity finance grant, and canonical DSH Store standing before and after the WLT write. Merchant attribution is derived authoritatively from DSH standing; concurrent clearances are serialized per Store and cannot exceed outstanding receivables.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: storeID
+          in: path
+          required: true
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceInput' }
+      responses:
+        '200':
+          description: Remittance recorded or exact idempotent replay confirmed
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceReceipt' }
+        '400':
+          description: Invalid path identity, JSON envelope, or remittance fields
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Explicit current Finance permission and unchanged Store standing required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceError' }
+        '405':
+          description: Command resource permits POST only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceError' }
+        '409':
+          description: Conflicting replay, duplicate evidence reference, or amount exceeds outstanding receivable
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceError' }
+        '503':
+          description: Owner unavailable or command outcome unconfirmed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CommissionRemittanceError' }
   /v1/merchants/stores/{storeID}/commission-receivables:
     get:
       operationId: getOwnedMerchantStoreCommissionReceivables

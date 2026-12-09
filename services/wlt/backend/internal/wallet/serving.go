@@ -79,6 +79,9 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			return readStoreCommissionReceivables(ctx, tx, storeID)
 		})
 	})
+	mountCommissionRemittanceCommandRoute(mux, func(ctx context.Context, auth string, cmd commissionRemittanceCommand) (commissionRemittanceReceipt, time.Time, error) {
+		return recordStoreCommissionRemittance(ctx, db, peers, auth, cmd)
+	})
 	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)

@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/wlt/contracts/openapi/wlt.openapi.yaml.
-// Normalized OpenAPI SHA-256: 8285b29f0bee95ab839cd7ff174cf734cafa25be9e9c6970211bda9e732d4e36
+// Normalized OpenAPI SHA-256: 628f32e4dc74b3b4ce07c7f2afbe298b9a5787a9e54ea1a95665bc93983c60ee
 // DTO and runtime validation remain the owner's responsibility.
 export const wltOperations = {
   getCurrentCaptainCodCoverage: { method: "GET", path: "/v1/captains/me/cod-coverage" },
@@ -18,6 +18,7 @@ export const wltOperations = {
   recordIsolatedFinanceAgreementDecision: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/decisions" },
   recordIsolatedFinanceAgreementProposal: { method: "POST", path: "/v1/operators/stores/{storeID}/commercial-agreement/proposals" },
   recordIsolatedMerchantAgreementDecision: { method: "POST", path: "/v1/merchants/stores/{storeID}/commercial-agreement/decisions" },
+  recordOperatorStoreCommissionRemittance: { method: "POST", path: "/v1/operators/stores/{storeID}/commission-receivables/remittances" },
 } as const;
 
 export const wltBrowserGrantRoles = {
@@ -35,4 +36,5 @@ export const wltBrowserGrantRoles = {
   recordIsolatedFinanceAgreementDecision: ["operator"],
   recordIsolatedFinanceAgreementProposal: ["operator"],
   recordIsolatedMerchantAgreementDecision: ["merchant"],
+  recordOperatorStoreCommissionRemittance: ["operator"],
 } as const;

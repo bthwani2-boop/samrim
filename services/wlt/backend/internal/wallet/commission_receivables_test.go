@@ -8,6 +8,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"testing"
+	"time"
 )
 
 func TestCommissionReceivablesConservationValidation(t *testing.T) {
@@ -144,5 +145,74 @@ func TestCommissionReceivablesReadRoutesAuthorityAndConservation(t *testing.T) {
 	handler.ServeHTTP(rec, req)
 	if rec.Code != http.StatusUnauthorized {
 		t.Fatalf("unauthenticated: got %d want 401", rec.Code)
+	}
+}
+
+func TestCommissionRemittanceCommandRoute(t *testing.T) {
+	opToken := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{3}, 32))
+	var nextErr error
+	var nextState = "RECORDED"
+	mux := newWalletRoutes()
+	mountCommissionRemittanceCommandRoute(mux, func(_ context.Context, _ string, cmd commissionRemittanceCommand) (commissionRemittanceReceipt, time.Time, error) {
+		if nextErr != nil {
+			return commissionRemittanceReceipt{}, time.Now().Add(time.Minute), nextErr
+		}
+		return commissionRemittanceReceipt{
+			StoreID:           cmd.StoreID,
+			OperationID:       cmd.OperationID,
+			ClearanceKind:     cmd.ClearanceKind,
+			AmountYER:         cmd.AmountYER,
+			Currency:          "YER",
+			EvidenceReference: cmd.EvidenceReference,
+			State:             nextState,
+		}, time.Now().Add(time.Minute), nil
+	})
+	handler := walletTransport(mux, map[string]browserOriginRole{})
+	validBody := `{"operationId":"remit-op-0001","clearanceKind":"VERIFIED_REMITTANCE","amountYer":"600","evidenceReference":"BANK-REF-001","reason":"Verified receipt"}`
+
+	// Valid POST -> 200 RECORDED
+	req := httptest.NewRequest(http.MethodPost, "/v1/operators/stores/store-a/commission-receivables/remittances", bytes.NewBufferString(validBody))
+	req.Header.Set("Authorization", opToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec := httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusOK {
+		t.Fatalf("valid POST: got %d body=%s", rec.Code, rec.Body.String())
+	}
+	var receipt commissionRemittanceReceipt
+	if err := json.Unmarshal(rec.Body.Bytes(), &receipt); err != nil || receipt.State != "RECORDED" || receipt.AmountYER != "600" {
+		t.Fatalf("unexpected receipt: %+v err=%v", receipt, err)
+	}
+
+	// Conflict -> 409 REMITTANCE_CONFLICT
+	nextErr = errRemittanceConflict
+	req = httptest.NewRequest(http.MethodPost, "/v1/operators/stores/store-a/commission-receivables/remittances", bytes.NewBufferString(validBody))
+	req.Header.Set("Authorization", opToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusConflict {
+		t.Fatalf("conflict POST: got %d want 409", rec.Code)
+	}
+	nextErr = nil
+
+	// Invalid amount ("0") -> 400
+	badBody := `{"operationId":"remit-op-0002","clearanceKind":"VERIFIED_REMITTANCE","amountYer":"0","evidenceReference":"BANK-REF-002","reason":"Zero"}`
+	req = httptest.NewRequest(http.MethodPost, "/v1/operators/stores/store-a/commission-receivables/remittances", bytes.NewBufferString(badBody))
+	req.Header.Set("Authorization", opToken)
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusBadRequest {
+		t.Fatalf("zero amount: got %d want 400", rec.Code)
+	}
+
+	// Unauthenticated -> 401
+	req = httptest.NewRequest(http.MethodPost, "/v1/operators/stores/store-a/commission-receivables/remittances", bytes.NewBufferString(validBody))
+	req.Header.Set("Content-Type", "application/json")
+	rec = httptest.NewRecorder()
+	handler.ServeHTTP(rec, req)
+	if rec.Code != http.StatusUnauthorized {
+		t.Fatalf("unauthenticated POST: got %d want 401", rec.Code)
 	}
 }

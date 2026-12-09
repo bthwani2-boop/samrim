@@ -154,6 +154,7 @@ const dshBrowserOwnerOperations = new Set([
 const wltBrowserOwnerOperations = new Set([
   ["GET", "/v1/operators/stores/{storeID}/commercial-agreement", "getOperatorCommercialAgreementReview"],
   ["GET", "/v1/operators/stores/{storeID}/commission-receivables", "getOperatorStoreCommissionReceivables"],
+  ["POST", "/v1/operators/stores/{storeID}/commission-receivables/remittances", "recordOperatorStoreCommissionRemittance"],
   ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/proposals", "recordIsolatedFinanceAgreementProposal"],
   ["POST", "/v1/operators/stores/{storeID}/commercial-agreement/decisions", "recordIsolatedFinanceAgreementDecision"],
   ["GET", "/v1/merchants/stores/{storeID}/commercial-agreement", "getOwnedMerchantCommercialAgreementReview"],

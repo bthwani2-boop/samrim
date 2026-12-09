@@ -72,6 +72,7 @@ const (
 	merchantDecision    agreementOperation = "recordIsolatedMerchantAgreementDecision"
 	financeReview       agreementOperation = "getOperatorCommercialAgreementReview"
 	financeReceivables  agreementOperation = "getOperatorStoreCommissionReceivables"
+	financeRemittance   agreementOperation = "recordOperatorStoreCommissionRemittance"
 	financeProposal     agreementOperation = "recordIsolatedFinanceAgreementProposal"
 	financeDecision     agreementOperation = "recordIsolatedFinanceAgreementDecision"
 )
@@ -80,7 +81,7 @@ func (o agreementOperation) stage() (decisionStage, bool) {
 	switch o {
 	case merchantReview, merchantReceivables, merchantDecision:
 		return merchantStage, true
-	case financeReview, financeReceivables, financeProposal, financeDecision:
+	case financeReview, financeReceivables, financeRemittance, financeProposal, financeDecision:
 		return financeStage, true
 	default:
 		return 0, false

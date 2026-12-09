@@ -130,7 +130,7 @@ WITH
       ('wlt.lock_captain_financial_relationship(text)',false,false,'fb53e9dde10957048a5618319c7312af2eb813f56b35808250c5eddcf240d235'),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true,false,'df1686fcff1bee96cd21fc8ec7b98589aad0a08231918ede077d25ed48accaee'),
       ('wlt.record_store_commission_receivable(text,text,text,text,bigint,bigint,integer)',false,false,'dc82dbc5d0d88bc3d9e5e33a70d2a00667c1ab63efd071aab96e9df9e81b830d'),
-      ('wlt.record_store_commission_remittance(text,text,text,text,text,bigint,text,text,text)',false,false,'02a8e4ae283624e3db57e2546dc816ec7cd91c48045395b75b4ab9ffa6ff0c49'),
+      ('wlt.record_store_commission_remittance(text,text,text,text,text,bigint,text,text,text)',true,false,'3c95a6e54d9f80119ce0ac5a3a81a4de95b96b98d107413efa1560ae5840fb6c'),
       ('wlt.reject_commercial_proposal_rewrite()',false,false,'aa3ea790fe618ca4c8a0152c91398f7467e0ff4c80dfdcea0b1c5b4a48f11ef6'),
       ('wlt.reject_funding_rewrite()',false,false,'abb731c10f9d005da7ffbd06b339acf89daef828aca4f4d6c4a8ebb55d6b9e3b'),
       ('wlt.release_captain_cod_hold(text,text,text,text)',false,false,'0f5928e1d51b743e9098c32012b896045edfc5082562925684f35ab69cbdb37d'),

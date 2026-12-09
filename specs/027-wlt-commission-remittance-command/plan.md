@@ -1,0 +1,6 @@
+# Implementation Plan: WLT Store Commission Remittance Command
+
+1. **PostgreSQL 18 Baseline**: Upgrade `wlt.record_store_commission_remittance` in `services/wlt/database/schema/60_merchant_commission_receivables.sql` to `SECURITY DEFINER SET search_path = pg_catalog, pg_temp`, admit `session_user IN ('bthwani_wlt_owner', 'bthwani_wlt_runtime')`, grant `EXECUTE` to `bthwani_wlt_runtime`, derive fresh PostgreSQL 18 fingerprint on `bthwani-docker`, and update `runtime_admission.go`.
+2. **OpenAPI & Codegen**: Add `POST /v1/operators/stores/{storeID}/commission-receivables/remittances` (`recordOperatorStoreCommissionRemittance`) in `commission-receivables.yaml`, `wlt.openapi.yaml`, `identity.openapi.yaml`, and `tools/dev/generate-openapi-operations.mjs`.
+3. **WLT Go Runtime**: Implement `recordStoreCommissionRemittance` + HTTP POST handler in `commission_receivables.go`, mount in `serving.go`, add unit tests in `commission_receivables_test.go`.
+4. **WLT TS SDK & Operator UI**: Add `recordOperatorStoreCommissionRemittance` / `recordRemittance` in `services/wlt/clients/commission-receivables.ts` + tests, and wire interactive remittance form in `apps/control-panel/src/features/finance/commission-receivables-review.tsx`.

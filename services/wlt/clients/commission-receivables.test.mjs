@@ -1,6 +1,10 @@
 import assert from "node:assert/strict";
 import test from "node:test";
-import { parseStoreCommissionReceivablesSummary } from "./commission-receivables.ts";
+import {
+  parseCommissionRemittanceReceipt,
+  parseStoreCommissionReceivablesSummary,
+  prepareCommissionRemittanceInput,
+} from "./commission-receivables.ts";
 import { WltReadError } from "./errors.ts";
 
 test("parseStoreCommissionReceivablesSummary validates exact BigInt conservation and schema", () => {
@@ -34,4 +38,32 @@ test("parseStoreCommissionReceivablesSummary validates exact BigInt conservation
     () => parseStoreCommissionReceivablesSummary({ ...valid, extra: 1 }, "store-a"),
     WltReadError,
   );
+});
+
+test("prepareCommissionRemittanceInput and parseCommissionRemittanceReceipt enforce exact domain", () => {
+  const prepared = prepareCommissionRemittanceInput({
+    operationId: "remit-op-0001",
+    clearanceKind: "VERIFIED_REMITTANCE",
+    amountYer: "600",
+    evidenceReference: " BANK-REF-001 ",
+    reason: " Verified receipt ",
+  });
+  assert.equal(prepared.evidenceReference, "BANK-REF-001");
+  assert.equal(prepared.reason, "Verified receipt");
+
+  assert.throws(() => prepareCommissionRemittanceInput({ ...prepared, amountYer: "0" }), WltReadError);
+  assert.throws(() => prepareCommissionRemittanceInput({ ...prepared, evidenceReference: "abc" }), WltReadError);
+  assert.throws(() => prepareCommissionRemittanceInput({ ...prepared, reason: "" }), WltReadError);
+
+  const expected = {
+    storeId: "store-a",
+    operationId: "remit-op-0001",
+    clearanceKind: "VERIFIED_REMITTANCE",
+    amountYer: "600",
+    evidenceReference: "BANK-REF-001",
+  };
+  const receipt = parseCommissionRemittanceReceipt({ ...expected, currency: "YER", state: "RECORDED" }, expected);
+  assert.equal(receipt.state, "RECORDED");
+  assert.throws(() => parseCommissionRemittanceReceipt({ ...expected, currency: "YER", state: "UNKNOWN" }, expected), WltReadError);
+  assert.throws(() => parseCommissionRemittanceReceipt({ ...expected, amountYer: "599", currency: "YER", state: "RECORDED" }, expected), WltReadError);
 });

@@ -184,6 +184,7 @@ components:
             enum:
               - getOperatorCommercialAgreementReview
               - getOperatorStoreCommissionReceivables
+              - recordOperatorStoreCommissionRemittance
               - recordIsolatedFinanceAgreementProposal
               - recordIsolatedFinanceAgreementDecision
             x-bthwani-destination: wlt

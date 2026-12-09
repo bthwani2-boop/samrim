@@ -193,6 +193,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "recordIsolatedMerchantAgreementDecision":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "recordOperatorStoreCommissionRemittance":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "registerCompanyEmployee":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"hr"}}, true
 	case "registerMerchantEmployee":

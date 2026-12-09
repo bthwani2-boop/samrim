@@ -6,6 +6,7 @@ import { createBrowserFinanceCommissionReceivables, type StoreCommissionReceivab
 import styles from "../operator-shell/operator-shell.module.css";
 import WorkspaceUnavailable from "../operator-shell/workspace-unavailable";
 import { OperatorOwnerView } from "../session/operator-owner-view";
+import CommissionRemittanceForm from "./commission-remittance-form";
 
 const relations = { DIRECT: "مباشر", MARKETPLACE: "السوق" } as const;
 const standingMessages = {
@@ -103,6 +104,9 @@ async function load(
             <dt>عدد قيود التوريد والتسوية</dt>
             <dd>{summary.remittanceCount}</dd>
           </dl>
+          {summary.outstandingYer !== "0" ? (
+            <CommissionRemittanceForm storeId={storeId} outstandingYer={summary.outstandingYer} session={browserAccess.session} />
+          ) : null}
         </section>
       ) : null}
     </main>
