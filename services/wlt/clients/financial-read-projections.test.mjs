@@ -8,9 +8,11 @@ import {
   parseCaptainPersonalFundingBalance,
   parseCaptainSettlementIntakeReadback,
   parseCommercialAgreementReview,
+  parseCustomerManualWithdrawalReadback,
   parseCustomerOrderPaymentReadback,
   parseCustomerWalletBalance,
   parseFundingHistory,
+  parseOrderRefundCompensationsReadback,
   parseStoreCommissionReceivablesSummary,
 } from "./index.ts";
 
@@ -101,6 +103,23 @@ const cases = [
       { actorId, intake: null },
     ],
     nested: [["intake"]],
+  },
+  {
+    operations: ["getOperatorCustomerManualWithdrawal"],
+    parse: value => parseCustomerManualWithdrawalReadback(value, "wd-00000001"),
+    values: [
+      { withdrawalId: "wd-00000001", withdrawal: { withdrawalId: "wd-00000001", customerActorId: actorId, amountYer: "1500", currency, currentStage: "REQUESTED", statementReference: null } },
+      { withdrawalId: "wd-00000001", withdrawal: null },
+    ],
+    nested: [["withdrawal"]],
+  },
+  {
+    operations: ["listOperatorOrderRefundCompensations"],
+    parse: value => parseOrderRefundCompensationsReadback(value, "order-0001"),
+    values: [
+      { orderId: "order-0001", items: [{ adjustmentId: "adj-00000001", orderId: "order-0001", orderLineId: "line-0001", customerActorId: actorId, originalLineAmountYer: "1000", compensatedAmountYer: "800", currency }] },
+    ],
+    nested: [["items", 0]],
   },
 ];
 

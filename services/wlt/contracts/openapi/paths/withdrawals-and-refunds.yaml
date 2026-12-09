@@ -1,0 +1,232 @@
+paths:
+  /v1/operators/withdrawals/{withdrawalId}:
+    get:
+      operationId: getOperatorCustomerManualWithdrawal
+      summary: Read latest Customer manual withdrawal status for an operator
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: withdrawalId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      responses:
+        '200':
+          description: Current Customer manual withdrawal status or explicit absence
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CustomerManualWithdrawalReadback' }
+        '400':
+          description: Invalid withdrawal identifier
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401':
+          $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized'
+        '403':
+          description: Operator Finance authority required
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: WLT owner readback unavailable
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+  /v1/operators/withdrawals/{withdrawalId}/events:
+    post:
+      operationId: recordOperatorCustomerManualWithdrawalEvent
+      summary: Record an exceptional Customer manual withdrawal stage transition with segregation of duties
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: withdrawalId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CustomerManualWithdrawalEventInput' }
+      responses:
+        '200':
+          description: Withdrawal stage event recorded or replayed
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/CustomerManualWithdrawalEventReceipt' }
+        '400':
+          description: Invalid withdrawal event payload
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '401':
+          $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized'
+        '403':
+          description: Operator Finance authority required
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '409':
+          description: Segregation of duties, balance, stage transition, or replay conflict
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '503':
+          description: Withdrawal event unconfirmed
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+  /v1/operators/orders/{orderId}/refund-compensations:
+    get:
+      operationId: listOperatorOrderRefundCompensations
+      summary: Read recorded once-only refund compensations for an order
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      responses:
+        '200':
+          description: Recorded order refund compensations
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/OrderRefundCompensationsReadback' }
+        '400':
+          description: Invalid order identifier
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401':
+          $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized'
+        '403':
+          description: Operator Finance authority required
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: WLT owner readback unavailable
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+    post:
+      operationId: recordOperatorOrderRefundCompensation
+      summary: Record a once-only platform-funded order line refund compensation
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: orderId
+          in: path
+          required: true
+          schema: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../wlt.openapi.yaml#/components/schemas/OrderRefundCompensationInput' }
+      responses:
+        '200':
+          description: Order refund compensation recorded or replayed
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/OrderRefundCompensationReceipt' }
+        '400':
+          description: Invalid refund compensation payload
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '401':
+          $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized'
+        '403':
+          description: Operator Finance authority required
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '409':
+          description: Duplicate line compensation or conflicting replay
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }
+        '503':
+          description: Refund compensation unconfirmed
+          headers:
+            Cache-Control:
+              required: true
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/WithdrawalCompensationError' }

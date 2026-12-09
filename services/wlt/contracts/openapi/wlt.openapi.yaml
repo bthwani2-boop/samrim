@@ -42,6 +42,12 @@ paths:
     $ref: './paths/settlement.yaml#/paths/~1v1~1captains~1me~1settlement-intake'
   /v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination:
     $ref: './paths/settlement.yaml#/paths/~1v1~1operators~1beneficiaries~1{beneficiaryRole}~1{actorId}~1destination'
+  /v1/operators/withdrawals/{withdrawalId}:
+    $ref: './paths/withdrawals-and-refunds.yaml#/paths/~1v1~1operators~1withdrawals~1{withdrawalId}'
+  /v1/operators/withdrawals/{withdrawalId}/events:
+    $ref: './paths/withdrawals-and-refunds.yaml#/paths/~1v1~1operators~1withdrawals~1{withdrawalId}~1events'
+  /v1/operators/orders/{orderId}/refund-compensations:
+    $ref: './paths/withdrawals-and-refunds.yaml#/paths/~1v1~1operators~1orders~1{orderId}~1refund-compensations'
 components:
   securitySchemes:
     BrowserOwnerGrant:
@@ -518,6 +524,106 @@ components:
       required: [error]
       properties:
         error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, INTAKE_CONFLICT, INTAKE_UNCONFIRMED] }
+    CustomerManualWithdrawalStatus:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, customerActorId, amountYer, currency, currentStage, statementReference]
+      properties:
+        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        currentStage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
+        statementReference:
+          oneOf:
+            - { type: 'null' }
+            - { type: string, minLength: 4, maxLength: 128 }
+    CustomerManualWithdrawalReadback:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, withdrawal]
+      properties:
+        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        withdrawal:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '#/components/schemas/CustomerManualWithdrawalStatus' }
+    CustomerManualWithdrawalEventInput:
+      type: object
+      additionalProperties: false
+      required: [operationId, stage, customerActorId, amountYer, statementReference, reason]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        stage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        statementReference:
+          oneOf:
+            - { type: 'null' }
+            - { type: string, minLength: 4, maxLength: 128 }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    CustomerManualWithdrawalEventReceipt:
+      type: object
+      additionalProperties: false
+      required: [withdrawalId, stage, operationId, customerActorId, amountYer, currency, state]
+      properties:
+        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        stage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [RECORDED, REPLAYED] }
+    OrderRefundCompensationItem:
+      type: object
+      additionalProperties: false
+      required: [adjustmentId, orderId, orderLineId, customerActorId, originalLineAmountYer, compensatedAmountYer, currency]
+      properties:
+        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        originalLineAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+    OrderRefundCompensationsReadback:
+      type: object
+      additionalProperties: false
+      required: [orderId, items]
+      properties:
+        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        items:
+          type: array
+          items: { $ref: '#/components/schemas/OrderRefundCompensationItem' }
+    OrderRefundCompensationInput:
+      type: object
+      additionalProperties: false
+      required: [adjustmentId, orderLineId, customerActorId, originalLineAmountYer, compensatedAmountYer, reason]
+      properties:
+        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        originalLineAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    OrderRefundCompensationReceipt:
+      type: object
+      additionalProperties: false
+      required: [adjustmentId, orderId, orderLineId, customerActorId, compensatedAmountYer, currency, state]
+      properties:
+        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
+        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [RECORDED, REPLAYED] }
+    WithdrawalCompensationError:
+      type: object
+      additionalProperties: false
+      required: [error]
+      properties:
+        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, WITHDRAWAL_CONFLICT, WITHDRAWAL_UNCONFIRMED, COMPENSATION_CONFLICT, COMPENSATION_UNCONFIRMED] }
     Error:
       type: object
       additionalProperties: false

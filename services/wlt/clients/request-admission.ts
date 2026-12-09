@@ -36,7 +36,7 @@ function operationPolicy(method: FinancialMethod, path: string): OperationPolicy
     if (expected.every((part, index) => {
       const value = segments[index];
       if (part === "{storeID}") return isPublicId(value);
-      if (part === "{checkoutID}" || part === "{assignmentID}") return fundingIdValid(value);
+      if (part === "{checkoutID}" || part === "{assignmentID}" || part === "{withdrawalId}" || part === "{orderId}") return fundingIdValid(value);
       if (part === "{beneficiaryRole}") return value === "merchant" || value === "captain";
       if (part === "{actorId}") return isIdentityActorId(value);
       return part === value;

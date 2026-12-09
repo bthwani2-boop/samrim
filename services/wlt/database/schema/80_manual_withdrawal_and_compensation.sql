@@ -72,13 +72,13 @@ GRANT SELECT ON wlt.order_refund_compensation_readback TO bthwani_wlt_runtime;
 CREATE FUNCTION wlt.record_customer_manual_withdrawal_event(
     p_withdrawal text, p_stage text, p_operation text, p_customer text,
     p_amount bigint, p_actor text, p_statement_ref text, p_reason text
-) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $withdraw$
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $withdraw$
 DECLARE
     prior wlt.customer_manual_withdrawal_events%ROWTYPE;
     req wlt.customer_manual_withdrawal_events%ROWTYPE;
     appr wlt.customer_manual_withdrawal_events%ROWTYPE;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
+    IF current_database() <> 'bthwani_wlt_dev'
         OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE = '42501';
     END IF;
@@ -142,11 +142,11 @@ $withdraw$;
 CREATE FUNCTION wlt.record_order_refund_compensation(
     p_adjustment text, p_order text, p_line text, p_customer text,
     p_line_amount bigint, p_comp_amount bigint, p_approved_by text, p_reason text
-) RETURNS text LANGUAGE plpgsql SET search_path = pg_catalog AS $comp$
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $comp$
 DECLARE
     prior wlt.order_refund_compensations%ROWTYPE;
 BEGIN
-    IF current_database() <> 'bthwani_wlt_dev' OR current_user <> 'bthwani_wlt_owner'
+    IF current_database() <> 'bthwani_wlt_dev'
         OR current_setting('transaction_isolation') <> 'read committed' THEN
         RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE = '42501';
     END IF;
@@ -184,4 +184,6 @@ END;
 $comp$;
 
 REVOKE ALL ON FUNCTION wlt.record_customer_manual_withdrawal_event(text, text, text, text, bigint, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.record_customer_manual_withdrawal_event(text, text, text, text, bigint, text, text, text) TO bthwani_wlt_runtime;
 REVOKE ALL ON FUNCTION wlt.record_order_refund_compensation(text, text, text, text, bigint, bigint, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.record_order_refund_compensation(text, text, text, text, bigint, bigint, text, text) TO bthwani_wlt_runtime;

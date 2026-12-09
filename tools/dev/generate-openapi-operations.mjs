@@ -172,6 +172,10 @@ const wltBrowserOwnerOperations = new Set([
   ["POST", "/v1/captains/me/settlement-intake", "recordCurrentCaptainSettlementIntake"],
   ["GET", "/v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination", "getOperatorBeneficiaryDestination"],
   ["POST", "/v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination", "recordOperatorBeneficiaryDestination"],
+  ["GET", "/v1/operators/withdrawals/{withdrawalId}", "getOperatorCustomerManualWithdrawal"],
+  ["POST", "/v1/operators/withdrawals/{withdrawalId}/events", "recordOperatorCustomerManualWithdrawalEvent"],
+  ["GET", "/v1/operators/orders/{orderId}/refund-compensations", "listOperatorOrderRefundCompensations"],
+  ["POST", "/v1/operators/orders/{orderId}/refund-compensations", "recordOperatorOrderRefundCompensation"],
 ].map(row => JSON.stringify(row)));
 const browserSecurity = new Map([
   [JSON.stringify(["GET", "/v1/browser/operators/{actorId}/permissions", "reviewBrowserOriginalOperatorPermissions"]), [{ BrowserOperatorAccess: [] }]],

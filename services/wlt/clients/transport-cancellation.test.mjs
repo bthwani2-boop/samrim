@@ -504,6 +504,10 @@ async function financialCases() {
     getOperatorCommercialAgreementReview: [
       (base, bearer, signal) => sdk.readOperatorCommercialAgreementReview(base, bearer, "store-a", signal), agreement,
     ],
+    getOperatorCustomerManualWithdrawal: [
+      (base, bearer, signal) => sdk.readOperatorCustomerManualWithdrawal(base, bearer, "wd-00000001", signal),
+      { withdrawalId: "wd-00000001", withdrawal: null },
+    ],
     getOperatorStoreCommissionReceivables: [
       (base, bearer, signal) => sdk.readOperatorStoreCommissionReceivables(base, bearer, "store-a", signal),
       { storeId: "store-a", currency: "YER", totalAccruedYer: "5000", totalClearedYer: "2000", outstandingYer: "3000", receivableCount: 2, remittanceCount: 1 },
@@ -520,6 +524,10 @@ async function financialCases() {
     ],
     listCurrentCustomerWalletTransactions: [
       (base, bearer, signal) => sdk.readCurrentCustomerWalletTransactions(base, bearer, actor, signal), history,
+    ],
+    listOperatorOrderRefundCompensations: [
+      (base, bearer, signal) => sdk.listOperatorOrderRefundCompensations(base, bearer, "order-0001", signal),
+      { orderId: "order-0001", items: [] },
     ],
     recordCurrentCaptainSettlementIntake: [
       (base, bearer, signal) => sdk.recordCurrentCaptainSettlementIntake(base, bearer, actor, { operationId: "intake-0001", requestedAmountYer: "5000" }, signal),
@@ -538,6 +546,14 @@ async function financialCases() {
       (base, bearer, signal) => sdk.recordOperatorBeneficiaryDestination(base, bearer, "captain", actor, { operationId: "dest-0001", providerId: "jawali", identifierType: "PHONE", receivingIdentifier: "777123456", officialName: "أحمد علي", status: "VERIFIED", reason: "verified" }, signal),
       { actorId: actor, beneficiaryRole: "captain", destinationId: "dest-0001", operationId: "dest-0001", status: "VERIFIED", state: "RECORDED" },
     ],
+    recordOperatorCustomerManualWithdrawalEvent: [
+      (base, bearer, signal) => sdk.recordOperatorCustomerManualWithdrawalEvent(base, bearer, "wd-00000001", { operationId: "op-wd-00001", stage: "REQUESTED", customerActorId: actor, amountYer: "1500", statementReference: null, reason: "customer request" }, signal),
+      { withdrawalId: "wd-00000001", stage: "REQUESTED", operationId: "op-wd-00001", customerActorId: actor, amountYer: "1500", currency: "YER", state: "RECORDED" },
+    ],
+    recordOperatorOrderRefundCompensation: [
+      (base, bearer, signal) => sdk.recordOperatorOrderRefundCompensation(base, bearer, "order-0001", { adjustmentId: "adj-00000001", orderLineId: "line-0001", customerActorId: actor, originalLineAmountYer: "1000", compensatedAmountYer: "800", reason: "removed item" }, signal),
+      { adjustmentId: "adj-00000001", orderId: "order-0001", orderLineId: "line-0001", customerActorId: actor, compensatedAmountYer: "800", currency: "YER", state: "RECORDED" },
+    ],
     recordOperatorStoreCommissionRemittance: [
       (base, bearer, signal) => sdk.recordOperatorStoreCommissionRemittance(base, bearer, "store-a", { operationId: "remit-0001", clearanceKind: "VERIFIED_REMITTANCE", amountYer: "2000", evidenceReference: "REF-0001", reason: "settled" }, signal),
       { storeId: "store-a", operationId: "remit-0001", clearanceKind: "VERIFIED_REMITTANCE", amountYer: "2000", currency: "YER", evidenceReference: "REF-0001", state: "RECORDED" },
@@ -551,7 +567,8 @@ async function financialCases() {
     assert.ok(operation.method === "GET" || operation.method === "POST");
     const path = operation.path.replace("{storeID}", "store-a")
       .replace("{checkoutID}", "checkout-0001").replace("{assignmentID}", "assign-0001")
-      .replace("{beneficiaryRole}", "captain").replace("{actorId}", actor);
+      .replace("{beneficiaryRole}", "captain").replace("{actorId}", actor)
+      .replace("{withdrawalId}", "wd-00000001").replace("{orderId}", "order-0001");
     assert.ok(!path.includes("{"), name);
     return { name, invoke, reply, path, method: operation.method, command: operation.method === "POST" };
   });
@@ -968,7 +985,7 @@ test("all WLT native operations settle domain evidence within the original excha
       t.mock.method(performance,"now",()=>elapsed);
       t.mock.method(Object,"freeze", value => {
         if (value && typeof value === "object" &&
-            (value.actorId === actor || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"totalAccruedYer") || Object.hasOwn(value,"operationId") && Object.hasOwn(value,"state")))) {
+            (value.actorId === actor || value.withdrawalId === "wd-00000001" || (value.orderId === "order-0001" && (Object.hasOwn(value, "items") || Object.hasOwn(value, "adjustmentId"))) || value.storeId === "store-a" && (Object.hasOwn(value,"proposal") || Object.hasOwn(value,"totalAccruedYer") || Object.hasOwn(value,"operationId") && Object.hasOwn(value,"state")))) {
           settlements++;
           if (phase === "deadline") elapsed = 12000;
           if (phase === "cancel") caller.abort();

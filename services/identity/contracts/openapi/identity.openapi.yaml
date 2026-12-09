@@ -190,6 +190,10 @@ components:
               - recordOperatorStoreCommissionRemittance
               - getOperatorBeneficiaryDestination
               - recordOperatorBeneficiaryDestination
+              - getOperatorCustomerManualWithdrawal
+              - recordOperatorCustomerManualWithdrawalEvent
+              - listOperatorOrderRefundCompensations
+              - recordOperatorOrderRefundCompensation
               - recordIsolatedFinanceAgreementProposal
               - recordIsolatedFinanceAgreementDecision
             x-bthwani-destination: wlt

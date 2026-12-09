@@ -26,6 +26,18 @@ export {
   createBrowserFinanceAgreement, createBrowserMerchantAgreement,
   recordIsolatedFinanceAgreementDecision, recordIsolatedFinanceAgreementProposal, recordIsolatedMerchantAgreementDecision,
 } from "./isolated-agreement-command.ts";
+export {
+  type CustomerManualWithdrawalEventInput, type CustomerManualWithdrawalEventReceipt,
+  type CustomerManualWithdrawalReadback, type CustomerManualWithdrawalStatus,
+  createBrowserFinanceWithdrawalsAndRefunds, listOperatorOrderRefundCompensations,
+  type ManualWithdrawalStage, type OrderRefundCompensationInput, type OrderRefundCompensationItem,
+  type OrderRefundCompensationReceipt, type OrderRefundCompensationsReadback,
+  parseCustomerManualWithdrawalEventReceipt, parseCustomerManualWithdrawalReadback,
+  parseOrderRefundCompensationReceipt, parseOrderRefundCompensationsReadback,
+  prepareCustomerManualWithdrawalEventInput, prepareOrderRefundCompensationInput,
+  readOperatorCustomerManualWithdrawal, recordOperatorCustomerManualWithdrawalEvent,
+  recordOperatorOrderRefundCompensation,
+} from "./manual-withdrawal-compensation.ts";
 export { isolatedNativeWltOrigin, isolatedWltAddress } from "./native-connection.ts";
 export { type CustomerOrderPaymentReadback, type OrderPaymentAllocation, parseCustomerOrderPaymentReadback } from "./order-payment-readback.ts";
 export { resolveWltBrowserOrigin, wltDevelopmentBrowserOrigin } from "./request-admission.ts";

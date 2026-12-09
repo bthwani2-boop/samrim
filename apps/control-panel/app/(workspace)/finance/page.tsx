@@ -46,6 +46,11 @@ export default function Page() {
           <button type="submit" style={{ minHeight: 44, paddingInline: "1rem", cursor: "pointer" }}>مراجعة الوجهة</button>
         </form>
       </section>
+      <section aria-labelledby="finance-withdrawals-refunds">
+        <h2 id="finance-withdrawals-refunds">السحب اليدوي الاستثنائي وتعويضات الاسترداد</h2>
+        <p>إدارة مراحل السحب اليدوي الاستثنائي للعملاء وتعويضات إزالة الأصناف الموثّقة لدى WLT.</p>
+        <p><a href="/finance/withdrawals-and-refunds">فتح شاشة السحب اليدوي وتعويضات الاسترداد</a></p>
+      </section>
     </main>
   );
 }

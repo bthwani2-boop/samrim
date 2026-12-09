@@ -102,6 +102,24 @@ func NewHandler(db *sql.DB, identityOrigin, dshOrigin string, containerMode bool
 			return recordCaptainSettlementIntake(ctx, db, peers.identity, auth, cmd)
 		},
 	)
+	mountManualWithdrawalCompensationRoutes(mux, peers.identity,
+		func(ctx context.Context, withdrawalID string) (customerManualWithdrawalReadback, error) {
+			return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (customerManualWithdrawalReadback, error) {
+				return readCustomerManualWithdrawal(ctx, tx, withdrawalID)
+			})
+		},
+		func(ctx context.Context, auth string, cmd customerManualWithdrawalEventCommand) (customerManualWithdrawalEventReceipt, time.Time, error) {
+			return recordCustomerManualWithdrawalEvent(ctx, db, peers.identity, auth, cmd)
+		},
+		func(ctx context.Context, orderID string) (orderRefundCompensationsReadback, error) {
+			return readAdmittedRuntime(ctx, db, func(tx *sql.Tx) (orderRefundCompensationsReadback, error) {
+				return listOrderRefundCompensations(ctx, tx, orderID)
+			})
+		},
+		func(ctx context.Context, auth string, cmd orderRefundCompensationCommand) (orderRefundCompensationReceipt, time.Time, error) {
+			return recordOrderRefundCompensation(ctx, db, peers.identity, auth, cmd)
+		},
+	)
 	mountAgreementCommandRoutes(mux,
 		func(ctx context.Context, token string, d AgreementDecision) (string, time.Time, error) {
 			return recordAgreementDecision(ctx, db, peers, token, d, merchantStage)

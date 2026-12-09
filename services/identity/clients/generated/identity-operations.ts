@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: c187d08ea62e965ee418f64a94ce1a586b6b33a57b3a27b14655a11e8f62f388
+// Normalized OpenAPI SHA-256: 2ebc074678bd8c2132bf25da28e8b54976cd68f5a43074d354628b9c1db2e593
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -90,6 +90,7 @@ export const browserOwnerOperations = {
   getOperatorBeneficiaryDestination: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorCaptainStanding: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   getOperatorCommercialAgreementReview: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
+  getOperatorCustomerManualWithdrawal: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreCommissionReceivables: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreFinancialStanding: {"destination":"dsh","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreRegistrationPolicy: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
@@ -121,6 +122,7 @@ export const browserOwnerOperations = {
   listOperatorCaptainStandings: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   listOperatorCatalogCategories: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
   listOperatorCatalogVerticals: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
+  listOperatorOrderRefundCompensations: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   listOperatorSharedCatalogProducts: {"destination":"dsh","roles":["operator"],"permissions":["catalog"]},
   listOperatorStorePublicationReview: {"destination":"dsh","roles":["operator"],"permissions":["merchant"]},
   listOperatorStoreRegistrationPolicyHistory: {"destination":"dsh","roles":["operator"],"permissions":["platform_policies"]},
@@ -142,6 +144,8 @@ export const browserOwnerOperations = {
   recordIsolatedFinanceAgreementProposal: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   recordIsolatedMerchantAgreementDecision: {"destination":"wlt","roles":["merchant"],"permissions":[]},
   recordOperatorBeneficiaryDestination: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
+  recordOperatorCustomerManualWithdrawalEvent: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
+  recordOperatorOrderRefundCompensation: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   recordOperatorStoreCommissionRemittance: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   registerCompanyEmployee: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   registerMerchantEmployee: {"destination":"dsh","roles":["merchant"],"permissions":[]},

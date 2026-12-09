@@ -18,6 +18,7 @@ const CatalogPage = lazy(() => import("./(workspace)/catalog/page"));
 const CatalogProductsPage = lazy(() => import("./(workspace)/catalog/products/page"));
 const CatalogSharedProductsPage = lazy(() => import("./(workspace)/catalog/shared-products/page"));
 const FinanceBeneficiaryDestinationsPage = lazy(() => import("./(workspace)/finance/beneficiary-destinations/page"));
+const FinanceWithdrawalsAndRefundsPage = lazy(() => import("./(workspace)/finance/withdrawals-and-refunds/page"));
 const FinanceMerchantReceivablesPage = lazy(() => import("./(workspace)/finance/merchant-commission-receivables/page"));
 const FinanceMerchantCommissionsPage = lazy(() => import("./(workspace)/finance/merchant-store-commissions/page"));
 const FinancePage = lazy(() => import("./(workspace)/finance/page"));
@@ -102,6 +103,7 @@ export default function OperatorAppRouter() {
               <Route caseSensitive path={operatorRoutes.financeMerchantStoreCommissions} element={<FinanceMerchantCommissionsPage />} />
               <Route caseSensitive path={operatorRoutes.financeMerchantCommissionReceivables} element={<FinanceMerchantReceivablesPage />} />
               <Route caseSensitive path={operatorRoutes.financeBeneficiaryDestinations} element={<FinanceBeneficiaryDestinationsPage />} />
+              <Route caseSensitive path={operatorRoutes.financeWithdrawalsAndRefunds} element={<FinanceWithdrawalsAndRefundsPage />} />
               <Route
                 caseSensitive
                 path={operatorRoutes.financeLegacyPartnerStoreCommissions}
