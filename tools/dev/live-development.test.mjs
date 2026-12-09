@@ -108,7 +108,7 @@ test("Compose observation reports independent owner failure, rejects conflicts a
 });
 
 test("Compose Watch admits only the exact native selected executable and pair", () => {
-  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
+  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity wlt'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
   assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "unverified", "conflict", "conflict", "conflict", "conflict"]);
 });
 
@@ -117,37 +117,52 @@ test("native Docker selection rejects ambiguous, absent, relative and erroneous 
   assert.deepEqual(result, {selected:true,rejected:[true,true,true,true,true,true,true]});
 });
 
-test("native Watch starts once for provisioned owners including a refused owner; conflicts and denial never mutate", () => {
+test("native Watch admission, catch-up, future-only fallback, transient recovery and denial", () => {
   const result = runPowerShell(String.raw`
     $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid())
     $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra')
     $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live')
     try {
-      $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'
+      $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $script:failure=''
+      $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'
       $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}
-      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels=('com.docker.compose.oneoff=False,com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
-      $rows[3].State='exited'; $rows[3].Health=''; $rows[3].ExitCode=1
+      $hash='a'*64
+      $script:hashRows=(@('postgres','identity','dsh','wlt','mailpit','payment-mock')|ForEach-Object{"$_ $hash"}) -join [char]10
+      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels=('com.docker.compose.oneoff=False,com.docker.compose.config-hash='+$hash+',com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
       function Set-Inventory($rows){$script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10}
       Set-Inventory $rows
-      function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture){
-        $kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif(($Arguments -join ' ') -ceq $tail){'watch'}else{throw 'unexpected native mutation'}
-        $script:events+=$kind; $p=[pscustomobject]@{HasExited=($kind -ne 'watch');ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}
-        $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}else{''}
-        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=[Threading.Tasks.Task]::FromResult('')}
+      function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture,[switch]$Watch){
+        $kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif('config' -in $Arguments){'config'}elseif('watch' -in $Arguments){if('--no-up' -in $Arguments){'future:'+($Arguments[-1])}else{'converge:'+($Arguments[-1])}}else{throw 'unexpected native mutation'}
+        $script:events+=$kind; $p=[pscustomobject]@{Id=30;HasExited=(!$Watch);ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}; $p|Add-Member ScriptMethod Kill {$this.HasExited=$true;$this.ExitCode=1}
+        $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}elseif($kind -eq 'config'){$script:hashRows}else{''}
+        if($script:failure -and !$Watch){$p.ExitCode=1}
+        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure=''}
       }
-      $denied=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $denied @() $docker}; $first=@($script:events); $script:events=@()
+      function Take-Events {$r=@($script:events); $script:events=@(); $r}
+      function Tick($s,$procs){1..4|ForEach-Object{Update-ComposeSession $s $procs $docker 3>$null}}
+      $invalid=New-ComposeSession; Tick $invalid @(); $first=@(Take-Events)
       $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress
-      $ready=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $ready @($client,$plugin) $docker}; $second=@($script:events); $script:events=@()
-      $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $foreign @($client,$plugin) $docker}; $third=@($script:events); $script:events=@()
-      $new=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fourth=@($script:events); $script:events=@()
-      $new.Watch.Process.HasExited=$true; $new.NextProbe=[datetime]::MinValue; 1..3|ForEach-Object{Update-ComposeSession $new @() $docker 3>$null}; $fifth=@($script:events); $script:events=@()
-      Set-Inventory @($rows|Where-Object Service -ne 'wlt'); $missing=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $missing @() $docker}; $sixth=@($script:events); $script:events=@()
-      Set-Inventory $rows; $rows[0].Health='unhealthy'; Set-Inventory $rows; $db=New-ComposeSession; 1..3|ForEach-Object{Update-ComposeSession $db @() $docker}; $seventh=@($script:events)
-      [pscustomobject]@{first=$first;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=$fourth;failed=$new.WatchFailed;fifth=$fifth;sixth=$sixth;seventh=$seventh}|ConvertTo-Json -Compress
+      $script:failure='permission denied'; $denied=New-ComposeSession; Tick $denied @(); $denial=@(Take-Events); $script:failure=''
+      $ready=New-ComposeSession; Tick $ready @($client,$plugin); $second=@(Take-Events)
+      $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; Tick $foreign @($client,$plugin); $third=@(Take-Events)
+      $new=New-ComposeSession; Tick $new @(); $fourth=@(Take-Events)
+      $new.Watch.Process.HasExited=$true; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fifth=@(Take-Events)
+      $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fallback=@(Take-Events)
+      $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; $new.Watch.Failure='transport'; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $recovered=@(Take-Events)
+      $new.Watch.Failure='denied'; $new.Watch.Process.HasExited=$false; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $afterDenial=@(Take-Events)
+      $rows[3].State='exited';$rows[3].Health='';$rows[3].ExitCode=1;Set-Inventory $rows; $refused=New-ComposeSession; Tick $refused @(); $refusedEvents=@(Take-Events)
+      $rows[3].State='running';$rows[3].Health='healthy';$rows[3].ExitCode=0
+      Set-Inventory @($rows|Where-Object Service -ne 'wlt'); $missing=New-ComposeSession; Tick $missing @(); $sixth=@(Take-Events)
+      $rows[0].Health='unhealthy';Set-Inventory $rows; $db=New-ComposeSession; Tick $db @(); $seventh=@(Take-Events)
+      $rows[0].Health='healthy';$rows[2].Labels=$rows[2].Labels.Replace($hash,('b'*64));Set-Inventory $rows
+      $drift=New-ComposeSession; Tick $drift @(); $eighth=@(Take-Events)
+      [pscustomobject]@{first=$first;invalidBlocked=$invalid.Blocked;denial=$denial;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=$fourth;fifth=$fifth;fallback=$fallback;recovered=$recovered;afterDenial=$afterDenial;refused=$refusedEvents;sixth=$sixth;seventh=$seventh;eighth=$eighth;driftState=$drift.State;services=@(Get-ComposeWatchServices $rows (Get-ComposeConfigHashes $script:hashRows));failureKinds=@((Get-NativeDockerFailure 'host key verification failed; connection refused'),(Get-NativeDockerFailure 'connection reset'),(Get-NativeDockerFailure 'build failed'))}|ConvertTo-Json -Depth 6 -Compress
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
   `);
-  const observation = "postgres=healthy; identity=healthy; dsh=healthy; wlt=exited (1); explicit owner procedure required; mailpit=not provisioned; payment-mock=not provisioned";
-  assert.deepEqual(result, {first:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:["plugin","containers","watch"],failed:true,fifth:["plugin","containers"],sixth:["plugin","containers"],seventh:["plugin","containers"]});
+  const observation = "postgres=healthy; identity=healthy; dsh=healthy; wlt=healthy; mailpit=healthy; payment-mock=healthy";
+  const converge = ["plugin","containers","config","converge:payment-mock"];
+  const future = ["plugin","containers","config","future:payment-mock"];
+  assert.deepEqual(result, {first:["plugin"],invalidBlocked:false,denial:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:converge,fifth:converge,fallback:future,recovered:converge,afterDenial:[],refused:future,sixth:converge,seventh:converge,eighth:converge,driftState:observation+"; Watch missing; starting native Watch (identity, payment-mock)",services:["identity","payment-mock"],failureKinds:["denied","transport","other"]});
 });
 
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {

@@ -158,7 +158,7 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes each existing container independently and admits the single native Compose Watch for saved local changes. It does not start refused owners, create missing containers or modify data. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes existing containers and admits one native Compose Watch for saved local changes and initial reconciliation of already running, configuration-matching services. It does not start refused owners on a timer, create missing containers or modify data. A confirmed transport loss of its own Watch requires native readback before re-admission; a known authorization denial stops recovery. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -439,12 +439,12 @@ docker @live logs --tail 100 dsh
 ```
 
 The daily `pnpm dev` entrypoint maintains connections, observes containers
-and admits the existing native Compose Watch. Saving a backend build-input
-change rebuilds the affected owner automatically; application Fast Refresh
-remains native. Resume infrastructure explicitly when needed and provision
-missing resources only through the owner procedure. Optional profiles
-(`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite
-for ordinary local development.
+and admits one native Compose Watch. Saving an effective backend or provisioned
+Payment Mock build input rebuilds the affected service automatically; application
+Fast Refresh remains native. PostgreSQL and Mailpit recover through their existing
+native restart policies. Provision missing resources only through the owner
+procedure. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI,
+graph or CI prerequisite for ordinary local development.
 
 For verified empty, authorized initial provisioning only, resolve all
 profiles in memory without printing credentials, verify the live project
@@ -464,23 +464,31 @@ a baseline to recover an existing service.
 ### Schema-aware native owner update
 
 For ordinary saved source changes in the authorized synthetic live project,
-the existing native Watch performs the rebuild and replacement:
+the connection loop owns admission of a single native Watch. Do not start a
+second one. When the existing configured owners are running, native Compose
+initial convergence builds current inputs using BuildKit and replaces diverged
+services before monitoring future edits. Its arguments are equivalent to:
 
 ```powershell
-docker @live watch --no-up --prune=false identity dsh wlt
+docker @live watch --prune=false identity dsh wlt payment-mock
 ```
 
-The connection loop owns admission of this single native session; do not start
-a second one. Watch --no-up monitors future edits, not missed edits while it
-was absent. A failed build retains the previous container. Native Watch
-replaces a container before its startup admission; a successful build with
-incompatible storage may stop that owner temporarily. The existing serving
-admission fails closed and `restart: "no"` prevents retry storms; a valid
-subsequent saved edit can rebuild and recover without restarting unrelated
-owners. No additional pre_start hook duplicates serving verification. Watch
-does not provision or reconcile databases. For deliberate schema, storage,
-configuration changes or missed source edits, stop the owned Watch and use
-the scoped owner procedure below, preserving other services.
+Include Payment Mock only when already provisioned, and admit owner services
+only with their existing dependencies and matching native configuration hashes.
+A confirmed transient loss of the owned session triggers fresh native readback
+and recovery; do not replace another executor's Watch. If initial convergence
+fails or a selected owner is refused/unready, use native `--no-up` for future
+edits without retrying the refused owner on a timer. This fallback does not
+recover missed edits; use the scoped owner procedure for outstanding convergence.
+Native initial Up may not watch edits made concurrently before its watcher is
+enabled; verify the current source at admission when exact parity matters.
+Native Watch can replace a container before startup admission; incompatible
+storage can temporarily stop that owner. A failed build preserves the previous
+running container. The existing serving admission fails closed and
+`restart: "no"` prevents retry storms. No implicit database provisioning,
+baseline replay, schema/grant/credential change or extra pre_start hook.
+For deliberate schema, storage and configuration transitions pause the owned
+Watch and use the scoped procedure below, preserving other services.
 
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
@@ -538,7 +546,7 @@ revision in the same transaction.
 
 | Change | Native action |
 | --- | --- |
-| Effective service build inputs | Native Watch automatic scoped rebuild in synthetic development; owner procedure for missed edits or protected transitions |
+| Effective service or provisioned Payment Mock build inputs | Native Watch automatic scoped rebuild; native initial convergence for running admitted services; owner procedure for fallback or protected transitions |
 | Container settings only | Reuse the image; verify candidate configuration and owner admission before scoped replacement |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
 | SQL or grants | Separate owner SQL-01 transition |
@@ -613,15 +621,19 @@ Reuse WireMock when a new external HTTP contract needs local simulation. Keep
 each provider's mappings and test state separate. Add provider scenarios as
 their contracts become available.
 
-Use the existing Payment Mock probe from Surface with the admitted local
-fixture image `bthwani/payment-mock:dev` already on Lenovo. When its effective
-inputs change, build that same local fixture tag from Surface, then verify it
-before any authorized replacement:
+Payment Mock has its own native Compose build and Watch rule. When already
+provisioned, its effective mapping/Dockerfile changes are ordinary synthetic
+source updates; no port, real rail, or owner database is added. Run the existing
+disposable provider probe against the resulting exact local fixture before
+claiming fixture or financial journey acceptance. For intentional initial
+configuration reconciliation or explicit scoped maintenance, preserve the
+previous image and use the same native owner procedure:
 
 ```powershell
-# Only when fixture build inputs change:
-docker --context bthwani-lenovo build -t bthwani/payment-mock:dev tests/infra/payment-mock
+docker @live build payment-mock
 node tests/infra/payment-mock/smoke.mjs
+# After candidate and configuration verification, scoped replacement only:
+docker @live up -d --no-build --no-deps --pull never --wait payment-mock
 ```
 
 The probe uses native curl and Docker exec in a disposable network-none
