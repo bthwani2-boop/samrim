@@ -18,6 +18,7 @@ import (
 
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/customeraccess"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/discovery"
+	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/notifications"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerbootstrap"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/ownerschema"
 	"github.com/bthwani2-boop/samrim/services/dsh/backend/internal/policies"
@@ -238,6 +239,15 @@ func runDSH(ctx context.Context, mode, seedProfile string) error {
 		cartVerified, err := verifyConfiguredCustomerCart(startup, db, schema)
 		if err != nil {
 			return err
+		}
+		if configuredOwnerCapabilities().captain {
+			store, err := notifications.NewRepository(db, schema)
+			if err == nil {
+				err = store.VerifyPushDeviceStorage(startup)
+			}
+			if err != nil {
+				return fmt.Errorf("DSH push device storage cannot start: %w", err)
+			}
 		}
 		if verifyOnly {
 			if err := verifyConfiguredEmployeeStorage(startup, db, schema); err != nil {

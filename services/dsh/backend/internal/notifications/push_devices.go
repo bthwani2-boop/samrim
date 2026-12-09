@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"encoding/json/v2"
 	"errors"
+	"fmt"
 	"net/http"
 	"regexp"
 	"strings"
@@ -17,11 +18,31 @@ import (
 )
 
 const (
-	PushDevicesPath       = "/v1/actors/me/push-devices"
-	pushDeviceMaxBodySize = 2048
+	PushDevicesPath           = "/v1/actors/me/push-devices"
+	pushDeviceMaxBodySize     = 2048
+	revokeOtherPushBindingSQL = `UPDATE %s.actor_push_devices SET revoked_at=transaction_timestamp()
+		WHERE provider=$1 AND push_token=$2 AND revoked_at IS NULL AND (actor_id<>$3 OR actor_role<>$4 OR device_id<>$5)`
+	upsertPushBindingSQL = `INSERT INTO %s.actor_push_devices (actor_id, actor_role, device_id, platform, provider, push_token, registered_at, revoked_at)
+		VALUES ($1, $2, $3, $4, $5, $6, transaction_timestamp(), NULL)
+		ON CONFLICT (actor_id, actor_role, device_id) DO UPDATE
+		SET platform=EXCLUDED.platform, provider=EXCLUDED.provider, push_token=EXCLUDED.push_token,
+		    registered_at=transaction_timestamp(), revoked_at=NULL`
+	revokePushBindingSQL = `UPDATE %s.actor_push_devices SET revoked_at=transaction_timestamp()
+		WHERE actor_id=$1 AND actor_role=$2 AND device_id=$3 AND revoked_at IS NULL`
 )
 
 var pushDeviceIDPattern = regexp.MustCompile(`^[A-Za-z0-9._-]{8,128}$`)
+
+// VerifyPushDeviceStorage plans the same statements used to register, rotate
+// and revoke a binding under the connected role, without executing a write.
+func (r *Repository) VerifyPushDeviceStorage(ctx context.Context) error {
+	for _, statement := range []string{revokeOtherPushBindingSQL, upsertPushBindingSQL, revokePushBindingSQL} {
+		if _, err := r.db.ExecContext(ctx, "EXPLAIN (GENERIC_PLAN TRUE) "+fmt.Sprintf(statement, r.schema)); err != nil {
+			return ErrUnavailable
+		}
+	}
+	return nil
+}
 
 type PushDeviceStore interface {
 	RegisterPushDevice(ctx context.Context, actor identityaccess.VerifiedActor, input PushDeviceInput, verify func(context.Context) error) (PushDeviceReceipt, error)
@@ -103,19 +124,12 @@ func (r *Repository) RegisterPushDevice(ctx context.Context, actor identityacces
 	}
 	defer tx.Rollback()
 
-	table := r.schema + ".actor_push_devices"
 	// Revoke any prior active binding of this push token to prevent cross-account delivery.
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE "+table+" SET revoked_at=transaction_timestamp() WHERE provider=$1 AND push_token=$2 AND revoked_at IS NULL AND (actor_id<>$3 OR actor_role<>$4 OR device_id<>$5)",
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(revokeOtherPushBindingSQL, r.schema),
 		input.Provider, input.PushToken, actor.Subject, role, input.DeviceID); err != nil {
 		return PushDeviceReceipt{}, ErrUnavailable
 	}
-	if _, err := tx.ExecContext(ctx,
-		`INSERT INTO `+table+` (actor_id, actor_role, device_id, platform, provider, push_token, registered_at, revoked_at)
-		 VALUES ($1, $2, $3, $4, $5, $6, transaction_timestamp(), NULL)
-		 ON CONFLICT (actor_id, actor_role, device_id) DO UPDATE
-		 SET platform=EXCLUDED.platform, provider=EXCLUDED.provider, push_token=EXCLUDED.push_token,
-		     registered_at=transaction_timestamp(), revoked_at=NULL`,
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(upsertPushBindingSQL, r.schema),
 		actor.Subject, role, input.DeviceID, input.Platform, input.Provider, input.PushToken); err != nil {
 		return PushDeviceReceipt{}, ErrUnavailable
 	}
@@ -149,9 +163,7 @@ func (r *Repository) RevokePushDevice(ctx context.Context, actor identityaccess.
 	}
 	defer tx.Rollback()
 
-	table := r.schema + ".actor_push_devices"
-	if _, err := tx.ExecContext(ctx,
-		"UPDATE "+table+" SET revoked_at=transaction_timestamp() WHERE actor_id=$1 AND actor_role=$2 AND device_id=$3 AND revoked_at IS NULL",
+	if _, err := tx.ExecContext(ctx, fmt.Sprintf(revokePushBindingSQL, r.schema),
 		actor.Subject, role, deviceID); err != nil {
 		return PushDeviceRevocation{}, ErrUnavailable
 	}

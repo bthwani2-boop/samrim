@@ -131,7 +131,7 @@ function Assert-WltRuntimeAdmission([string]$Expected) {
         $container,'sh','-ec','export BTHWANI_CI_DISPOSABLE_PASSWORD="$PGPASSWORD"; exec /tmp/wlt-runtime-proof -test.v -test.run "^TestFreshWalletRuntimeAdmission$"')
     Add-NativePassEvidence $wltPackage 'TestFreshWalletRuntimeAdmission' $proof
 }
-function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false,[bool]$DshEmployees=$false) {
+function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$DshCart=$true,[bool]$DshSchedule=$false,[bool]$DshEmployees=$false,[bool]$DshPush=$false) {
     if ($Owner -eq 'wlt') {
         Assert-WltRuntimeAdmission $Expected
         return
@@ -142,7 +142,7 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$Ds
                 'sh','-ec','export IDENTITY_TEST_DATABASE_URL="host=127.0.0.1 dbname=bthwani_identity_dev user=bthwani_identity_runtime password=$PGPASSWORD sslmode=disable"; exec /tmp/identity-db-proof verify-development-db')
         }
         'dsh' {
-            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_EMPLOYEES=$($DshEmployees.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
+            @('exec','-e','BTHWANI_ISOLATED_TEST_MODE=true','-e',"DSH_ENABLE_ISOLATED_CUSTOMER_CART=$($DshCart.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_STORE_AVAILABILITY=$($DshSchedule.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_EMPLOYEES=$($DshEmployees.ToString().ToLowerInvariant())",'-e',"DSH_ENABLE_ISOLATED_CAPTAIN_STANDING=$($DshPush.ToString().ToLowerInvariant())",'-e','REF_POSTGRES_DB=bthwani_dsh_dev','-e','REF_POSTGRES_USER=bthwani_dsh_runtime','-e',"DSH_DB_SCHEMA=$dshSchema",'-e','DSH_DB_HOST=127.0.0.1',$container,
                 'sh','-ec','export REF_POSTGRES_PASSWORD=$PGPASSWORD; exec /tmp/dsh-serving-proof -mode verify-development-db')
         }
         default { throw "Unknown owner: $Owner" }
@@ -164,6 +164,10 @@ function Assert-OwnerRuntimeAdmission([string]$Owner,[string]$Expected,[bool]$Ds
     } elseif ($Expected -eq 'deny') {
         if ($exitCode -ne 1 -or $output -notmatch 'development runtime requires its dedicated database and limited role') {
             throw "Owner runtime did not reject invalid privileges: $Owner"
+        }
+    } elseif ($Expected -eq 'deny-push') {
+        if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH push device storage cannot start: OWNER_UNAVAILABLE$') {
+            throw "DSH did not reject missing or underprivileged push device storage: exit=$exitCode"
         }
     } elseif ($Expected -eq 'deny-discovery') {
         if ($Owner -ne 'dsh' -or $exitCode -ne 1 -or $output -cnotmatch '^\d{4}/\d{2}/\d{2} \d{2}:\d{2}:\d{2} DSH public discovery readiness \(SQLSTATE 42P01\)$') {
@@ -567,6 +571,15 @@ GRANT SELECT ON $dshSchema.public_revision,$dshSchema.service_cities TO bthwani_
         Assert-Denied $dshDb 'bthwani_dsh_runtime' "SELECT revision FROM $dshSchema.public_revision;"
     }
     $null = Invoke-Pg $dshDb $admin ("SET ROLE bthwani_dsh_owner;" + [Environment]::NewLine + $acl)
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.actor_push_devices RENAME TO push_devices_unavailable;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; ALTER TABLE $dshSchema.push_devices_unavailable RENAME TO actor_push_devices; REVOKE UPDATE (push_token) ON $dshSchema.actor_push_devices FROM bthwani_dsh_runtime;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected deny-push -DshPush $true
+    $null = Invoke-Pg $dshDb $admin "SET ROLE bthwani_dsh_owner; GRANT UPDATE (push_token) ON $dshSchema.actor_push_devices TO bthwani_dsh_runtime;"
+    Assert-OwnerRuntimeAdmission -Owner dsh -Expected admit -DshPush $true
+    Write-Output 'PG_DSH_PUSH_ADMISSION_PASS missing_relation_denied=yes missing_update_denied=yes opt_out_independent=yes'
     # Exercise the exact notification repository SQL permissions in a rolled-back
     # transaction. No provider or persistent device registration participates.
     $pushProof = @"
