@@ -167,7 +167,7 @@ test("native Watch admission, catch-up, future-only fallback, transient recovery
 
 test("native Watch lifecycle drains both actual process streams before classifying exit", () => {
   const result = runPowerShell(String.raw`
-    $pwsh=(Get-Command pwsh.exe).Source
+    $pwsh=(Get-Process -Id $PID).Path
     $output=[IO.StringWriter]::new();$errors=[IO.StringWriter]::new()
     $originalOut=[Console]::Out;$originalError=[Console]::Error
     $results=@()
