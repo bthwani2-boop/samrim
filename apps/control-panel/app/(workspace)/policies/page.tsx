@@ -1,4 +1,3 @@
-"use client";
 import { type BrowserOperatorWorkspaceAccess, operatorOperationScopesPresent } from "@bthwani/identity";
 import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";
 import PoliciesWorkspace from "../../../src/features/policies/policies-workspace";

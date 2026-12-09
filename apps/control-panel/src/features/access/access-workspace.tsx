@@ -1,4 +1,3 @@
-"use client";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { isOperatorActorId } from "@bthwani/identity";

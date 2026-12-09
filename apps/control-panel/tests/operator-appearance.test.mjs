@@ -8,7 +8,8 @@ import { parse } from "@babel/parser";
 import { dshDevelopmentBrowserOrigin } from "@bthwani/dsh";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { wltDevelopmentBrowserOrigin } from "@bthwani/wlt";
-import { buildOperatorCsp, loadIsolatedOperatorEnv, operatorSecurityHeaders } from "../vite.config.ts";
+import { matchesOperatorRoute, operatorRoutePatterns } from "../src/features/navigation/operator-routes.ts";
+import { buildOperatorCsp, isAdmittedOperatorPath, loadIsolatedOperatorEnv, operatorSecurityHeaders } from "../vite.config.ts";
 
 test("Operator HTML, CSS entry and initial appearance agree before preference restoration", () => {
   const html = readFileSync(new URL("../index.html", import.meta.url), "utf8");
@@ -31,6 +32,11 @@ test("Operator source contains zero Ant Design or Next.js runtime imports", () =
     const path = join(file.parentPath, file.name);
     scanned++;
     const ast = parse(readFileSync(path, "utf8"), { sourceType: "module", plugins: ["typescript", "jsx"] });
+    for (const directive of ast.program.directives) {
+      if (directive.value.value === "use client") {
+        assert.fail(`Retired Next.js directive "use client" in ${path}`);
+      }
+    }
     for (const node of ast.program.body) {
       if (node.type === "ImportDeclaration" && retired.test(node.source.value)) {
         assert.fail(`Retired renderer import ${node.source.value} in ${path}`);
@@ -38,6 +44,28 @@ test("Operator source contains zero Ant Design or Next.js runtime imports", () =
     }
   }
   assert.ok(scanned > 40, "expected full Operator source scan");
+});
+
+test("Operator single route owner enforces case-sensitive matching and denies unknown files or APIs", () => {
+  assert.ok(operatorRoutePatterns.length >= 30);
+  for (const valid of ["/", "/workspace", "/operations/order-123", "/finance/merchant-store-commissions"]) {
+    assert.equal(matchesOperatorRoute(valid), true, valid);
+    assert.equal(isAdmittedOperatorPath(valid, true), true, `dev ${valid}`);
+    assert.equal(isAdmittedOperatorPath(valid, false), true, `prod ${valid}`);
+  }
+  for (const denied of [
+    "/WORKSPACE",
+    "/Access",
+    "/api",
+    "/api/auth/session",
+    "/not-a-real-file-audit.js",
+    "/not-a-real-route-audit",
+    "/health",
+  ]) {
+    assert.equal(matchesOperatorRoute(denied), false, denied);
+    assert.equal(isAdmittedOperatorPath(denied, true), false, `dev ${denied}`);
+    assert.equal(isAdmittedOperatorPath(denied, false), false, `prod ${denied}`);
+  }
 });
 
 test("Operator Vite security headers and CSP remain strict and fail-closed in production", () => {

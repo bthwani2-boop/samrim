@@ -1,6 +1,7 @@
 package wallet
 
 import (
+	"bytes"
 	"context"
 	"encoding/json/v2"
 	"errors"
@@ -72,6 +73,10 @@ func decodeWalletJSONCommand(ctx context.Context, w http.ResponseWriter, r *http
 	}
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, ceiling))
 	if err != nil || len(body) == 0 || (length >= 0 && int64(len(body)) != length) || !current() {
+		return false
+	}
+	trimmed := bytes.Trim(body, " \t\r\n")
+	if len(trimmed) == 0 || trimmed[0] != '{' {
 		return false
 	}
 	return json.Unmarshal(body, input, json.RejectUnknownMembers(true)) == nil && current()

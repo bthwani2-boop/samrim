@@ -1,5 +1,3 @@
-"use client";
-
 import {
   createBrowserOperatorOrderStageTarget, DshPublicError, dshDevelopmentBrowserOrigin, isDshSafeVersionCursor,
   isOrderStageScope, type OrderPreparation, type OrderStageTarget, orderInitialStages, orderReadyStages,

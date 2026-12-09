@@ -1,5 +1,3 @@
-"use client";
-
 import { createBrowserOperatorOrderPreparation, createBrowserOperatorOrderStageTarget, DshPublicError, dshDevelopmentBrowserOrigin, type OrderPreparation, type OrderStageTarget } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";

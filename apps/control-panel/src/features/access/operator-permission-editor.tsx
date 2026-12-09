@@ -1,4 +1,3 @@
-"use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { IdentityClientError, isOperatorActorId, type OperatorPermissionRevision } from "@bthwani/identity";
 import { Link } from "react-router";

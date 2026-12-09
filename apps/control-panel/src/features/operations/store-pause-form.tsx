@@ -1,5 +1,3 @@
-"use client";
-
 import { createBrowserStoreAvailability, deriveStorePauseChange, dshDevelopmentBrowserOrigin, type StoreOperationalAvailability, type StoreOperationalChange, storePauseActive, validStoreOperationalChange } from "@bthwani/dsh";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";

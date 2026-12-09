@@ -1,5 +1,3 @@
-"use client";
-
 import { dshDevelopmentBrowserOrigin, getPublicStore, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicVerticals, type MarketplaceOffer, type PublicOffer, type PublicPage, type PublicStore, type PublicVertical, publicIdInputPattern, publicSearchInputPattern } from "@bthwani/dsh";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { Link } from "react-router";

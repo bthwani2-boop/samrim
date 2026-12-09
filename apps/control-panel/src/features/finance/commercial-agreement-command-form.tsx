@@ -1,4 +1,3 @@
-"use client";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { browserRecoveryStorage, withBrowserRecoveryLock } from "@bthwani/recovery-lock";

@@ -1,5 +1,3 @@
-"use client";
-
 import { createBrowserOperatorOrderStageTargetApproval, dshDevelopmentBrowserOrigin, type OrderStageTarget, prepareOrderStageTargetApproval } from "@bthwani/dsh";
 import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin } from "@bthwani/identity";
 import { type FormEvent, useLayoutEffect, useMemo, useRef, useState } from "react";

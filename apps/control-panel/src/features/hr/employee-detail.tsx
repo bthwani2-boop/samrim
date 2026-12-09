@@ -1,5 +1,3 @@
-"use client";
-
 import { type CompanyEmployeeRegistrationAudit, createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, type EmployeeProfileHistory, isCompanyEmployeeId, isDshSafeVersionCursor } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";

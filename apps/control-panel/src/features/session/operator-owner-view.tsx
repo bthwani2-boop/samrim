@@ -1,5 +1,3 @@
-"use client";
-
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import { type ReactNode, useLayoutEffect, useMemo, useState } from "react";
 import { useOperatorSession } from "./operator-session-context";

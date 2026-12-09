@@ -1,5 +1,3 @@
-"use client";
-
 import { DshPublicError, dshDevelopmentBrowserOrigin, isPublicId, type OperatorStoreFinancialStanding, publicIdInputPattern, readBrowserOperatorStoreFinancialStanding } from "@bthwani/dsh";
 import { captureJsonRecord } from "@bthwani/http-json";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";

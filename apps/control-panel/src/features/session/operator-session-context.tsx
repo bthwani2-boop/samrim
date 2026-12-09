@@ -1,5 +1,3 @@
-"use client";
-
 import { createContext, type ReactNode, useContext, useLayoutEffect, useState } from "react";
 import { type OperatorWorkspaceState, observeOperatorWorkspace } from "./operator-workspace-lifecycle.ts";
 

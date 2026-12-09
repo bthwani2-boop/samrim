@@ -1,4 +1,3 @@
-"use client";
 import type { BrowserOperatorWorkspaceAccess } from "@bthwani/identity";
 import CaptainsWorkspace from "../../../src/features/captains/captains-workspace";
 import WorkspaceUnavailable from "../../../src/features/operator-shell/workspace-unavailable";

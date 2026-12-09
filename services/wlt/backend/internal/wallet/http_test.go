@@ -361,3 +361,31 @@ func TestRequestFramingCannotChangeAtEOF(t *testing.T) {
 		})
 	}
 }
+
+func TestDecodeWalletJSONCommandRejectsNonObjectDuplicateAndInvalidUTF8(t *testing.T) {
+	type command struct {
+		Name string `json:"name"`
+	}
+	for _, tc := range []struct {
+		name string
+		body string
+		want bool
+	}{
+		{"valid object", `{"name":"ok"}`, true},
+		{"null literal", `null`, false},
+		{"array literal", `[]`, false},
+		{"duplicate key", `{"name":"a","name":"b"}`, false},
+		{"unknown member", `{"name":"a","extra":1}`, false},
+		{"invalid utf8", "{\"name\":\"\xff\"}", false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			r := httptest.NewRequest(http.MethodPost, "/command", strings.NewReader(tc.body))
+			r.Header.Set("Content-Type", "application/json")
+			var decoded command
+			got := decodeWalletJSONCommand(r.Context(), httptest.NewRecorder(), r, 64, &decoded)
+			if got != tc.want {
+				t.Fatalf("got %v want %v for body %q", got, tc.want, tc.body)
+			}
+		})
+	}
+}

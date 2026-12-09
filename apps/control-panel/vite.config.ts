@@ -3,6 +3,7 @@ import { dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import react from "@vitejs/plugin-react";
 import { defineConfig, loadEnv, type Plugin } from "vite";
+import { matchesOperatorRoute } from "./src/features/navigation/operator-routes.ts";
 import { canonicalOperatorEntryRedirect, resolveIsolatedOperatorConfig } from "./src/server/operator-passkey-config.ts";
 
 const configDir = dirname(fileURLToPath(import.meta.url));
@@ -70,55 +71,15 @@ export function operatorSecurityHeaders(development: boolean, nonce?: string): R
   };
 }
 
-const admittedExactRoutes = new Set([
-  "/",
-  "/workspace",
-  "/access",
-  "/captains",
-  "/captains/registrations",
-  "/catalog",
-  "/catalog/categories",
-  "/catalog/products",
-  "/catalog/shared-products",
-  "/finance",
-  "/finance/merchant-store-commissions",
-  "/finance/merchant-commission-receivables",
-  "/finance/partner-store-commissions",
-  "/finance/partner-commission-receivables",
-  "/hr",
-  "/hr/employees",
-  "/marketing",
-  "/merchants",
-  "/merchants/joining",
-  "/merchants/public-stores",
-  "/operations",
-  "/operations/stage-targets",
-  "/operations/store-availability",
-  "/policies",
-  "/policies/stage-targets",
-  "/policies/store-registration",
-]);
-
-const admittedParamRoutes = [
-  /^\/access\/operators\/[^/]+$/,
-  /^\/captains\/[^/]+$/,
-  /^\/hr\/employees\/[^/]+$/,
-  /^\/merchants\/public-stores\/[^/]+$/,
-  /^\/merchants\/stores\/[^/]+$/,
-  /^\/operations\/[^/]+$/,
-];
-
 const devInternalPrefixes = ["/@vite/", "/@react-refresh", "/@fs/", "/@id/", "/node_modules/", "/src/", "/app/", "/assets/", "/__vite_ping"];
 const previewAssetPrefixes = ["/assets/"];
 
 export function isAdmittedOperatorPath(pathname: string, development: boolean): boolean {
   if (pathname === "/api" || pathname.startsWith("/api/")) return false;
-  if (admittedExactRoutes.has(pathname)) return true;
-  if (admittedParamRoutes.some((pattern) => pattern.test(pathname))) return true;
+  if (matchesOperatorRoute(pathname)) return true;
   const prefixes = development ? devInternalPrefixes : previewAssetPrefixes;
   if (prefixes.some((prefix) => pathname === prefix || pathname.startsWith(prefix))) return true;
   if (pathname === "/favicon.ico" || pathname === "/index.html") return true;
-  if (development && /\/[^/]+\.[a-zA-Z0-9]+$/.test(pathname)) return true;
   return false;
 }
 

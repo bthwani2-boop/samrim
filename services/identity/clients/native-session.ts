@@ -1,7 +1,7 @@
 import type { VerifiedIdentitySession } from "./identity-evidence.ts";
 import { constrainIdentitySessionLifetime, createIdentityExpiryClock, identitySessionClock, isIdentityActorId, isIdentityCredential } from "./identity-evidence.ts";
 import { isolatedIdentityStorageOrigin } from "./isolated-session-storage.ts";
-import { createNativeCredentialStorage, type NativeCredentialSnapshot, type NativeIdentityBinding, type NativeIdentityStore, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
+import { createNativeCredentialStorage, formatNativeIdentityBinding, type NativeCredentialSnapshot, type NativeIdentityBinding, type NativeIdentityStore, parseNativeIdentityBinding, sameNativeCredentialSnapshot } from "./native-credential-storage.ts";
 import { IdentityClientError } from "./owner-response.ts";
 import { establishPersistentIdentitySession, type readPersistentIdentityRole, requireLivePersistentGrant, revokePersistentIdentitySession } from "./persistent-sessions.ts";
 import { issueCustomerPhoneChallenge, verifyCustomerPhoneChallenge } from "./phone-challenge.ts";
@@ -18,7 +18,7 @@ const stale = () => new IdentityClientError(0, "OWNER_RESPONSE_STALE");
 const signOutRequired = () => new IdentityClientError(409, "SIGN_OUT_REQUIRED");
 const unknown = () => new IdentityClientError(0, "OPERATION_RESULT_UNKNOWN");
 
-function nativeSessionPresentation(session: VerifiedIdentitySession) {
+export function nativeSessionPresentation(session: VerifiedIdentitySession): VerifiedIdentitySession {
   const { actorId, role, sessionExpiresAt } = session;
   const view = Object.freeze({ actorId, role, sessionExpiresAt });
   identitySessionClock(view, identitySessionClock(session));
@@ -158,7 +158,9 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
             if (!sameNativeCredentialSnapshot(expected, await credentials.read())) throw stale();
           },
           () => readVerifiedIdentitySession(owner(), installedBearer, signal));
-        expected = await credentials.change(expected, "binding", JSON.stringify(binding));
+        const encodedBinding = formatNativeIdentityBinding(owner(), verified.actorId, grant.familyId);
+        if (!encodedBinding) throw new IdentityClientError(502, "OWNER_RESPONSE_INVALID");
+        expected = await credentials.change(expected, "binding", encodedBinding);
         expected = await credentials.change(expected, "bearer", installedBearer);
         expected = await credentials.change(expected, "refresh", refresh);
         signal.throwIfAborted();
@@ -209,7 +211,10 @@ export function createNativeIdentitySession(store: NativeIdentityStore, rawOrigi
           if (!expected.marker) expected = await credentials.change(expected, "marker", "issuing");
           if (confirmed) await credentials.clear(expected);
           else if (binding) {
-            expected = await credentials.change(expected, "binding", JSON.stringify(binding));
+            const encodedBinding = binding.familyId
+              ? formatNativeIdentityBinding(binding.origin, binding.actorId, binding.familyId)
+              : JSON.stringify(binding);
+            if (encodedBinding) expected = await credentials.change(expected, "binding", encodedBinding);
             expected = await credentials.change(expected, "bearer", receivedAccess);
             if (receivedRefresh) expected = await credentials.change(expected, "refresh", receivedRefresh);
           }

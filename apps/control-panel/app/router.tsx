@@ -1,6 +1,8 @@
-import { Component, lazy, type ReactNode, Suspense } from "react";
+import { Component, lazy, type ReactNode, Suspense, useEffect } from "react";
 import { Route, Routes } from "react-router";
 import { readIsolatedOperatorEntryConfig } from "../src/features/access/operator-entry-screen";
+import { operatorRoutes } from "../src/features/navigation/operator-routes";
+import { useOperatorSession } from "../src/features/session/operator-session-context";
 import OperatorRoot from "../src/providers/operator-root";
 import OperatorWorkspaceLayout from "./(workspace)/layout";
 import NotFound from "./not-found";
@@ -18,8 +20,6 @@ const CatalogSharedProductsPage = lazy(() => import("./(workspace)/catalog/share
 const FinanceMerchantReceivablesPage = lazy(() => import("./(workspace)/finance/merchant-commission-receivables/page"));
 const FinanceMerchantCommissionsPage = lazy(() => import("./(workspace)/finance/merchant-store-commissions/page"));
 const FinancePage = lazy(() => import("./(workspace)/finance/page"));
-const FinancePartnerReceivablesPage = lazy(() => import("./(workspace)/finance/partner-commission-receivables/page"));
-const FinancePartnerCommissionsPage = lazy(() => import("./(workspace)/finance/partner-store-commissions/page"));
 const HrEmployeeDetailPage = lazy(() => import("./(workspace)/hr/employees/[employeeId]/page"));
 const HrEmployeesPage = lazy(() => import("./(workspace)/hr/employees/page"));
 const HrPage = lazy(() => import("./(workspace)/hr/page"));
@@ -37,6 +37,16 @@ const PoliciesPage = lazy(() => import("./(workspace)/policies/page"));
 const PoliciesStageTargetsPage = lazy(() => import("./(workspace)/policies/stage-targets/page"));
 const PoliciesStoreRegistrationPage = lazy(() => import("./(workspace)/policies/store-registration/page"));
 const WorkspaceHomePage = lazy(() => import("./(workspace)/workspace/page"));
+
+// Preserve issued legacy finance links only after a fresh Identity finance projection.
+function LegacyFinanceRedirect({ to }: { to: string }) {
+  const state = useOperatorSession();
+  const admitted = state.status === "verified" && state.access.grants.includes("finance");
+  useEffect(() => {
+    if (admitted) window.location.replace(to);
+  }, [admitted, to]);
+  return null;
+}
 
 class OperatorErrorBoundary extends Component<{ children: ReactNode }, { failed: boolean }> {
   state = { failed: false };
@@ -75,39 +85,47 @@ export default function OperatorAppRouter() {
           }
         >
           <Routes>
-            <Route path="/" element={<OperatorEntryPage />} />
+            <Route caseSensitive path={operatorRoutes.entry} element={<OperatorEntryPage />} />
             <Route element={<OperatorWorkspaceLayout />}>
-              <Route path="/workspace" element={<WorkspaceHomePage />} />
-              <Route path="/access" element={<AccessPage />} />
-              <Route path="/access/operators/:operatorId" element={<OperatorPermissionPage />} />
-              <Route path="/captains" element={<CaptainsPage />} />
-              <Route path="/captains/registrations" element={<CaptainRegistrationsPage />} />
-              <Route path="/captains/:actorId" element={<CaptainDetailPage />} />
-              <Route path="/catalog" element={<CatalogPage />} />
-              <Route path="/catalog/categories" element={<CatalogCategoriesPage />} />
-              <Route path="/catalog/products" element={<CatalogProductsPage />} />
-              <Route path="/catalog/shared-products" element={<CatalogSharedProductsPage />} />
-              <Route path="/finance" element={<FinancePage />} />
-              <Route path="/finance/merchant-store-commissions" element={<FinanceMerchantCommissionsPage />} />
-              <Route path="/finance/merchant-commission-receivables" element={<FinanceMerchantReceivablesPage />} />
-              <Route path="/finance/partner-store-commissions" element={<FinancePartnerCommissionsPage />} />
-              <Route path="/finance/partner-commission-receivables" element={<FinancePartnerReceivablesPage />} />
-              <Route path="/hr" element={<HrPage />} />
-              <Route path="/hr/employees" element={<HrEmployeesPage />} />
-              <Route path="/hr/employees/:employeeId" element={<HrEmployeeDetailPage />} />
-              <Route path="/marketing" element={<MarketingPage />} />
-              <Route path="/merchants" element={<MerchantsPage />} />
-              <Route path="/merchants/joining" element={<MerchantsJoiningPage />} />
-              <Route path="/merchants/public-stores" element={<MerchantsPublicStoresPage />} />
-              <Route path="/merchants/public-stores/:storeId" element={<MerchantsPublicStoreDetailPage />} />
-              <Route path="/merchants/stores/:storeId" element={<MerchantsStoreDetailPage />} />
-              <Route path="/operations" element={<OperationsPage />} />
-              <Route path="/operations/stage-targets" element={<OperationsStageTargetsPage />} />
-              <Route path="/operations/store-availability" element={<OperationsStoreAvailabilityPage />} />
-              <Route path="/operations/:orderId" element={<OperationsOrderPage />} />
-              <Route path="/policies" element={<PoliciesPage />} />
-              <Route path="/policies/stage-targets" element={<PoliciesStageTargetsPage />} />
-              <Route path="/policies/store-registration" element={<PoliciesStoreRegistrationPage />} />
+              <Route caseSensitive path={operatorRoutes.workspace} element={<WorkspaceHomePage />} />
+              <Route caseSensitive path={operatorRoutes.access} element={<AccessPage />} />
+              <Route caseSensitive path={operatorRoutes.accessOperator} element={<OperatorPermissionPage />} />
+              <Route caseSensitive path={operatorRoutes.captains} element={<CaptainsPage />} />
+              <Route caseSensitive path={operatorRoutes.captainsRegistrations} element={<CaptainRegistrationsPage />} />
+              <Route caseSensitive path={operatorRoutes.captainDetail} element={<CaptainDetailPage />} />
+              <Route caseSensitive path={operatorRoutes.catalog} element={<CatalogPage />} />
+              <Route caseSensitive path={operatorRoutes.catalogCategories} element={<CatalogCategoriesPage />} />
+              <Route caseSensitive path={operatorRoutes.catalogProducts} element={<CatalogProductsPage />} />
+              <Route caseSensitive path={operatorRoutes.catalogSharedProducts} element={<CatalogSharedProductsPage />} />
+              <Route caseSensitive path={operatorRoutes.finance} element={<FinancePage />} />
+              <Route caseSensitive path={operatorRoutes.financeMerchantStoreCommissions} element={<FinanceMerchantCommissionsPage />} />
+              <Route caseSensitive path={operatorRoutes.financeMerchantCommissionReceivables} element={<FinanceMerchantReceivablesPage />} />
+              <Route
+                caseSensitive
+                path={operatorRoutes.financeLegacyPartnerStoreCommissions}
+                element={<LegacyFinanceRedirect to={operatorRoutes.financeMerchantStoreCommissions} />}
+              />
+              <Route
+                caseSensitive
+                path={operatorRoutes.financeLegacyPartnerCommissionReceivables}
+                element={<LegacyFinanceRedirect to={operatorRoutes.financeMerchantCommissionReceivables} />}
+              />
+              <Route caseSensitive path={operatorRoutes.hr} element={<HrPage />} />
+              <Route caseSensitive path={operatorRoutes.hrEmployees} element={<HrEmployeesPage />} />
+              <Route caseSensitive path={operatorRoutes.hrEmployeeDetail} element={<HrEmployeeDetailPage />} />
+              <Route caseSensitive path={operatorRoutes.marketing} element={<MarketingPage />} />
+              <Route caseSensitive path={operatorRoutes.merchants} element={<MerchantsPage />} />
+              <Route caseSensitive path={operatorRoutes.merchantsJoining} element={<MerchantsJoiningPage />} />
+              <Route caseSensitive path={operatorRoutes.merchantsPublicStores} element={<MerchantsPublicStoresPage />} />
+              <Route caseSensitive path={operatorRoutes.merchantsPublicStoreDetail} element={<MerchantsPublicStoreDetailPage />} />
+              <Route caseSensitive path={operatorRoutes.merchantsStoreDetail} element={<MerchantsStoreDetailPage />} />
+              <Route caseSensitive path={operatorRoutes.operations} element={<OperationsPage />} />
+              <Route caseSensitive path={operatorRoutes.operationsStageTargets} element={<OperationsStageTargetsPage />} />
+              <Route caseSensitive path={operatorRoutes.operationsStoreAvailability} element={<OperationsStoreAvailabilityPage />} />
+              <Route caseSensitive path={operatorRoutes.operationsOrderDetail} element={<OperationsOrderPage />} />
+              <Route caseSensitive path={operatorRoutes.policies} element={<PoliciesPage />} />
+              <Route caseSensitive path={operatorRoutes.policiesStageTargets} element={<PoliciesStageTargetsPage />} />
+              <Route caseSensitive path={operatorRoutes.policiesStoreRegistration} element={<PoliciesStoreRegistrationPage />} />
             </Route>
             <Route path="*" element={<NotFound />} />
           </Routes>

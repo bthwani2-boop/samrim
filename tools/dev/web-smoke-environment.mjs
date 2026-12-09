@@ -26,7 +26,7 @@ export function isolatedWebEnvironment(source = process.env, mode = "production"
   }
   // Node propagates NODE_V8_COVERAGE even when omitted from a child env.
   // An explicit empty value prevents the isolated host from joining that coverage run.
-  return { ...environment, NODE_V8_COVERAGE: "", NODE_ENV: mode, NEXT_TELEMETRY_DISABLED: "1",
+  return { ...environment, NODE_V8_COVERAGE: "", NODE_ENV: mode,
     EXPO_NO_TELEMETRY: "1", EXPO_NO_DOTENV: "1" };
 }
 

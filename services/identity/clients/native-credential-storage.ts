@@ -6,6 +6,11 @@ import { confirmIdentityRevocation, isIdentitySessionContextChanged, isIdentityS
 
 export type NativeIdentityBinding = Readonly<{ origin: string; actorId: string; familyId?: string }>;
 
+export function formatNativeIdentityBinding(origin: string, actorId: string, familyId: string): string | null {
+  if (!origin || !isIdentityActorId(actorId) || !isIdentityFamilyId(familyId)) return null;
+  return JSON.stringify({ origin, actorId, familyId });
+}
+
 // Older installed pairs can be upgraded only after Identity verifies their
 // active bearer and returns its exact persistent family.
 export function parseNativeIdentityBinding(raw: string, origin: string | null | undefined): NativeIdentityBinding | null {

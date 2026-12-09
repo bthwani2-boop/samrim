@@ -1,4 +1,3 @@
-"use client";
 import { createBrowserEmployees, DshPublicError, dshDevelopmentBrowserOrigin, type EmployeeProfileChange, type EmployeeRecord, normalizeEmployeeProfileChange } from "@bthwani/dsh";
 import { createHttpDeadline } from "@bthwani/http-json";
 import { type BrowserIdentitySession, identityDevelopmentBrowserOrigin, isIdentityPermissionDenied, isIdentitySessionContextLost } from "@bthwani/identity";

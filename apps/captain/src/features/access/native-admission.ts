@@ -1,7 +1,7 @@
 import type * as DshSdk from "@bthwani/dsh";
 import { type CaptainStanding, CaptainStandingError, captainStandingFrom, type DshPublicError, settleDshOwnerRefusal } from "@bthwani/dsh";
 import type * as IdentitySdk from "@bthwani/identity";
-import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, IdentityClientError, identitySessionClock, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, parseNativeIdentityBinding, parseVerifiedIdentitySession, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
+import { constrainIdentitySessionLifetime, createIdentityExpiryClock, createNativeCredentialStorage, createNativeIdentityQueue, createNativeIdentitySettlement, formatNativeIdentityBinding, IdentityClientError, identitySessionClock, isIdentityActorId, isIdentitySessionDenied, type NativeCredentialSnapshot, nativeSessionPresentation, parseNativeIdentityBinding, parseVerifiedIdentitySession, requireLivePersistentGrant, sameNativeCredentialSnapshot } from "@bthwani/identity";
 import { type CaptainAdmissionState, type CaptainFamily, type CaptainVerifiedResult, captainAdmission, captainEligibilityDenied, captainStandingDenied } from "./admission-contract.ts";
 import { type CaptainSessionView, captureCaptainSession } from "./captain-session.ts";
 
@@ -71,16 +71,10 @@ export function createCaptainAdmission(binding: Binding) {
     if (!actor) throw contextChanged();
     return actor.actorId;
   }
-  function nativeSessionView(session: IdentitySdk.VerifiedIdentitySession): IdentitySdk.VerifiedIdentitySession {
-    const { actorId, role, sessionExpiresAt } = session;
-    const view = Object.freeze({ actorId, role, sessionExpiresAt });
-    identitySessionClock(view, identitySessionClock(session));
-    return view;
-  }
-
   function bindingFor(actorId: string, familyId: string): string {
-    if (!isIdentityActorId(actorId) || !familyId) throw contextChanged();
-    return JSON.stringify({ origin: identityOrigin, actorId, familyId });
+    const encoded = formatNativeIdentityBinding(identityOrigin, actorId, familyId);
+    if (!encoded) throw contextChanged();
+    return encoded;
   }
   async function hasLocalCredentials(): Promise<boolean> {
     const saved = await installed();
@@ -170,7 +164,7 @@ export function createCaptainAdmission(binding: Binding) {
     // access without erasing a verifiable Identity context. Only incomplete
     // installed credentials enter the unidentified recovery path above.
     const verified = await settlement.confirm();
-    return captainAdmission(true, standingReady, nativeSessionView(verified.session), undefined, outcome.kind === "approved" ? outcome.standing : undefined);
+    return captainAdmission(true, standingReady, nativeSessionPresentation(verified.session), undefined, outcome.kind === "approved" ? outcome.standing : undefined);
   }
 
   async function requestCaptainPhoneCode(phone: string, signal: AbortSignal): Promise<string> {
@@ -355,7 +349,7 @@ export function createCaptainAdmission(binding: Binding) {
         requireLivePersistentGrant(receipt.grant);
         const session = parseVerifiedIdentitySession(confirmed.session, expiryNow);
         checkActive(signal);
-        return { state: "approved", session: nativeSessionView(session) };
+        return { state: "approved", session: nativeSessionPresentation(session) };
       } catch {
         throw unknown();
       }
