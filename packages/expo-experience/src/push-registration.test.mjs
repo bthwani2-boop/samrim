@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import test from "node:test";
 import { withNativeRecoveryLock } from "@bthwani/recovery-lock";
-import { acquireNativePushToken, readOrCreatePushInstallationId } from "./push-registration.ts";
+import { acquireNativePushToken, bestEffortRevokePushDevice, readOrCreatePushInstallationId, readPushInstallationId } from "./push-registration.ts";
 
 function installationStorage(id) {
   const values = new Map();
@@ -56,4 +56,32 @@ test("acquireNativePushToken returns null when web or permission denied, and val
 
   const fcmToken = await acquireNativePushToken({ platform: "android", permissionGranted: true, easProjectId: "proj-1", mode: "fcm", provider });
   assert.deepEqual(fcmToken, { platform: "android", provider: "fcm", pushToken: "fcm_native_token_1234567890" });
+});
+
+test("readPushInstallationId reads without creating and bestEffortRevokePushDevice never blocks logout", async () => {
+  const id = "12345678-1234-4234-8234-123456789abc";
+  const storage = installationStorage(id);
+  assert.equal(await readPushInstallationId(storage), null);
+
+  const revoked = [];
+  assert.equal(await bestEffortRevokePushDevice({
+    storage,
+    revoke: async (deviceId) => { revoked.push(deviceId); },
+  }), false);
+  assert.equal(revoked.length, 0);
+
+  await readOrCreatePushInstallationId(storage);
+  assert.equal(await readPushInstallationId(storage), id);
+
+  assert.equal(await bestEffortRevokePushDevice({
+    storage,
+    revoke: async (deviceId) => { revoked.push(deviceId); },
+  }), true);
+  assert.deepEqual(revoked, [id]);
+
+  // Network/owner errors are swallowed so logout always proceeds.
+  assert.equal(await bestEffortRevokePushDevice({
+    storage,
+    revoke: async () => { throw new Error("network down"); },
+  }), false);
 });

@@ -20,6 +20,7 @@ type Binding = Readonly<{
     put(key: string, value: string): Promise<void>;
     remove(key: string): Promise<void>;
   }>;
+  onBeforeSignOut?: (actorId: string, bearer: string, signal: AbortSignal) => Promise<void>;
 }>;
 
 type InstalledCredentials = NativeCredentialSnapshot;
@@ -377,6 +378,9 @@ export function createCaptainAdmission(binding: Binding) {
       if (current.role !== "captain" || current.actorId !== scope.actorId) throw contextChanged();
       if (!sameInstalled(before, await installed())) throw contextChanged();
       checkActive(signal);
+      if (binding.onBeforeSignOut) {
+        await boundedCleanup(cleanupSignal => binding.onBeforeSignOut!(scope.actorId, before.bearer!, cleanupSignal));
+      }
       const saved = before.marker ? before : await credentials.change(before, "marker", "sign-out");
       try {
         await retireInstalled(saved, scope, signal);

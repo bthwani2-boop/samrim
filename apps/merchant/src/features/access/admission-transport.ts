@@ -1,4 +1,6 @@
-import { DshPublicError, MerchantStandingError, readMerchantDSHStanding, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { DshPublicError, MerchantStandingError, readMerchantDSHStanding, resolveDshBrowserOrigin, revokeCurrentActorPushDevice } from "@bthwani/dsh";
+import { bestEffortRevokePushDevice } from "@bthwani/expo-experience/push-registration";
+import { mobileRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { type BrowserIdentitySession, bindIsolatedIdentityStorage, createBrowserIdentitySession, identitySessionClock, identitySessionExpiryMilliseconds, resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import * as SecureStore from "expo-secure-store";
 import { Platform } from "react-native";
@@ -23,8 +25,19 @@ export const requestAdmissionCode = (phone: string, signal: AbortSignal) =>
   Platform.OS === "web" ? createBrowserIdentitySession(resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), "merchant").requestCode(phone, signal) : native.requestCode(phone, signal);
 export const submitAdmissionCode = (ticket: string, code: string, signal: AbortSignal) =>
   Platform.OS === "web" ? createBrowserIdentitySession(resolveIdentityBrowserOrigin(process.env.EXPO_PUBLIC_BTHWANI_BROWSER_IDENTITY_ORIGIN), "merchant").verify(ticket, code, signal) : native.verify(ticket, code, signal);
-export const signOutOfAdmission = (signal: AbortSignal, expectedActorId: string | null, familyId?: string) =>
-  Platform.OS === "web" ? signOutBrowserAdmission(signal, expectedActorId, familyId) : native.signOut(signal, expectedActorId);
+export async function signOutOfAdmission(signal: AbortSignal, expectedActorId: string | null, familyId?: string): Promise<void> {
+  if (Platform.OS === "web") return signOutBrowserAdmission(signal, expectedActorId, familyId);
+  if (expectedActorId && merchantOwnerConfiguration.dshOrigin) {
+    await bestEffortRevokePushDevice({
+      storage: mobileRecoveryStorage,
+      signal,
+      revoke: (deviceId, bounded) =>
+        native.withSession("dsh", bounded, merchantOwnerConfiguration.dshOrigin, (bearer, origin) =>
+          revokeCurrentActorPushDevice(origin, bearer, expectedActorId, "merchant", deviceId, bounded), expectedActorId, true),
+    });
+  }
+  return native.signOut(signal, expectedActorId);
+}
 export async function withNativeMerchantSession<T>(
   owner: "dsh" | "wlt", signal: AbortSignal, run: (bearer: string, origin: string) => Promise<T>, actorId: string, isWrite = false,
 ): Promise<Readonly<{ value: T; expiresAt: number }>> {

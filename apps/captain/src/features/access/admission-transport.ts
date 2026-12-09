@@ -1,6 +1,8 @@
 import {
-  readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication,
+  readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication, revokeCurrentActorPushDevice,
 } from "@bthwani/dsh";
+import { bestEffortRevokePushDevice } from "@bthwani/expo-experience/push-registration";
+import { mobileRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import {
   admitCurrentCustomerAsCaptain, bindIsolatedIdentityStorage, establishPersistentIdentitySession,
   issueCustomerPhoneChallenge, readPersistentIdentityRole, readVerifiedIdentitySession,
@@ -33,4 +35,13 @@ export const {
   },
   dsh: { readApprovedCaptainStanding, readCaptainApplication, requestCaptainApplication },
   secureStorage: storage,
+  async onBeforeSignOut(actorId, bearer, signal) {
+    if (!config.dshOrigin) return;
+    await bestEffortRevokePushDevice({
+      storage: mobileRecoveryStorage,
+      signal,
+      revoke: (deviceId, bounded) =>
+        revokeCurrentActorPushDevice(config.dshOrigin, bearer, actorId, "captain", deviceId, bounded),
+    });
+  },
 });

@@ -9,6 +9,45 @@ export type NativePushTokenResult = Readonly<{
 const pushInstallationKey = "bthwani.push.installation.v1";
 const installationIdPattern = /^[a-f0-9]{8}-[a-f0-9]{4}-4[a-f0-9]{3}-[89ab][a-f0-9]{3}-[a-f0-9]{12}$/;
 
+export async function readPushInstallationId(
+  storage: Pick<RecoveryStorage, "lock" | "read">,
+  signal?: AbortSignal,
+): Promise<string | null> {
+  return storage.lock(pushInstallationKey, async () => {
+    const previous = await storage.read(pushInstallationKey);
+    if (previous === null) return null;
+    if (!installationIdPattern.test(previous)) throw new Error("Invalid stored push installation identity");
+    return previous;
+  }, signal);
+}
+
+// Best-effort bounded push device revocation prior to Identity sign-out.
+// Never creates a new installation identity, and never blocks or fails logout
+// when offline or when no push device was registered.
+export async function bestEffortRevokePushDevice(options: Readonly<{
+  storage: Pick<RecoveryStorage, "lock" | "read">;
+  revoke: (deviceId: string, signal: AbortSignal) => Promise<unknown>;
+  signal?: AbortSignal;
+  timeoutMs?: number;
+}>): Promise<boolean> {
+  if (options.signal?.aborted) return false;
+  const controller = new AbortController();
+  const onAbort = () => controller.abort();
+  options.signal?.addEventListener("abort", onAbort, { once: true });
+  const timer = setTimeout(() => controller.abort(), options.timeoutMs ?? 2000);
+  try {
+    const deviceId = await readPushInstallationId(options.storage, controller.signal);
+    if (!deviceId || controller.signal.aborted) return false;
+    await options.revoke(deviceId, controller.signal);
+    return true;
+  } catch {
+    return false;
+  } finally {
+    clearTimeout(timer);
+    options.signal?.removeEventListener("abort", onAbort);
+  }
+}
+
 export async function readOrCreatePushInstallationId(
   storage: Pick<RecoveryStorage, "lock" | "read" | "write" | "randomUUID">,
   signal?: AbortSignal,
