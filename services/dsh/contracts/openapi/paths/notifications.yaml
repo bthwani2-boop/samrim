@@ -55,6 +55,56 @@ paths:
             application/json:
               schema: { $ref: '#/components/schemas/Error' }
         '503': { $ref: '#/components/responses/Unavailable' }
+  /v1/actors/me/push-devices/{deviceId}:
+    put:
+      operationId: registerCurrentActorPushDevice
+      summary: Register or update a native remote push token for the current actor
+      description: Requires a current Customer, Merchant, or Captain native session. Atomically revokes any prior active binding of the same token to prevent cross-account notification leakage and binds the device token to the verified actor and role.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/DeviceID' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '#/components/schemas/PushDeviceInput' }
+      responses:
+        '200':
+          description: Push device registered
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PushDeviceReceipt' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
+    delete:
+      operationId: revokeCurrentActorPushDevice
+      summary: Revoke a native remote push token binding for the current actor
+      description: Bodyless and queryless. Idempotently revokes the active push token binding for the authenticated Customer, Merchant, or Captain actor and device.
+      security:
+        - OpaqueSession: []
+      parameters:
+        - name: deviceId
+          in: path
+          required: true
+          schema: { $ref: '#/components/schemas/DeviceID' }
+      responses:
+        '200':
+          description: Push device revoked
+          headers: { Cache-Control: { schema: { type: string, const: no-store } } }
+          content:
+            application/json:
+              schema: { $ref: '#/components/schemas/PushDeviceRevocation' }
+        '400': { $ref: '#/components/responses/Invalid' }
+        '401': { $ref: '#/components/responses/Unauthorized' }
+        '403': { $ref: '#/components/responses/Forbidden' }
+        '503': { $ref: '#/components/responses/Unavailable' }
 components:
   schemas:
     EventID:
@@ -95,6 +145,37 @@ components:
         actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         id: { $ref: '#/components/schemas/EventID' }
         read: { const: true }
+    DeviceID:
+      type: string
+      pattern: '^[A-Za-z0-9._-]{8,128}$'
+    PushDeviceInput:
+      type: object
+      additionalProperties: false
+      required: [platform, provider, pushToken]
+      properties:
+        platform: { type: string, enum: [android, ios] }
+        provider: { type: string, enum: [expo, fcm] }
+        pushToken: { type: string, minLength: 16, maxLength: 512 }
+    PushDeviceReceipt:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, deviceId, platform, provider, active]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        role: { type: string, enum: [customer, merchant, captain] }
+        deviceId: { $ref: '#/components/schemas/DeviceID' }
+        platform: { type: string, enum: [android, ios] }
+        provider: { type: string, enum: [expo, fcm] }
+        active: { const: true }
+    PushDeviceRevocation:
+      type: object
+      additionalProperties: false
+      required: [actorId, role, deviceId, active]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        role: { type: string, enum: [customer, merchant, captain] }
+        deviceId: { $ref: '#/components/schemas/DeviceID' }
+        active: { const: false }
     Error:
       type: object
       additionalProperties: false

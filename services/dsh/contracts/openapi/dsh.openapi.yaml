@@ -134,6 +134,8 @@ paths:
     $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications'
   /v1/actors/me/notifications/{eventId}/read:
     $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1notifications~1{eventId}~1read'
+  /v1/actors/me/push-devices/{deviceId}:
+    $ref: './paths/notifications.yaml#/paths/~1v1~1actors~1me~1push-devices~1{deviceId}'
   /v1/actors/me/captain-eligibility:
     $ref: './paths/captain-standing.yaml#/paths/~1v1~1actors~1me~1captain-eligibility'
   /v1/actors/me/captain-application:

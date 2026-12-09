@@ -14,6 +14,7 @@
     "./notification-settings": "./src/notification-settings.tsx",
     "./notification-inbox-state": "./src/notification-inbox-state.ts",
     "./notification-inbox": "./src/notification-inbox.tsx",
+    "./push-registration": "./src/push-registration.ts",
     "./recovery-storage": {
       "browser": "./src/recovery-storage.web.ts",
       "react-native": "./src/recovery-storage.native.ts",

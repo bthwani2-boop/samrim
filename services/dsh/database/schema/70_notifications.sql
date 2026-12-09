@@ -53,3 +53,28 @@ CREATE TRIGGER notification_intent_no_delete BEFORE DELETE ON __SCHEMA__.actor_n
 FOR EACH ROW EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
 CREATE TRIGGER notification_intent_no_truncate BEFORE TRUNCATE ON __SCHEMA__.actor_notifications
 FOR EACH STATEMENT EXECUTE FUNCTION __SCHEMA__.reject_operational_audit_rewrite();
+
+-- Actor- and role-bound remote push device registrations (Expo / FCM V1).
+-- Active tokens are unique globally across actors to prevent cross-account
+-- leakage after device handoff or account switching.
+CREATE TABLE __SCHEMA__.actor_push_devices (
+    actor_id text NOT NULL CHECK (__SCHEMA__.valid_actor_id(actor_id)),
+    actor_role text NOT NULL CHECK (actor_role IN ('customer', 'merchant', 'captain')),
+    device_id text NOT NULL CHECK (device_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    platform text NOT NULL CHECK (platform IN ('android', 'ios')),
+    provider text NOT NULL CHECK (provider IN ('expo', 'fcm')),
+    push_token text NOT NULL CHECK (
+        char_length(push_token) BETWEEN 16 AND 512
+        AND push_token = btrim(push_token)
+        AND push_token !~ '[[:cntrl:]]'
+    ),
+    registered_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    revoked_at timestamptz CHECK (revoked_at IS NULL OR revoked_at >= registered_at),
+    PRIMARY KEY (actor_id, actor_role, device_id)
+);
+CREATE UNIQUE INDEX actor_push_devices_active_token
+    ON __SCHEMA__.actor_push_devices (provider, push_token)
+    WHERE revoked_at IS NULL;
+CREATE INDEX actor_push_devices_active_actor
+    ON __SCHEMA__.actor_push_devices (actor_id, actor_role)
+    WHERE revoked_at IS NULL;

@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/dsh/contracts/openapi/dsh.openapi.yaml.
-// Normalized OpenAPI SHA-256: bf003359aeb684f401ff5d6ca5fbf97c7bb4f6d743673a208a1950c03bb6e613
+// Normalized OpenAPI SHA-256: 86671c4731197afc5c085e852290dc98e1bda703cbf73ad2f453941dd50df734
 // DTO and runtime validation remain the owner's responsibility.
 export const dshOperations = {
   acceptCurrentCaptainDispatchOffer: { method: "POST", path: "/v1/captains/me/dispatch-offers/{offerID}/accept" },
@@ -97,6 +97,7 @@ export const dshOperations = {
   recordCurrentCustomerCheckoutComposition: { method: "POST", path: "/v1/customers/me/multi-store-checkouts/{operationID}" },
   recordCurrentCustomerCheckoutIntent: { method: "POST", path: "/v1/carts/{storeID}/checkout-intents/{operationID}" },
   registerCompanyEmployee: { method: "POST", path: "/v1/operators/employees" },
+  registerCurrentActorPushDevice: { method: "PUT", path: "/v1/actors/me/push-devices/{deviceId}" },
   registerMerchantEmployee: { method: "POST", path: "/v1/stores/{storeID}/employees" },
   registerMerchantStore: { method: "POST", path: "/v1/stores" },
   replaceCityDeliveryPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/delivery-policy" },
@@ -104,6 +105,7 @@ export const dshOperations = {
   replaceCityStoreOperationalPolicy: { method: "PATCH", path: "/v1/operators/cities/{cityID}/store-availability-policy" },
   replaceCurrentCustomerCart: { method: "PUT", path: "/v1/carts/{storeID}" },
   reviewCurrentCustomerCheckout: { method: "POST", path: "/v1/carts/{storeID}/checkout-review" },
+  revokeCurrentActorPushDevice: { method: "DELETE", path: "/v1/actors/me/push-devices/{deviceId}" },
   saveCurrentCustomerAddress: { method: "PUT", path: "/v1/addresses/{addressID}" },
   setCurrentCustomerFavoriteStore: { method: "PUT", path: "/v1/customers/me/favorite-stores/{storeID}" },
   startMerchantCatalogImport: { method: "PUT", path: "/v1/stores/{storeID}/catalog-imports/{runID}" },

@@ -80,6 +80,8 @@ export {
   estimatePublicOffer, getPublicOffer, getPublicStore,
   isPublicOfferPriceYer, listMarketplaceOffers, listPublicCities, listPublicOffers, listPublicStores, listPublicVerticals, mergePublicPage, normalizePublicSearch, parseOfferEstimateQuantity, publicSearchInputPattern, publicSearchScalarLimit, publicStorefrontOfferUrl, publicStorefrontPath, publicStorefrontUrl,
 } from "./public-discovery.ts";
+export type { PushDevicePlatform, PushDeviceProvider, PushDeviceReceipt, PushDeviceRegistrationInput, PushDeviceRevocation, PushDeviceRole } from "./push-devices.ts";
+export { parsePushDeviceReceipt, parsePushDeviceRevocation, registerCurrentActorPushDevice, revokeCurrentActorPushDevice, validPushDeviceId, validPushToken } from "./push-devices.ts";
 export type {
   StoreOperationalAvailability, StoreOperationalChange, StoreOperationalResult, StoreWeeklyWindow,
 } from "./store-availability.ts";

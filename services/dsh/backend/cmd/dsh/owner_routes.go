@@ -124,6 +124,8 @@ func composeOwnerRoutes(ctx context.Context, db *sql.DB, schema string, identity
 		inbox := notifications.NewHandler(identity, notificationStore)
 		routes.Handle(notifications.InboxPath, inbox)
 		routes.Handle(notifications.InboxPath+"/", inbox)
+		pushDevices := notifications.NewPushDeviceHandler(identity, notificationStore)
+		routes.Handle(notifications.PushDevicesPath+"/", pushDevices)
 		if err := mountCaptainFulfillmentRoutes(routes, db, schema, identity); err != nil {
 			return nil, fmt.Errorf("DSH Captain fulfillment routes cannot start: %w", err)
 		}
