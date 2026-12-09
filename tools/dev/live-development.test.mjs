@@ -195,6 +195,47 @@ test("native Watch lifecycle drains both actual process streams before classifyi
     {enabled:false,failure:"",drained:true,exit:1},
   ]);
 });
+test("completed native Compose phases advance in one bounded maintenance pass", () => {
+  const result = runPowerShell(String.raw`
+    $script:events=@();$script:inventories=0
+    function Get-CimInstance { param($ClassName,$ErrorAction);$script:inventories++;@() }
+    function Update-ComposeSession($Session,$Processes,$Docker){
+      $script:events+=@('plugin','containers','config','watch')[$script:events.Count]
+      if($script:events.Count -lt 4){
+        $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $true}
+        $Session.Inventory=[pscustomobject]@{Process=$p}
+      }else{$Session.Inventory=$null}
+    }
+    $s=New-ComposeSession; Invoke-ComposeMaintenance $s @() 'docker.exe'
+    $complete=$script:events;$refresh=$script:inventories
+    $script:events=@();$script:inventories=0
+    function Update-ComposeSession($Session,$Processes,$Docker){
+      $script:events+='slow'
+      $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $false}
+      $Session.Inventory=[pscustomobject]@{Process=$p}
+    }
+    $s=New-ComposeSession;Invoke-ComposeMaintenance $s @() 'docker.exe'
+    [pscustomobject]@{complete=$complete;refresh=$refresh;slow=$script:events;slowRefresh=$script:inventories;pending=[bool]$s.Inventory}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, {complete:["plugin","containers","config","watch"],refresh:3,slow:["slow"],slowRefresh:0,pending:true});
+});
+test("native Watch idle wait drains output and wakes on an exited child", () => {
+  const result = runPowerShell(String.raw`
+    $watch=Start-NativeCompose (Get-Process -Id $PID).Path @('-NoProfile','-Command','[Console]::Out.WriteLine("Watch enabled"); exit 1') -Watch
+    $compose=New-ComposeSession;$compose.Watch=$watch
+    $writer=[IO.StringWriter]::new();$original=[Console]::Out
+    try{
+      if(!$watch.Process.WaitForExit(5000)){throw 'native fixture timed out'}
+      [Console]::SetOut($writer)
+      $clock=[Diagnostics.Stopwatch]::StartNew()
+      Wait-LiveConnections $compose
+      $elapsed=$clock.ElapsedMilliseconds
+      $result=[pscustomobject]@{enabled=$watch.Enabled;exited=$watch.Process.HasExited;woke=($elapsed -lt 4000)}
+    }finally{[Console]::SetOut($original);$writer.Dispose();if(!$watch.Process.HasExited){$watch.Process.Kill($true)};$watch.Process.Dispose()}
+    $result|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result, {enabled:true,exited:true,woke:true});
+});
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
   const result = runPowerShell(String.raw`
     $script:adbCalls=@(); $script:unexpected=@()

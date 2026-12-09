@@ -481,7 +481,7 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
             }
             $Session.Recover = $false
             $Session.State = 'Native Watch exited; checking current owner state before recovery'
-            $Session.NextProbe = [datetime]::UtcNow.AddSeconds(5)
+            $Session.NextProbe = if ($enabled) { [datetime]::UtcNow } else { [datetime]::UtcNow.AddSeconds(5) }
         }
     }
     if ($Session.Blocked) { return }
@@ -525,7 +525,8 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
             } catch { $Session.State = 'Invalid native Compose inventory; no mutation'; return }
             if ($Session.State -eq 'conflicting native Compose inventory') { return }
             $watchState = Get-ComposeWatchState $Processes $Docker $Session.PluginPath
-            $Session.State += "; Watch $watchState"
+            $observedWatch = if ($watchState -eq 'ready' -and $Session.Watch -and !$Session.Watch.Enabled) { 'converging' } else { $watchState }
+            $Session.State += "; Watch $observedWatch"
             if ($Session.Recover -and $watchState -eq 'ready' -and $Session.Watch -and
                 !(Test-NativeComposeMutation $Processes)) {
                 # Only terminate our own native session after a successful
@@ -571,6 +572,41 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         }
     }
 }
+# Complete fast native inventory phases in one bounded maintenance pass,
+# rather than waiting a full app/device cycle between every CLI response.
+# A slow remote command remains asynchronous; it cannot monopolize the loop.
+function Invoke-ComposeMaintenance($Session, $Processes, [string]$Docker) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    $budgetMs = 3000
+    do {
+        Update-ComposeSession $Session $Processes $Docker
+        if (!$Session.Inventory -or $Session.Blocked) { return }
+        $remaining = $budgetMs - $clock.ElapsedMilliseconds
+        if ($remaining -le 0 -or !$Session.Inventory.Process.WaitForExit([int]$remaining)) { return }
+        # Fresh process ownership at each completed native phase; no cached
+        # inventory grants permission to start a mutating command.
+        $Processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
+    } while ($clock.ElapsedMilliseconds -lt $budgetMs)
+}
+
+# Drain native Watch pipes while idle, waking immediately on termination or
+# denial instead of delaying recovery or filling a child's output buffers.
+function Wait-LiveConnections($Compose) {
+    $clock = [Diagnostics.Stopwatch]::StartNew()
+    do {
+        $remaining = [int][Math]::Max(0, 5000 - $clock.ElapsedMilliseconds)
+        if ($remaining -le 0) { return }
+        $watch = $Compose.Watch
+        if (!$watch) { Start-Sleep -Milliseconds $remaining; return }
+        Read-NativeWatchDiagnostics $watch
+        if ($watch.Process.HasExited -or $watch.Failure -eq 'denied') { return }
+        $tasks = @($watch.Output, $watch.ErrorRead | Where-Object { $_ })
+        if (!$tasks.Count) { Start-Sleep -Milliseconds $remaining; return }
+        $remaining = [int][Math]::Max(0, 5000 - $clock.ElapsedMilliseconds)
+        if ($remaining -le 0) { return }
+        $null = [Threading.Tasks.Task]::WaitAny([Threading.Tasks.Task[]]$tasks, $remaining)
+    } while ($true)
+}
 function Invoke-LiveConnections([switch]$Once) {
     $apps = @(Get-AppDefinitions)
     $mobileApps = @($apps | Where-Object Mobile)
@@ -598,12 +634,28 @@ function Invoke-LiveConnections([switch]$Once) {
             # defer only this iteration; no process is killed or replaced.
             try {
                 $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-                $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -in $allPorts)
                 Report-State 'Local process inventory' 'available'
             } catch {
                 Report-State 'Local process inventory' 'unavailable; no ownership-dependent writes'
                 if ($Once) { throw }
                 Start-Sleep -Seconds 5
+                continue
+            }
+            # Docker needs native process ownership, not application sockets,
+            # Chrome, API health or ADB. Keep their observation independent.
+            try {
+                Invoke-ComposeMaintenance $compose $processes $docker
+                Report-State 'Docker' $compose.State
+            } catch {
+                Report-State 'Docker' 'native integration failed; no new mutation'
+            }
+            try {
+                $listeners = @(Get-NetTCPConnection -State Listen -ErrorAction Stop | Where-Object LocalPort -in $allPorts)
+                Report-State 'Local listener inventory' 'available'
+            } catch {
+                Report-State 'Local listener inventory' 'unavailable; no listener-dependent writes'
+                if ($Once) { throw }
+                Wait-LiveConnections $compose
                 continue
             }
             foreach ($app in $apps) {
@@ -639,13 +691,7 @@ function Invoke-LiveConnections([switch]$Once) {
                 $browserState = Get-DevelopmentChromeObservation $browserConfig $processes $listeners $browserSession
                 Report-State 'Development Web' $browserState
             } catch { Report-State 'Development Web' 'CDP unavailable; inspect the native Chrome task' }
-            # Native Compose commands run independently of app/SSH/ADB startup.
-            try {
-                Update-ComposeSession $compose $processes $docker
-                Report-State 'Docker' $compose.State
-            } catch {
-                Report-State 'Docker' 'native integration failed; no new mutation'
-            }
+
             # Health is observational and does not block starting independent apps.
             foreach ($port in $apiPorts) {
                 Report-State "API $port" $(if ($forwardState -eq 'ready' -and (Get-OwnerHealthReady $port)) { 'HTTP 200' } else { 'unavailable' })
@@ -691,7 +737,7 @@ function Invoke-LiveConnections([switch]$Once) {
                     }
                 } catch { Report-State 'Android' 'ADB maintenance unavailable; inspect the native client' }
             } else { Report-State 'Android' 'adb.exe not installed; independent Web development continues' }
-            if (!$Once) { Start-Sleep -Seconds 5 }
+            if (!$Once) { Wait-LiveConnections $compose }
         } while (!$Once)
     } finally {
         # Dispose process handles; do not stop healthy native runtimes.
