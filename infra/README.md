@@ -457,9 +457,12 @@ a baseline to recover an existing service.
 
 ### Schema-aware native owner update
 
-During refoundation, the daily connection command has no container lifecycle. Invoke the scoped owner procedure explicitly for an affected existing service. It builds with native Compose/BuildKit and verifies the changed candidate through the original owner before replacing the serving container. An invalid build or owner admission failure leaves the previous serving container untouched.
+For backend updates during refoundation, invoke the existing service-scoped
+procedure below. The [engineering owner](../governance/engineering.md#repository-checks-and-isolated-runtime-acceptance)
+defines candidate admission, independent scheduling, source convergence and
+protected-state boundaries. Owner API healthchecks retain their native startup
+and normal intervals. Automatic convergence remains open.
 
-Owner API healthchecks retain their native startup and normal intervals. An identical healthy platform manifest does not cause replacement; a refused unchanged image is not restarted. The explicit procedure checks actual writer identity, current configuration, resource identity and healthy dependencies at mutation boundaries. Missing or configuration-diverged resources require explicit owner reconciliation, not implicit creation. Coordinate conflicting backend writers before deliberate schema, storage or configuration transitions, without stopping independent connections. A source save never authorizes database mutation. Follow SQL-01, preserving unaffected resources. Automatic convergence and independent scheduling remain open under the engineering owner.
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
 private configuration (without printing secrets), storage identities, required
@@ -611,20 +614,20 @@ Reuse WireMock when a new external HTTP contract needs local simulation. Keep
 each provider's mappings and test state separate. Add provider scenarios as
 their contracts become available.
 
-Payment Mock has its own native Compose build and Watch rule. When already
-provisioned, its effective mapping/Dockerfile changes are ordinary synthetic
-source updates; no port, real rail, or owner database is added. Run the existing
-disposable provider probe against the resulting exact local fixture before
-claiming fixture or financial journey acceptance. For intentional initial
-configuration reconciliation or explicit scoped maintenance, preserve the
-previous image and use the same native owner procedure:
+Payment Mock uses the same [scoped owner procedure](#schema-aware-native-owner-update)
+as the Go services for an existing configuration-matching container. Select
+`-Service payment-mock`; the procedure builds the changed fixture, runs its
+isolated native smoke and admits the exact candidate before replacement.
+No port, real rail, or owner database is added. Automatic source convergence
+is still open.
 
-```powershell
-docker @live build payment-mock
-node tests/infra/payment-mock/smoke.mjs
-# After candidate and configuration verification, scoped replacement only:
-docker @live up -d --no-build --no-deps --pull never --wait payment-mock
-```
+For separately authorized initial provisioning or configuration changes,
+follow the deliberate native transition above, using Payment Mock's original
+admission command instead of database verification:
+
+    node tests/infra/payment-mock/smoke.mjs
+
+Require a successful probe and the same exact candidate before replacement. The probe alone does not establish financial journey acceptance.
 
 The probe uses native curl and Docker exec in a disposable network-none
 container with native automatic removal and a 600-second lifetime plus a
