@@ -10,10 +10,7 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import {
-  registerCaptainMissionLocationTask,
-  type StartTrackingOutcome,
-  startCaptainMissionLocationTracking,
-  stopCaptainMissionLocationTracking,
+  captainMissionLocation,
 } from "../location/background-location-tracking";
 import { createCaptainDispatchAccess } from "./dispatch-access";
 import { createCaptainDispatchClient } from "./dispatch-transport";
@@ -32,35 +29,25 @@ function CaptainDispatchOffers({
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
   const activeAssignmentId = view.kind === "ready" ? (view.activeAssignment?.assignmentId ?? null) : null;
-  const [trackingOutcome, setTrackingOutcome] = useState<StartTrackingOutcome | null>(null);
+  const locationSnapshot = useSyncExternalStore(
+    captainMissionLocation.subscribe,
+    captainMissionLocation.getSnapshot,
+    captainMissionLocation.getServerSnapshot,
+  );
+  const trackingOutcome = locationSnapshot.outcome;
 
   useEffect(() => {
-    let active = true;
-    if (Platform.OS !== "android" && Platform.OS !== "ios") {
-      setTrackingOutcome(activeAssignmentId ? { status: "unsupported" } : null);
-      return;
-    }
+    if (view.kind !== "ready") return;
     if (activeAssignmentId) {
-      void registerCaptainMissionLocationTask(() => {}).then(() =>
-        startCaptainMissionLocationTracking({
-          platform: Platform.OS,
-          actorId: standing.actorId,
-          assignmentId: activeAssignmentId,
-        }),
-      ).then((outcome) => {
-        if (active) setTrackingOutcome(outcome);
-      }).catch(() => {
-        if (active) setTrackingOutcome({ status: "unsupported" });
-      });
+      void captainMissionLocation.start({
+        platform: Platform.OS,
+        actorId: standing.actorId,
+        assignmentId: activeAssignmentId,
+      }).catch(() => {});
     } else {
-      setTrackingOutcome(null);
-      void stopCaptainMissionLocationTracking({ platform: Platform.OS }).catch(() => {});
+      void captainMissionLocation.stop({ platform: Platform.OS }).catch(() => {});
     }
-    return () => {
-      active = false;
-      void stopCaptainMissionLocationTracking({ platform: Platform.OS }).catch(() => {});
-    };
-  }, [activeAssignmentId, standing.actorId]);
+  }, [view.kind, activeAssignmentId, standing.actorId]);
 
   const button = { minHeight: 48, justifyContent: "center" as const, paddingHorizontal: 16, borderRadius: 10 };
   const outline = { ...button, borderWidth: 1, borderColor: theme.borderColor };

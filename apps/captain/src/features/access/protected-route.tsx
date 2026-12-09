@@ -2,9 +2,10 @@ import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { Redirect, useFocusEffect } from "expo-router";
-import { createContext, type PropsWithChildren, useCallback, useContext, useState, useSyncExternalStore } from "react";
+import { createContext, type PropsWithChildren, useCallback, useContext, useEffect, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
+import { captainMissionLocation } from "../location/background-location-tracking";
 import { leaveCaptainAdmission, readCaptainAdmission } from "./admission-transport";
 import type { CaptainSessionView } from "./captain-session";
 import { createCaptainProtectedAccess } from "./protected-route-access";
@@ -29,6 +30,12 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
   const access = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
+  useEffect(() => {
+    if (access.kind !== "allowed") {
+      void captainMissionLocation.stop({ platform: Platform.OS }).catch(() => {});
+    }
+  }, [access.kind]);
+
   if (access.kind === "denied") return <Redirect href="/" />;
 
   if (access.kind === "allowed") {
@@ -36,7 +43,10 @@ export default function CaptainProtectedRoute({ children }: PropsWithChildren) {
     // during ordinary polling. Focus loss and owner failure unmount it.
     return <CaptainWorkspace.Provider value={Object.freeze({
       session: access.session, familyId: access.familyId, standing: access.standing,
-      signOut: () => owner.signOut(access),
+      signOut: () => {
+        void captainMissionLocation.stop({ platform: Platform.OS }).catch(() => {});
+        owner.signOut(access);
+      },
     })}>
       <View key={JSON.stringify([access.session.actorId, access.familyId, access.standing.version])}
         style={{ flex: 1, backgroundColor: theme.background }}>
