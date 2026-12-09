@@ -136,7 +136,7 @@ test("native Watch admission, catch-up, future-only fallback, transient recovery
         $script:events+=$kind; $p=[pscustomobject]@{Id=30;HasExited=(!$Watch);ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}; $p|Add-Member ScriptMethod Kill {$this.HasExited=$true;$this.ExitCode=1}
         $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}elseif($kind -eq 'config'){$script:hashRows}else{''}
         if($script:failure -and !$Watch){$p.ExitCode=1}
-        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=[Threading.Tasks.Task]::FromResult([string]$output);ErrorRead=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure=''}
+        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$output)});ErrorRead=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure='';Enabled=$false}
       }
       function Take-Events {$r=@($script:events); $script:events=@(); $r}
       function Tick($s,$procs){1..4|ForEach-Object{Update-ComposeSession $s $procs $docker 3>$null}}
@@ -146,7 +146,7 @@ test("native Watch admission, catch-up, future-only fallback, transient recovery
       $ready=New-ComposeSession; Tick $ready @($client,$plugin); $second=@(Take-Events)
       $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; Tick $foreign @($client,$plugin); $third=@(Take-Events)
       $new=New-ComposeSession; Tick $new @(); $fourth=@(Take-Events)
-      $new.Watch.Process.HasExited=$true; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fifth=@(Take-Events)
+      $new.Watch.Enabled=$true; $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fifth=@(Take-Events)
       $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fallback=@(Take-Events)
       $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; $new.Watch.Failure='transport'; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $recovered=@(Take-Events)
       $new.Watch.Failure='denied'; $new.Watch.Process.HasExited=$false; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $afterDenial=@(Take-Events)
@@ -165,6 +165,36 @@ test("native Watch admission, catch-up, future-only fallback, transient recovery
   assert.deepEqual(result, {first:["plugin"],invalidBlocked:false,denial:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:converge,fifth:converge,fallback:future,recovered:converge,afterDenial:[],refused:future,sixth:converge,seventh:converge,eighth:converge,driftState:observation+"; Watch missing; starting native Watch (identity, payment-mock)",services:["identity","payment-mock"],failureKinds:["denied","transport","other"]});
 });
 
+test("native Watch lifecycle drains both actual process streams before classifying exit", () => {
+  const result = runPowerShell(String.raw`
+    $pwsh=(Get-Command pwsh.exe).Source
+    $output=[IO.StringWriter]::new();$errors=[IO.StringWriter]::new()
+    $originalOut=[Console]::Out;$originalError=[Console]::Error
+    $results=@()
+    try {
+      [Console]::SetOut($output);[Console]::SetError($errors)
+      foreach($command in @(
+        '[Console]::Out.WriteLine("Watch enabled"); [Console]::Error.WriteLine("connection reset"); exit 1',
+        '[Console]::Out.WriteLine("Watch enabled"); [Console]::Error.WriteLine("host key verification failed"); [Console]::Out.WriteLine("connection reset"); exit 1',
+        '[Console]::Out.WriteLine("#1 Watch enabled"); [Console]::Error.WriteLine("Build failed"); exit 1'
+      )){
+        $watch=Start-NativeCompose $pwsh @('-NoProfile','-Command',$command) -Watch
+        try{
+          if(!$watch.Process.WaitForExit(5000)){throw 'native diagnostic fixture timed out'}
+          $end=[datetime]::UtcNow.AddSeconds(5)
+          do{Read-NativeWatchDiagnostics $watch;if(!$watch.Output -and !$watch.ErrorRead){break};Start-Sleep -Milliseconds 10}while([datetime]::UtcNow -lt $end)
+          $results+=[pscustomobject]@{enabled=$watch.Enabled;failure=$watch.Failure;drained=(!$watch.Output -and !$watch.ErrorRead);exit=$watch.Process.ExitCode}
+        }finally{if(!$watch.Process.HasExited){$watch.Process.Kill($true)};$watch.Process.Dispose()}
+      }
+    }finally{[Console]::SetOut($originalOut);[Console]::SetError($originalError);$output.Dispose();$errors.Dispose()}
+    ConvertTo-Json -InputObject $results -Compress
+  `);
+  assert.deepEqual(result, [
+    {enabled:true,failure:"transport",drained:true,exit:1},
+    {enabled:true,failure:"denied",drained:true,exit:1},
+    {enabled:false,failure:"",drained:true,exit:1},
+  ]);
+});
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
   const result = runPowerShell(String.raw`
     $script:adbCalls=@(); $script:unexpected=@()

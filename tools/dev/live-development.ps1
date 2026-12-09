@@ -356,16 +356,17 @@ function Start-NativeCompose($Docker, [string[]]$Arguments, [switch]$Capture, [s
     $info = [Diagnostics.ProcessStartInfo]::new($Docker)
     $info.WorkingDirectory = $root
     $info.UseShellExecute = $false
-    $info.RedirectStandardOutput = [bool]$Capture
+    $info.RedirectStandardOutput = [bool]($Capture -or $Watch)
     $info.RedirectStandardError = [bool]($Capture -or $Watch)
     foreach ($arg in $Arguments) { $info.ArgumentList.Add($arg) }
     $process = [Diagnostics.Process]::Start($info)
     [pscustomobject]@{
         Process = $process; Since = [datetime]::UtcNow
-        Output = $(if ($Capture) { $process.StandardOutput.ReadToEndAsync() })
+        Output = $(if ($Capture) { $process.StandardOutput.ReadToEndAsync() }
+            elseif ($Watch) { $process.StandardOutput.ReadLineAsync() })
         ErrorRead = $(if ($Capture) { $process.StandardError.ReadToEndAsync() }
             elseif ($Watch) { $process.StandardError.ReadLineAsync() })
-        Failure = ''
+        Failure = ''; Enabled = $false
     }
 }
 
@@ -375,21 +376,27 @@ function Get-NativeDockerFailure([string]$Message) {
     return 'other'
 }
 
-# Drain native diagnostics without retaining a session-sized log. Denial wins
-# over a transport error. The native CLI still owns build output.
+# Observe the native CLI lifecycle and forward both streams without retaining
+# build logs. A process pair alone does not prove initial convergence finished.
+# Compose v5 emits this line only after the native watcher starts.
 function Read-NativeWatchDiagnostics($Watch) {
-    while ($Watch.ErrorRead -and $Watch.ErrorRead.IsCompleted) {
-        $line = $Watch.ErrorRead.GetAwaiter().GetResult()
-        if ($null -eq $line) { $Watch.ErrorRead = $null; break }
-        $kind = Get-NativeDockerFailure $line
-        if ($kind -eq 'denied' -or ($kind -eq 'transport' -and $Watch.Failure -ne 'denied')) {
-            $Watch.Failure = $kind
+    foreach ($stream in 'Output','ErrorRead') {
+        if (!$Watch.$stream) { continue }
+        $reader = if ($stream -eq 'Output') { $Watch.Process.StandardOutput } else { $Watch.Process.StandardError }
+        while ($Watch.$stream -and $Watch.$stream.IsCompleted) {
+            $line = $Watch.$stream.GetAwaiter().GetResult()
+            if ($null -eq $line) { $Watch.$stream = $null; break }
+            if ($line -ceq 'Watch enabled') { $Watch.Enabled = $true }
+            $kind = Get-NativeDockerFailure $line
+            if ($kind -eq 'denied' -or ($kind -eq 'transport' -and $Watch.Failure -ne 'denied')) {
+                $Watch.Failure = $kind
+            }
+            if ($stream -eq 'Output') { [Console]::Out.WriteLine($line) }
+            else { [Console]::Error.WriteLine($line) }
+            $Watch.$stream = $reader.ReadLineAsync()
         }
-        if ($line) { [Console]::Error.WriteLine($line) }
-        $Watch.ErrorRead = $Watch.Process.StandardError.ReadLineAsync()
     }
 }
-
 function Get-ComposeConfigHashes([string]$Output) {
     $hashes = @{}
     foreach ($line in ($Output -split '\r?\n' | Where-Object { $_.Trim() })) {
@@ -454,13 +461,14 @@ function Update-ComposeSession($Session, $Processes, [string]$Docker) {
         } elseif ($Session.Watch.Failure -eq 'transport') {
             $Session.Recover = $true
         }
-        if ($Session.Watch.Process.HasExited -and !$Session.Watch.ErrorRead) {
+        if ($Session.Watch.Process.HasExited -and !$Session.Watch.ErrorRead -and !$Session.Watch.Output) {
             $code = $Session.Watch.Process.ExitCode
             $failure = $Session.Watch.Failure
+            $enabled = $Session.Watch.Enabled
             $Session.Watch.Process.Dispose(); $Session.Watch = $null
             $Session.PluginPath = $null
             if ($Session.Blocked) { return }
-            if ($code -eq 0 -or $failure -eq 'transport' -or $Session.Recover) {
+            if ($enabled -or $code -eq 0 -or $failure -eq 'transport' -or $Session.Recover) {
                 $Session.Fallback = $false
             } elseif (!$Session.WatchNoUp) {
                 # Failed initial native convergence must not suppress future
