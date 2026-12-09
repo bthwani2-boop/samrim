@@ -4,7 +4,7 @@ paths:
       operationId: listCurrentCustomerFavoriteStores
       summary: List the current Customer's published favorite Stores
       description: Bounded live keyset traversal. Withdrawn Stores are excluded; no actor selector or checkout entitlement.
-      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
+      security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ]
       parameters:
         - name: after
           in: query
@@ -21,7 +21,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [actorId, storeIds]
+                required: [ actorId, storeIds ]
                 properties:
                   actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   storeIds:
@@ -46,7 +46,7 @@ paths:
       operationId: getCurrentCustomerFavoriteStore
       summary: Read one Store favorite for the current Customer
       description: Returns false for a missing, withdrawn or unsaved Store without revealing private Store facts.
-      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
+      security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ]
       responses:
         '200': { $ref: '#/components/responses/FavoriteState' }
         '400': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerInvalidRequest' }
@@ -57,7 +57,7 @@ paths:
       operationId: setCurrentCustomerFavoriteStore
       summary: Set one Store favorite to the requested boolean state
       description: Adding requires current public eligibility; removing is always scoped to the current Customer. Repeated identical requests converge. After an unknown result read the owner before another write.
-      security: [{ OpaqueSession: [] }, { BrowserOwnerGrant: [] }]
+      security: [ { OpaqueSession: [] }, { BrowserOwnerGrant: [] } ]
       requestBody:
         required: true
         content:
@@ -65,7 +65,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [favorite]
+              required: [ favorite ]
               properties:
                 favorite: { type: boolean }
       responses:
@@ -88,8 +88,21 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [actorId, storeId, favorite]
+            required: [ actorId, storeId, favorite ]
             properties:
               actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
               storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
               favorite: { type: boolean }
+    CustomerFavoriteStoreUnavailable:
+      description: Store not publicly eligible for addition
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ STORE_UNAVAILABLE ] }

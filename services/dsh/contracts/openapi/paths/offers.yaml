@@ -50,11 +50,7 @@ paths:
           in: query
           required: false
           description: >-
-            Optional literal case-insensitive Offer display-name substring. Matching normalizes Unicode to NFC,
-            folds Arabic Alef variants and ignores common Arabic vowel marks and tatweel. The wire value is
-            limited to 80 Unicode code points including surrounding whitespace, then trimmed. Empty means all
-            eligible Offers. A nonempty query made only of ignored marks returns no matches. Cursors are bound
-            to Store, trimmed search, matching rules and catalog revision. Percent and underscore are literal.
+            Optional literal case-insensitive Offer display-name substring. Matching normalizes Unicode to NFC, folds Arabic Alef variants and ignores common Arabic vowel marks and tatweel. The wire value is limited to 80 Unicode code points including surrounding whitespace, then trimmed. Empty means all eligible Offers. A nonempty query made only of ignored marks returns no matches. Cursors are bound to Store, trimmed search, matching rules and catalog revision. Percent and underscore are literal.
           schema: { type: string, maxLength: 80 }
         - name: limit
           in: query
@@ -150,8 +146,74 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [error]
+                required: [ error ]
                 properties:
                   error: { type: string, const: INSUFFICIENT_AVAILABLE_QUANTITY }
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
+components:
+  schemas:
+    PublicOfferSubtotalYer:
+      type: string
+      description: Positive advisory Offer subtotal in whole YER; bounded by the maximum unit price multiplied by the maximum signed-int32 quantity. This is not a payable Cart amount.
+      pattern: '^(?:[1-9][0-9]{0,27}|1[0-8][0-9]{27}|19[0-7][0-9]{26}|1980[0-6][0-9]{24}|198070[0-3][0-9]{22}|19807040[0-5][0-9]{20}|1980704060[0-9]{19}|1980704061[0-8][0-9]{18}|19807040619[0-2][0-9]{17}|198070406193[0-3][0-9]{16}|1980704061934[0-1][0-9]{15}|19807040619342[0-6][0-9]{14}|1980704061934270[0-9]{13}|1980704061934271[0-1][0-9]{12}|19807040619342712[0-2][0-9]{11}|198070406193427123[0-4][0-9]{10}|1980704061934271235[0-8][0-9]{9}|19807040619342712359[0-2][0-9]{8}|198070406193427123593[0-7][0-9]{7}|1980704061934271235938[0-2][0-9]{6}|19807040619342712359383[0-6][0-9]{5}|198070406193427123593837[0-1][0-9]{4}|1980704061934271235938372[0-7][0-9]{3}|198070406193427123593837280[0-9]{2}|198070406193427123593837281[0-1][0-9]|1980704061934271235938372812[0-8]|19807040619342712359383728129)$'
+    PublicOfferEstimate:
+      type: object
+      additionalProperties: false
+      required: [ storeId, offerId, variantId, quantity, unitYer, subtotalYer ]
+      properties:
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        variantId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+        unitYer: { $ref: '../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        subtotalYer: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicOfferSubtotalYer' }
+    PublicOffer:
+      type: object
+      additionalProperties: false
+      required: [ id, storeId, name, variantId, priceYer, available ]
+      properties:
+        id: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        variantId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        priceYer:
+          description: Exact whole YER. Safe JSON integers retain the numeric representation. Amounts above 9007199254740991 are canonical decimal strings, up to 9223372036854775807.
+          oneOf:
+            - { type: integer, minimum: 1, maximum: 9007199254740991 }
+            - allOf:
+                - $ref: '../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer'
+                - not:
+                    pattern: '^(?:[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]|9007199254740990|9007199254740991)$'
+        available: { type: boolean, const: true }
+    MarketplaceOffer:
+      type: object
+      additionalProperties: false
+      required: [ offer, storeName, cityId, verticalId ]
+      properties:
+        offer: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicOffer' }
+        storeName: { type: string, minLength: 1, maxLength: 120 }
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        verticalId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+    MarketplaceOfferPage:
+      type: object
+      additionalProperties: false
+      required: [ items, revision ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/MarketplaceOffer' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+    OfferPage:
+      type: object
+      additionalProperties: false
+      required: [ items, revision ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicOffer' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }

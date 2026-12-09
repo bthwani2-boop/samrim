@@ -249,3 +249,117 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+components:
+  schemas:
+    CustomerWalletBalance:
+      type: object
+      additionalProperties: false
+      required: [ actorId, currency, balanceYer, availableYer ]
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        balanceYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+          description: Exact whole YER posted in the journal, including reserved funds.
+        availableYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+          description: Posted funding minus outstanding wallet reservations in the same owner snapshot. Never exceeds balanceYer. Not payment authorization.
+    CaptainPersonalFundingBalance:
+      type: object
+      additionalProperties: false
+      required: [ actorId, currency, postedPersonalFundingYer ]
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        postedPersonalFundingYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+          description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
+    CaptainCodCoverage:
+      type: object
+      additionalProperties: false
+      required: [ actorId, currency, postedPersonalFundingYer, activeCodHoldYer, debitedCodYer, availableCodCoverYer ]
+      description: Exact whole-YER Captain physical COD coverage snapshot derived by WLT. Posted personal funding equals active COD holds plus debited COD collections plus available COD cover; distinct from earnings, settlement, and withdrawal entitlement.
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        postedPersonalFundingYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+        activeCodHoldYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+        debitedCodYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+        availableCodCoverYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer'
+    CaptainCodHoldReadback:
+      type: object
+      additionalProperties: false
+      required: [ actorId, assignmentId, hold ]
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        assignmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        hold:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '../wlt.openapi.yaml#/components/schemas/CaptainCodHold' }
+    CaptainCodHold:
+      type: object
+      additionalProperties: false
+      required: [ orderId, storeId, relationshipRevision, orderTotalYer, cashYer, currency, state ]
+      description: Exact actor-scoped Captain physical COD hold, release, or once-only collection debit evidence. Cash is positive and never exceeds the confirmed order total.
+      properties:
+        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        storeId: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+        relationshipRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        orderTotalYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        cashYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [ HELD, RELEASED, DEBITED ] }
+    FundingHistoryCursor:
+      type: string
+      minLength: 39
+      maxLength: 208
+      pattern: '^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$'
+      description: Canonical unpadded base64url encoding of the WLT-issued UTC microsecond timestamp and funding ID key. WLT validates the decoded key, canonical spelling and ordered continuation; a cursor never selects an actor.
+    FundingTransaction:
+      type: object
+      additionalProperties: false
+      required: [ fundingId, amountYer, postedAt ]
+      properties:
+        fundingId:
+          type: string
+          pattern: '^[A-Za-z0-9._-]{8,128}$'
+        amountYer:
+          $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer'
+          description: Positive magnitude in whole YER. Entries with reversesFundingId debit the wallet.
+        postedAt: { $ref: '../wlt.openapi.yaml#/components/schemas/FinancialUtcInstant' }
+        reversesFundingId:
+          type: string
+          pattern: '^[A-Za-z0-9._-]{8,128}$'
+          description: Original posting ID when this entry reverses isolated sandbox funding.
+    FundingHistory:
+      type: object
+      additionalProperties: false
+      required: [ actorId, currency, items, hasMore, nextCursor ]
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        currency: { type: string, const: YER }
+        items:
+          type: array
+          maxItems: 10
+          items: { $ref: '../wlt.openapi.yaml#/components/schemas/FundingTransaction' }
+        hasMore: { type: boolean }
+        nextCursor:
+          description: Canonical keyset cursor for older posted transactions; null at the end.
+          oneOf:
+            - { $ref: '../wlt.openapi.yaml#/components/schemas/FundingHistoryCursor' }
+            - { type: 'null' }
+      if:
+        properties:
+          hasMore: { const: true }
+      then:
+        properties:
+          items: { minItems: 10 }
+          nextCursor: { type: string }
+      else:
+        properties:
+          nextCursor: { type: 'null' }

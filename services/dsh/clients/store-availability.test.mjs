@@ -1,7 +1,6 @@
 import assert from "node:assert/strict";
-import { readFileSync } from "node:fs";
 import test from "node:test";
-import YAML from "yaml";
+import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
 import {
   createBrowserStoreAvailability, DshPublicError, deriveStorePauseChange, getStoreOperationalAvailability, storePauseActive, updateStoreOperationalAvailability,
 } from "./index.ts";
@@ -208,7 +207,7 @@ test("Store PATCH owner transport stops oversized streamed confirmations without
 });
 
 test("weekly window schema preserves weekday semantics and exact validation constraints", () => {
-  const contract = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const contract = readBundledContract("dsh");
   assert.deepEqual(contract.components.schemas.OperationalWeeklyWindow, {
     type: "object",
     additionalProperties: false,
@@ -406,7 +405,7 @@ test("weekly intervals preserve overnight and adjacent boundaries, including wee
 
 test("operational version and preparation domains agree with owner contracts", async () => {
   const max=Number.MAX_SAFE_INTEGER;
-  const schemas=YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml",import.meta.url),"utf8")).components.schemas;
+  const schemas=readBundledContract("dsh").components.schemas;
   assert.equal(schemas.OperationalAvailability.properties.version.maximum,max);
   assert.equal(schemas.OperationalAvailabilityChange.properties.expectedVersion.maximum,max-1);
   assert.equal(schemas.CityStoreOperationalPolicy.properties.version.maximum,max);

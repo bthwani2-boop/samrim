@@ -7,6 +7,7 @@ import test from "node:test";
 import { fileURLToPath } from "node:url";
 import YAML from "yaml";
 import { generatedOperationSource, generatedOperationsPath, operationRows } from "./generate-openapi-operations.mjs";
+import { readBundledContract } from "./openapi-test-fixture.mjs";
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), "../..");
 
@@ -464,8 +465,7 @@ test("fingerprints ignore YAML comments and mapping order", t => {
 });
 
 test("WLT exact YER domains distinguish individual bigint amounts from aggregates", () => {
-  const filename = path.join(root, "services", "wlt", "contracts", "openapi", "wlt.openapi.yaml");
-  const { schemas } = YAML.parse(readFileSync(filename, "utf8")).components;
+  const { schemas } = readBundledContract("wlt").components;
   const positiveRef = "#/components/schemas/PositiveInt64Yer";
   const nonnegativeRef = "#/components/schemas/NonnegativeInt64Yer";
   const aggregateRef = "#/components/schemas/NonnegativeAggregateYer";
@@ -509,8 +509,7 @@ test("WLT exact YER domains distinguish individual bigint amounts from aggregate
 });
 
 test("WLT proposal contract admits only time text exact at microsecond precision", () => {
-  const filename = path.join(root, "services", "wlt", "contracts", "openapi", "wlt.openapi.yaml");
-  const { proposedEffectiveAt } = YAML.parse(readFileSync(filename, "utf8")).components.schemas.AgreementProposalInput.properties;
+  const { proposedEffectiveAt } = readBundledContract("wlt").components.schemas.AgreementProposalInput.properties;
   assert.equal(proposedEffectiveAt.format, "date-time");
   const pattern = new RegExp(proposedEffectiveAt.pattern);
   const instant = "2027-01-01T10:00:00";
@@ -524,7 +523,7 @@ test("WLT proposal contract admits only time text exact at microsecond precision
 
 test("WLT funding continuation and financial readback instants match owner admission", () => {
   const folder = path.join(root, "services", "wlt", "contracts", "openapi");
-  const { schemas } = YAML.parse(readFileSync(path.join(folder, "wlt.openapi.yaml"), "utf8")).components;
+  const { schemas } = readBundledContract("wlt").components;
   const walletPaths = YAML.parse(readFileSync(path.join(folder, "paths", "wallets.yaml"), "utf8")).paths;
   const cursorRef = "#/components/schemas/FundingHistoryCursor";
   const instantRef = "#/components/schemas/FinancialUtcInstant";
@@ -927,7 +926,7 @@ test("one grant contract rejects ambiguous groups and destination drift", async 
   const identityFolder = path.join(base, "services", "identity", "contracts", "openapi");
   cpSync(path.join(root, "services", "wlt", "contracts", "openapi"),
     path.join(base, "services", "wlt", "contracts", "openapi"), { recursive: true });
-  const file = path.join(identityFolder, "identity.openapi.yaml");
+  const file = path.join(identityFolder, "paths", "browser-sessions.yaml");
   const original = readFileSync(file, "utf8");
   const permissionKey = "x-bthwani-operator-permissions";
   const roleKey = "x-bthwani-roles";

@@ -8,7 +8,7 @@ paths:
       - in: path
         name: relation
         required: true
-        schema: { type: string, enum: [MARKETPLACE, DIRECT] }
+        schema: { type: string, enum: [ MARKETPLACE, DIRECT ] }
     get:
       operationId: getOperatorStoreRegistrationPolicy
       summary: Read the current DSH Store registration policy for one city and relation
@@ -85,7 +85,7 @@ paths:
       - in: path
         name: relation
         required: true
-        schema: { type: string, enum: [MARKETPLACE, DIRECT] }
+        schema: { type: string, enum: [ MARKETPLACE, DIRECT ] }
     get:
       operationId: listOperatorStoreRegistrationPolicyHistory
       summary: Page through immutable Store registration admission policy commands
@@ -120,3 +120,66 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden'
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
+components:
+  schemas:
+    StoreRegistrationPolicy:
+      type: object
+      additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [ enabled ] }
+      then: { properties: { version: { minimum: 1, maximum: 9007199254740990 } } }
+      required: [ cityId, relation, version, enabled ]
+      properties:
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
+        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        enabled: { type: boolean }
+        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
+        termsText: { type: string, minLength: 1, maxLength: 4000 }
+        changedByActor: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        changeReason: { $ref: '../dsh.openapi.yaml#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
+        updatedAt: { type: string, format: date-time }
+    StoreRegistrationPolicyHistoryEntry:
+      type: object
+      additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [ enabled ] }
+      then: { properties: { version: { maximum: 9007199254740990 } } }
+      required: [ version, enabled, termsVersion, changedByActor, changeReason, updatedAt ]
+      properties:
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        enabled: { type: boolean }
+        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
+        changedByActor: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        changeReason: { $ref: '../dsh.openapi.yaml#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
+        updatedAt: { type: string, format: date-time }
+    StoreRegistrationPolicyHistoryPage:
+      type: object
+      additionalProperties: false
+      required: [ cityId, relation, entries ]
+      properties:
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
+        entries:
+          type: array
+          maxItems: 50
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/StoreRegistrationPolicyHistoryEntry' }
+        nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+    StoreRegistrationPolicyChange:
+      type: object
+      additionalProperties: false
+      if: { properties: { enabled: { const: true } }, required: [ enabled ] }
+      then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
+      required: [ operationId, expectedVersion, enabled, termsVersion, termsText, reason ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        enabled: { type: boolean }
+        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
+        termsText: { type: string, minLength: 1, maxLength: 4000 }
+        reason: { $ref: '../dsh.openapi.yaml#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
+    StoreRegistrationPolicyResult:
+      type: object
+      additionalProperties: false
+      required: [ policy, replay ]
+      properties:
+        policy: { $ref: '../dsh.openapi.yaml#/components/schemas/StoreRegistrationPolicy' }
+        replay: { type: boolean }

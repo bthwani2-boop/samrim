@@ -42,3 +42,29 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+components:
+  schemas:
+    CustomerOrderPaymentReadback:
+      type: object
+      additionalProperties: false
+      required: [ actorId, checkoutId, allocation ]
+      properties:
+        actorId: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+        checkoutId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        allocation:
+          oneOf:
+            - { type: 'null' }
+            - { $ref: '../wlt.openapi.yaml#/components/schemas/OrderPaymentAllocation' }
+    OrderPaymentAllocation:
+      type: object
+      additionalProperties: false
+      required: [ storeId, method, totalYer, walletYer, cashYer, currency, state ]
+      description: Exact whole-YER owner allocation and release evidence, not a charge, a captured payment, an admitted order or an authorization to retry a write. Total equals wallet plus cash; COD is cash-only, WALLET wallet-only, MIXED requires both positive.
+      properties:
+        storeId: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+        method: { type: string, enum: [ COD, WALLET, MIXED ] }
+        totalYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        walletYer: { $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeInt64Yer' }
+        cashYer: { $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeInt64Yer' }
+        currency: { type: string, const: YER }
+        state: { type: string, enum: [ ALLOCATED, RELEASED ] }

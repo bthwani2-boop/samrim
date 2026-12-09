@@ -78,11 +78,7 @@ paths:
           in: query
           required: false
           description: >-
-            Optional literal case-insensitive Store name substring. Matching normalizes Unicode to NFC, folds
-            Arabic Alef variants and ignores common Arabic vowel marks and tatweel. The wire value is limited
-            to 80 Unicode code points including surrounding whitespace, then trimmed. Empty means all eligible
-            Stores. A nonempty query made only of ignored marks returns no matches. Cursors are bound to city,
-            optional vertical, trimmed search and matching rules.
+            Optional literal case-insensitive Store name substring. Matching normalizes Unicode to NFC, folds Arabic Alef variants and ignores common Arabic vowel marks and tatweel. The wire value is limited to 80 Unicode code points including surrounding whitespace, then trimmed. Empty means all eligible Stores. A nonempty query made only of ignored marks returns no matches. Cursors are bound to city, optional vertical, trimmed search and matching rules.
           schema: { type: string, maxLength: 80 }
         - name: city_id
           in: query
@@ -145,3 +141,67 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/NotFound'
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/OwnerUnavailable'
+components:
+  schemas:
+    PublicStore:
+      type: object
+      additionalProperties: false
+      required: [ id, name, cityId, verticalId, orderabilityStatus, orderingAvailable ]
+      properties:
+        id: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description:
+          type: string
+          minLength: 1
+          maxLength: 1000
+          description: Public Store profile description, present only in an opted-in detail read.
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        verticalId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        orderabilityStatus:
+          type: string
+          enum: [ OPEN_FOR_ORDERS, CLOSED_BY_SCHEDULE, PAUSED, OPERATIONALLY_UNAVAILABLE ]
+          description: DSH can show PAUSED or CLOSED_BY_SCHEDULE while checkout remains unavailable. The public response omits the schedule, pause timestamps, reason and actor details.
+        orderingAvailable: { type: boolean, const: false, description: "The checkout/fulfillment journey is not activated" }
+    PublicVertical:
+      type: object
+      additionalProperties: false
+      required: [ id, storeCount ]
+      properties:
+        id: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        storeCount: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CityPage:
+      type: object
+      additionalProperties: false
+      required: [ items, revision ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          uniqueItems: true
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, pattern: '^[A-Za-z0-9_-]{1,512}$' }
+    VerticalPage:
+      type: object
+      additionalProperties: false
+      required: [ items, revision ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicVertical' }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+    StorePage:
+      type: object
+      additionalProperties: false
+      required: [ items, revision ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items:
+            $ref: '../dsh.openapi.yaml#/components/schemas/PublicStore'
+            not: { required: [ description ] }
+        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }

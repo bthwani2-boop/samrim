@@ -84,7 +84,7 @@ paths:
       parameters:
         - name: status
           in: query
-          schema: { type: string, enum: [PENDING, APPROVED, SUSPENDED, REVOKED], default: PENDING }
+          schema: { type: string, enum: [ PENDING, APPROVED, SUSPENDED, REVOKED ], default: PENDING }
         - name: limit
           in: query
           schema: { type: integer, minimum: 1, maximum: 50, default: 20 }
@@ -160,3 +160,70 @@ paths:
           content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainError' } } }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/Conflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/Unavailable' }
+components:
+  schemas:
+    ApprovedStanding:
+      type: object
+      additionalProperties: false
+      required: [ actorId, status, version ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        status: { type: string, const: APPROVED }
+        version: { type: integer, minimum: 1, maximum: 9007199254740989 }
+    Standing:
+      type: object
+      additionalProperties: false
+      required: [ actorId, status, version ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        status: { type: string, enum: [ PENDING, APPROVED, SUSPENDED, REVOKED ] }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      allOf:
+        - if:
+            properties:
+              status: { enum: [ PENDING, APPROVED ] }
+          then:
+            properties:
+              version: { maximum: 9007199254740989 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              version: { maximum: 9007199254740990 }
+    OperatorCaptainStandingPage:
+      type: object
+      additionalProperties: false
+      required: [ items ]
+      properties:
+        items:
+          type: array
+          maxItems: 50
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/Standing' }
+        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+    StandingChange:
+      type: object
+      additionalProperties: false
+      required: [ status, expectedVersion, operationId, reason ]
+      properties:
+        status: { type: string, enum: [ APPROVED, SUSPENDED, REVOKED ] }
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+      allOf:
+        - if:
+            properties:
+              status: { const: APPROVED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740988 }
+        - if:
+            properties:
+              status: { const: SUSPENDED }
+          then:
+            properties:
+              expectedVersion: { maximum: 9007199254740989 }
+  responses:
+    Conflict:
+      description: Stale expected version or conflicting operation replay
+      content: { application/json: { schema: { $ref: '../dsh.openapi.yaml#/components/schemas/CaptainError' } } }

@@ -121,7 +121,7 @@ paths:
       - in: path
         name: relation
         required: true
-        schema: { type: string, enum: [DIRECT, MARKETPLACE] }
+        schema: { type: string, enum: [ DIRECT, MARKETPLACE ] }
     get:
       operationId: listOperatorStorePublicationReview
       summary: Read unpublished Store evidence for Operator publication review
@@ -154,3 +154,88 @@ paths:
           $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden'
         '503':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable'
+components:
+  schemas:
+    PublicationReviewItem:
+      type: object
+      additionalProperties: false
+      required: [ id, name, verticalId, cityActive, verticalActive, locationRecorded, registrationTermsRecorded, weeklyHoursRecorded, catalogRecorded ]
+      properties:
+        id: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        verticalId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        cityActive: { type: boolean }
+        verticalActive: { type: boolean }
+        locationRecorded: { type: boolean }
+        registrationTermsRecorded: { type: boolean }
+        weeklyHoursRecorded: { type: boolean }
+        catalogRecorded: { type: boolean }
+    PublicationReviewCursor:
+      type: string
+      description: Exclusive Store-ID pagination cursor bound to the issuing city and Store relation.
+      pattern: '^[a-z0-9-]{1,64}\.(DIRECT|MARKETPLACE)\.[a-z0-9-]{1,64}$'
+      maxLength: 141
+    PublicationReviewPage:
+      type: object
+      additionalProperties: false
+      required: [ cityId, relation, items ]
+      properties:
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicationReviewItem' }
+        nextCursor: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicationReviewCursor' }
+    MerchantRegistrationChoice:
+      type: object
+      additionalProperties: false
+      required: [ cityId, relation, policyVersion, termsVersion, termsText ]
+      properties:
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
+        termsText: { type: string, minLength: 1, maxLength: 4000, description: Append-only DSH terms snapshot actually shown to the Merchant before consent }
+    MerchantRegistrationOptions:
+      type: object
+      additionalProperties: false
+      required: [ choices, verticals ]
+      properties:
+        choices:
+          type: array
+          maxItems: 100
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantRegistrationChoice' }
+        verticals:
+          type: array
+          maxItems: 100
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+    MerchantStoreRegistration:
+      type: object
+      additionalProperties: false
+      required: [ operationId, name, cityId, verticalId, relation, latitude, longitude, policyVersion, termsVersion, acceptedTerms ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        verticalId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
+        acceptedTerms: { type: boolean, const: true }
+    MerchantStoreRegistrationResult:
+      type: object
+      additionalProperties: false
+      required: [ store, replay ]
+      properties:
+        store: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantOwnedStore' }
+        replay: { type: boolean }
+    MerchantStoreRegistrationReceipt:
+      type: object
+      additionalProperties: false
+      required: [ operationId, store ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        store: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantOwnedStore' }

@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import test from "node:test";
 import YAML from "yaml";
+import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
 import { isCityDeliveryPolicyPreview } from "./city-policies.ts";
 import { parseDeliveryServiceability } from "./customer-addresses.ts";
 import { parseCustomerCart, parseCustomerCartMerchandiseEstimate } from "./customer-cart.ts";
@@ -10,7 +11,7 @@ import { parseMerchantCatalogDraftHistory, parseMerchantCatalogPage, validMercha
 import { isPublicOfferPriceYer } from "./public-discovery.ts";
 import { isDshInt64Yer } from "./wire-values.ts";
 
-const root = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+const root = readBundledContract("dsh");
 const catalog = YAML.parse(readFileSync(new URL("../contracts/openapi/paths/catalog.yaml", import.meta.url), "utf8"));
 const schemas = root.components.schemas;
 const max = 9223372036854775807n;

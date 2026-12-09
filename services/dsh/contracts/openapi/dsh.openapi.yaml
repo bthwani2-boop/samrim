@@ -203,7 +203,7 @@ components:
       allOf:
         - { $ref: '#/components/schemas/IdentityActorId' }
       pattern: '^[^/\\]+$'
-      not: { enum: ['.', '..'] }
+      not: { enum: [ '.', '..' ] }
       description: Canonical Identity actor ID addressable as a Captain review path segment.
     PositiveInt64Yer:
       type: string
@@ -216,24 +216,13 @@ components:
         - const: '0'
         - $ref: '#/components/schemas/PositiveInt64Yer'
     PublicOfferSubtotalYer:
-      type: string
-      description: Positive advisory Offer subtotal in whole YER; bounded by the maximum unit price multiplied by the maximum signed-int32 quantity. This is not a payable Cart amount.
-      pattern: '^(?:[1-9][0-9]{0,27}|1[0-8][0-9]{27}|19[0-7][0-9]{26}|1980[0-6][0-9]{24}|198070[0-3][0-9]{22}|19807040[0-5][0-9]{20}|1980704060[0-9]{19}|1980704061[0-8][0-9]{18}|19807040619[0-2][0-9]{17}|198070406193[0-3][0-9]{16}|1980704061934[0-1][0-9]{15}|19807040619342[0-6][0-9]{14}|1980704061934270[0-9]{13}|1980704061934271[0-1][0-9]{12}|19807040619342712[0-2][0-9]{11}|198070406193427123[0-4][0-9]{10}|1980704061934271235[0-8][0-9]{9}|19807040619342712359[0-2][0-9]{8}|198070406193427123593[0-7][0-9]{7}|1980704061934271235938[0-2][0-9]{6}|19807040619342712359383[0-6][0-9]{5}|198070406193427123593837[0-1][0-9]{4}|1980704061934271235938372[0-7][0-9]{3}|198070406193427123593837280[0-9]{2}|198070406193427123593837281[0-1][0-9]|1980704061934271235938372812[0-8]|19807040619342712359383728129)$'
+      $ref: ./paths/offers.yaml#/components/schemas/PublicOfferSubtotalYer
     AdvisoryDistanceFeeYer:
       type: string
       description: Canonical advisory whole-YER fee. For the associated integer distance in metres, the fee is between ceil(distanceMetres / 1000) and distanceMetres times 100000, inclusive; zero distance requires zero fee. These contextual bounds are enforced by consumers in addition to this scalar schema. This is not a payment allocation.
       pattern: '^(?:0|[1-9][0-9]{0,13}|1[0-9]{14}|20[0-9]{13}|21[0-3][0-9]{12}|214[0-6][0-9]{11}|2147[0-3][0-9]{10}|21474[0-7][0-9]{9}|214748[0-2][0-9]{8}|2147483[0-5][0-9]{7}|21474836[0-3][0-9]{6}|214748364[0-6][0-9]{5}|214748364700000)$'
     MerchantStoreProfile:
-      type: object
-      additionalProperties: false
-      required: [storeId, actorId, name, description, published, version]
-      properties:
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        description: { type: string, maxLength: 1000 }
-        published: { type: boolean }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      $ref: ./paths/store-access.yaml#/components/schemas/MerchantStoreProfile
     PolicyAuditReason:
       type: string
       minLength: 1
@@ -241,335 +230,60 @@ components:
       pattern: '^[^\u0000]+$'
       description: Nonblank after owner Unicode whitespace trimming. NUL cannot be stored in PostgreSQL text. The owner retains the original submitted text bound and normalizes the committed reason.
     CityFulfillmentPolicy:
-      type: object
-      additionalProperties: false
-      required: [cityId, relation, version, allowedModes]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [DIRECT, MARKETPLACE] }
-        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        allowedModes:
-          type: array
-          maxItems: 3
-          uniqueItems: true
-          items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
-        updatedAt: { type: string, format: date-time }
-      if:
-        properties:
-          version: { const: 0 }
-      then:
-        properties:
-          allowedModes: { maxItems: 0 }
-        not:
-          anyOf:
-            - required: [changedByActor]
-            - required: [reason]
-            - required: [updatedAt]
-      else:
-        required: [changedByActor, reason, updatedAt]
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityFulfillmentPolicy
     CityFulfillmentPolicyChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, allowedModes, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        allowedModes:
-          type: array
-          maxItems: 3
-          uniqueItems: true
-          items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityFulfillmentPolicyChange
     MerchantCatalogImportChange:
-      type: object
-      additionalProperties: false
-      required: [sourceSha256, rows]
-      properties:
-        sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
-        rows:
-          type: array
-          minItems: 1
-          maxItems: 5000
-          items:
-            type: object
-            additionalProperties: false
-            required: [row, name, priceYer, stockUnits]
-            properties:
-              row: { type: integer, minimum: 2, maximum: 5001 }
-              name: { type: string, maxLength: 4096 }
-              priceYer: { type: string, maxLength: 128 }
-              stockUnits: { type: string, maxLength: 128 }
-              sourceIssue: { type: string, enum: [INVALID_ROW], description: Malformed source record retained for diagnosis only. Cannot be selected or carry an offer version. }
-              offerId: { $ref: '#/components/schemas/PublicId' }
-              expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-              createDraft: { type: boolean, const: true, description: Explicit request to create a fresh inactive STORE_SCOPED draft. DSH rechecks Store and shared catalog names within the owner transaction. }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogImportChange
     MerchantCatalogImportResult:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, runId, sourceSha256, total, processed, accepted, held, failed, offset, outcomes]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        runId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        sourceSha256: { type: string, pattern: '^[a-f0-9]{64}$', description: SHA-256 of the original CSV bytes as supplied by the importing client. }
-        total: { type: integer, minimum: 1, maximum: 5000 }
-        processed: { type: integer, minimum: 0, maximum: 5000, description: Number of durably processed rows. Zero or a complete multiple of 25 until all rows are processed; the final chunk may be shorter. }
-        accepted: { type: integer, minimum: 0, maximum: 5000, description: Accepted rows across the entire processed run. }
-        held: { type: integer, minimum: 0, maximum: 5000, description: Held rows across the entire processed run. }
-        failed: { type: integer, minimum: 0, maximum: 5000, description: Failed rows across the entire processed run. The three counts sum to processed independently of pagination. }
-        offset: { type: integer, minimum: 0, maximum: 5000 }
-        outcomes:
-          type: array
-          maxItems: 25
-          items:
-            type: object
-            additionalProperties: false
-            required: [row, status, reason]
-            properties:
-              row: { type: integer, minimum: 2, maximum: 5001 }
-              status: { type: string, enum: [ACCEPTED, HELD, FAILED] }
-              reason: { type: string, enum: [UPDATED, CREATED, UNSELECTED, DUPLICATE, INVALID_VALUES, AMBIGUOUS_OR_CHANGED, INELIGIBLE, STALE_VERSION_OR_NAME, OPERATION_CONFLICT] }
-              offerId: { $ref: '#/components/schemas/PublicId' }
-              resultVersion: { type: integer, minimum: 1, maximum: 9007199254740991, description: Created drafts start at version 1; edits advance an existing draft version. }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogImportResult
     MerchantCatalogDraftEditChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, name, priceYer, stockUnits]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        priceYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogDraftEditChange
     MerchantCatalogDraftEditResult:
-      type: object
-      additionalProperties: false
-      required: [offer, replay]
-      properties:
-        offer: { $ref: '#/components/schemas/MerchantCatalogOffer' }
-        replay: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogDraftEditResult
     MerchantCatalogDraftChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, name, priceYer, stockUnits]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        priceYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogDraftChange
     MerchantCatalogDraftResult:
-      type: object
-      additionalProperties: false
-      required: [offer, replay]
-      properties:
-        offer: { $ref: '#/components/schemas/MerchantCatalogOffer' }
-        replay: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogDraftResult
     MerchantCatalogOffer:
-      type: object
-      additionalProperties: false
-      required: [id, storeId, productId, name, variantId, priceYer, stockUnits, draftVersion, draftEditable, productActive, variantSellable, requiredAttributesValid, published, available]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        productId: { type: string, minLength: 1, maxLength: 128 }
-        productScope:
-          type: string
-          enum: [SHARED, STORE_SCOPED]
-          description: Scope of the Product identity. Omitted for backward-compatible Store-scoped catalog rows.
-        name: { type: string, minLength: 1, maxLength: 160 }
-        variantId: { type: string, minLength: 1, maxLength: 128 }
-        priceYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
-        draftVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        draftEditable:
-          type: boolean
-          description: DSH-owned edit eligibility at the represented snapshot, including original draft creation provenance and an incrementable version. Replayed command receipts describe the original result, not current authority. Every mutation rechecks current Store access, state and version.
-        productActive: { type: boolean }
-        variantSellable: { type: boolean }
-        requiredAttributesValid: { type: boolean }
-        published: { type: boolean }
-        available: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogOffer
     MerchantInventorySummary:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, totalOffers, publishedOffers, availableOffers, unavailableOffers, stockoutOffers]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        totalOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        publishedOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        availableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        unavailableOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        stockoutOffers: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantInventorySummary
     CatalogCategory:
-      type: object
-      additionalProperties: false
-      required: [id, verticalId, parentId, name, active, version]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        active: { type: boolean }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategory
     CatalogVertical:
-      type: object
-      additionalProperties: false
-      required: [id, active, version]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        active: { type: boolean }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVertical
     CatalogVerticalPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogVertical' } }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalPage
     CatalogVerticalChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, active, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        active: { type: boolean }
-        reason: { type: string, minLength: 1, maxLength: 500 }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalChange
     CatalogVerticalReceipt:
-      type: object
-      additionalProperties: false
-      required: [actorId, operationId, vertical, replay]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        vertical: { $ref: '#/components/schemas/CatalogVertical' }
-        replay: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogVerticalReceipt
     SharedCatalogDraftChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, name, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        reason: { type: string, minLength: 1, maxLength: 500 }
+      $ref: ./paths/catalog.yaml#/components/schemas/SharedCatalogDraftChange
     SharedCatalogDraftReceipt:
-      type: object
-      additionalProperties: false
-      required: [actorId, verticalId, operationId, productId, variantId, name, replay]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        productId: { $ref: '#/components/schemas/PublicId' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        replay: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/SharedCatalogDraftReceipt
     SharedCatalogProductPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, verticalId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        items:
-          type: array
-          maxItems: 20
-          items:
-            type: object
-            additionalProperties: false
-            required: [id, name, active]
-            properties:
-              id: { $ref: '#/components/schemas/PublicId' }
-              name: { type: string, minLength: 1, maxLength: 160 }
-              active: { type: boolean }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/catalog.yaml#/components/schemas/SharedCatalogProductPage
     CatalogCategoryPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, verticalId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        items: { type: array, maxItems: 20, items: { $ref: '#/components/schemas/CatalogCategory' } }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryPage
     CatalogCategoryChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, name, active, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        parentId: { anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }] }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        active: { type: boolean }
-        reason: { type: string, minLength: 1, maxLength: 500 }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryChange
     CatalogCategoryReceipt:
-      type: object
-      additionalProperties: false
-      required: [actorId, operationId, category, replay]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        category: { $ref: '#/components/schemas/CatalogCategory' }
-        replay: { type: boolean }
+      $ref: ./paths/catalog.yaml#/components/schemas/CatalogCategoryReceipt
     MerchantSharedCatalogVariant:
-      type: object
-      additionalProperties: false
-      required: [productId, variantId, name, offerId]
-      properties:
-        productId: { $ref: '#/components/schemas/PublicId' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        offerId:
-          description: The existing Offer for this exact Store and Variant, or null if none. Never a peer Store Offer.
-          anyOf: [{ $ref: '#/components/schemas/PublicId' }, { type: 'null' }]
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantSharedCatalogVariant
     MerchantSharedCatalogPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/MerchantSharedCatalogVariant' }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantSharedCatalogPage
     MerchantSharedOfferChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, variantId, name, priceYer, stockUnits]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        name:
-          type: string
-          minLength: 1
-          maxLength: 160
-          description: Exact selected Product name, not a rename instruction. A changed name requires a fresh selection.
-        priceYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        stockUnits: { type: integer, minimum: 0, maximum: 2147483647 }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantSharedOfferChange
     MerchantCatalogPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/MerchantCatalogOffer' }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/catalog.yaml#/components/schemas/MerchantCatalogPage
     CustomerDistanceFeeEstimate:
       description: Advisory distance-band estimate from the same DSH policy snapshot as geographic eligibility.
       type: object
       additionalProperties: false
-      required: [policyVersion, distanceMetres, feeYer]
+      required: [ policyVersion, distanceMetres, feeYer ]
       properties:
         policyVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
         distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
@@ -577,17 +291,17 @@ components:
     CustomerDeliveryServiceability:
       type: object
       additionalProperties: false
-      required: [actorId, storeId, addressId, status]
+      required: [ actorId, storeId, addressId, status ]
       properties:
         actorId: { $ref: '#/components/schemas/IdentityActorId' }
         storeId: { $ref: '#/components/schemas/PublicId' }
         addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
-        status: { type: string, enum: [SERVICEABLE, UNSERVICEABLE, UNAVAILABLE] }
+        status: { type: string, enum: [ SERVICEABLE, UNSERVICEABLE, UNAVAILABLE ] }
         distanceFeeEstimate: { $ref: '#/components/schemas/CustomerDistanceFeeEstimate' }
         evidence:
           type: object
           additionalProperties: false
-          required: [storeCityId, addressCityId, addressVersion, policyVersion, radiusMetres, distanceMetres]
+          required: [ storeCityId, addressCityId, addressVersion, policyVersion, radiusMetres, distanceMetres ]
           properties:
             storeCityId: { $ref: '#/components/schemas/PublicId' }
             addressCityId: { $ref: '#/components/schemas/PublicId' }
@@ -597,497 +311,93 @@ components:
             distanceMetres: { type: number, minimum: 0 }
       dependentSchemas:
         distanceFeeEstimate:
-          required: [evidence]
+          required: [ evidence ]
           properties:
             status: { const: SERVICEABLE }
     CustomerAddress:
-      type: object
-      additionalProperties: false
-      required: [id, cityId, label, details, latitude, longitude, version]
-      properties:
-        id: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        label: { type: string, minLength: 1, maxLength: 80 }
-        details: { type: string, minLength: 1, maxLength: 300 }
-        latitude: { type: number, minimum: -90, maximum: 90 }
-        longitude: { type: number, minimum: -180, maximum: 180 }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      $ref: ./paths/locations.yaml#/components/schemas/CustomerAddress
     CustomerAddressChange:
-      type: object
-      additionalProperties: false
-      required: [cityId, label, details, latitude, longitude, expectedVersion]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        label: { type: string, minLength: 1, maxLength: 80 }
-        details: { type: string, minLength: 1, maxLength: 300 }
-        latitude: { type: number, minimum: -90, maximum: 90 }
-        longitude: { type: number, minimum: -180, maximum: 180 }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+      $ref: ./paths/locations.yaml#/components/schemas/CustomerAddressChange
     CustomerAddressPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, items]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        items:
-          type: array
-          maxItems: 20
-          items: { $ref: '#/components/schemas/CustomerAddress' }
-        nextCursor: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
+      $ref: ./paths/locations.yaml#/components/schemas/CustomerAddressPage
     CustomerAddressResult:
-      type: object
-      additionalProperties: false
-      required: [actorId, address, replay]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        address: { $ref: '#/components/schemas/CustomerAddress' }
-        replay: { type: boolean }
+      $ref: ./paths/locations.yaml#/components/schemas/CustomerAddressResult
     CustomerCartLine:
-      type: object
-      additionalProperties: false
-      required: [offerId, variantId, name, quantity, previewUnitYer, previewAvailable]
-      properties:
-        offerId: { $ref: '#/components/schemas/PublicId' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
-        previewUnitYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        previewAvailable: { type: boolean }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartLine
     CustomerCartDirectory:
-      type: object
-      additionalProperties: false
-      required: [actorId, carts]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        carts:
-          type: array
-          maxItems: 20
-          items:
-            type: object
-            additionalProperties: false
-            required: [storeId, storeName, version, lineCount]
-            properties:
-              storeId: { $ref: '#/components/schemas/PublicId' }
-              storeName: { type: string, maxLength: 120 }
-              version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-              lineCount: { type: integer, minimum: 1, maximum: 20 }
-        nextCursor: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartDirectory
     CustomerCart:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, version, lines]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        lines:
-          type: array
-          maxItems: 20
-          items: { $ref: '#/components/schemas/CustomerCartLine' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCart
     CustomerCartChangeLine:
-      type: object
-      additionalProperties: false
-      required: [offerId, quantity]
-      properties:
-        offerId: { $ref: '#/components/schemas/PublicId' }
-        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartChangeLine
     CustomerCartChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, lines]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        lines:
-          type: array
-          maxItems: 20
-          items: { $ref: '#/components/schemas/CustomerCartChangeLine' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartChange
     CustomerCartMerchandiseEstimateLine:
-      type: object
-      additionalProperties: false
-      required: [offerId, variantId, quantity, unitYer, lineTotalYer]
-      properties:
-        offerId: { $ref: '#/components/schemas/PublicId' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
-        unitYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        lineTotalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartMerchandiseEstimateLine
     CustomerCartMerchandiseEstimate:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, cartVersion, lines, merchandiseSubtotalYer, checkoutReady]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        lines:
-          type: array
-          minItems: 1
-          maxItems: 20
-          items: { $ref: '#/components/schemas/CustomerCartMerchandiseEstimateLine' }
-        merchandiseSubtotalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        checkoutReady: { type: boolean, const: false }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartMerchandiseEstimate
     CustomerCheckoutReviewInput:
-      type: object
-      additionalProperties: false
-      required: [expectedCartVersion, salesChannel, recipientPurpose, fulfillmentMode]
-      properties:
-        expectedCartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
-        recipientPurpose: { type: string, enum: [SELF, OTHER] }
-        fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
-        expectedAddressVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        recipientName: { type: string, minLength: 1, maxLength: 100 }
-        recipientPhone: { type: string, pattern: '^\+[1-9][0-9]{7,14}$' }
-        deliveryInstructions: { type: string, minLength: 1, maxLength: 300 }
-      allOf:
-        - if:
-            properties:
-              recipientPurpose: { const: SELF }
-          then:
-            not:
-              anyOf:
-                - required: [recipientName]
-                - required: [recipientPhone]
-                - required: [deliveryInstructions]
-          else:
-            required: [recipientName, recipientPhone]
-        - if:
-            properties:
-              fulfillmentMode: { const: CUSTOMER_PICKUP }
-          then:
-            not:
-              anyOf:
-                - required: [addressId]
-                - required: [expectedAddressVersion]
-                - required: [deliveryInstructions]
-          else:
-            required: [addressId, expectedAddressVersion]
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutReviewInput
     CustomerCheckoutIntentPage:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, intents]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        intents:
-          type: array
-          maxItems: 20
-          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
-        nextCursor: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutIntentPage
     CustomerCheckoutCompositionInput:
-      type: object
-      additionalProperties: false
-      required: [children]
-      properties:
-        children:
-          type: array
-          minItems: 2
-          maxItems: 20
-          uniqueItems: true
-          description: Store IDs and operation IDs must each be distinct.
-          items:
-            type: object
-            additionalProperties: false
-            required: [storeId, operationId]
-            properties:
-              storeId: { $ref: '#/components/schemas/PublicId' }
-              operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutCompositionInput
     CustomerCheckoutComposition:
-      type: object
-      additionalProperties: false
-      required: [parentCheckoutId, actorId, operationId, children, status]
-      properties:
-        parentCheckoutId: { type: string, pattern: '^multi-checkout-[a-f0-9]{32}$' }
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        children:
-          type: array
-          minItems: 2
-          maxItems: 20
-          uniqueItems: true
-          items: { $ref: '#/components/schemas/CustomerCheckoutIntentReceipt' }
-        status: { type: string, const: COMPOSITION_RECORDED }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutComposition
 
     CustomerCheckoutIntentReceipt:
-      type: object
-      additionalProperties: false
-      required: [checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status]
-      properties:
-        checkoutId: { type: string, pattern: '^checkout-[a-f0-9]{32}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
-        recipientPurpose: { type: string, enum: [SELF, OTHER] }
-        fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        status: { type: string, const: INTENT_RECORDED }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutIntentReceipt
     CustomerCheckoutReview:
-      type: object
-      additionalProperties: false
-      required: [actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        salesChannel: { type: string, enum: [DIRECT, MARKETPLACE] }
-        recipientPurpose: { type: string, enum: [SELF, OTHER] }
-        fulfillmentMode: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        merchandise: { $ref: '#/components/schemas/CustomerCartMerchandiseEstimate' }
-        delivery:
-          $ref: '#/components/schemas/CustomerDeliveryServiceability'
-          not: { required: [distanceFeeEstimate] }
-        distanceFeeEstimate:
-          description: Non-payable DSH cumulative distance-band estimate from the same serviceability policy version; absent for pickup, unavailable tariff or ineligible address. No WLT allocation or payable quote.
-          $ref: '#/components/schemas/CustomerDistanceFeeEstimate'
-        storeSchedule:
-          type: object
-          additionalProperties: false
-          required: [status]
-          properties:
-            status: { type: string, enum: [UNAVAILABLE, OPEN_BY_SCHEDULE, CLOSED_BY_SCHEDULE, PAUSED] }
-            version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-            pausedUntil:
-              type: string
-              format: date-time
-              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6}0{0,3})?Z$'
-              description: DSH persisted pause expiry in UTC at review time, exact to PostgreSQL microseconds with optional zero padding up to nine fractional digits. Weekly hours and checkout requirements still apply after expiry.
-          dependentSchemas:
-            pausedUntil:
-              properties:
-                status: { const: PAUSED }
-          if:
-            properties:
-              status: { const: UNAVAILABLE }
-          then:
-            not: { required: [version] }
-          else:
-            required: [version]
-        cityFulfillmentPolicy:
-          description: Current DSH city policy decision for the selected mode, scoped to the actual Store relation.
-          type: object
-          additionalProperties: false
-          required: [storeRelation, status]
-          properties:
-            storeRelation: { type: string, enum: [DIRECT, MARKETPLACE] }
-            status: { type: string, enum: [UNCONFIGURED, ALLOWED_BY_CITY_POLICY, DENIED_BY_CITY_POLICY] }
-            version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-          if:
-            properties:
-              status: { const: UNCONFIGURED }
-          then:
-            not: { required: [version] }
-          else:
-            required: [version]
-        checkoutReady: { type: boolean, const: false }
-        blockers:
-          type: array
-          minItems: 3
-          maxItems: 4
-          uniqueItems: true
-          items:
-            type: string
-            enum: [FULFILLMENT_MODE_NOT_ADMITTED, PAYABLE_QUOTE_NOT_AVAILABLE, PAYMENT_ALLOCATION_NOT_AVAILABLE, ADDRESS_UNSERVICEABLE]
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCheckoutReview
     CustomerCartResult:
-      type: object
-      additionalProperties: false
-      required: [cart, replay]
-      properties:
-        cart: { $ref: '#/components/schemas/CustomerCart' }
-        replay: { type: boolean }
+      $ref: ./paths/cart.yaml#/components/schemas/CustomerCartResult
     PublicOfferEstimate:
-      type: object
-      additionalProperties: false
-      required: [storeId, offerId, variantId, quantity, unitYer, subtotalYer]
-      properties:
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        offerId: { $ref: '#/components/schemas/PublicId' }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
-        unitYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        subtotalYer: { $ref: '#/components/schemas/PublicOfferSubtotalYer' }
+      $ref: ./paths/offers.yaml#/components/schemas/PublicOfferEstimate
     PublicId:
       type: string
       pattern: '^[a-z0-9-]{1,64}$'
       minLength: 1
       maxLength: 64
     PublicStore:
-      type: object
-      additionalProperties: false
-      required: [id, name, cityId, verticalId, orderabilityStatus, orderingAvailable]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        description:
-          type: string
-          minLength: 1
-          maxLength: 1000
-          description: Public Store profile description, present only in an opted-in detail read.
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        orderabilityStatus:
-          type: string
-          enum: [OPEN_FOR_ORDERS, CLOSED_BY_SCHEDULE, PAUSED, OPERATIONALLY_UNAVAILABLE]
-          description: DSH can show PAUSED or CLOSED_BY_SCHEDULE while checkout remains unavailable. The public response omits the schedule, pause timestamps, reason and actor details.
-        orderingAvailable: { type: boolean, const: false, description: "The checkout/fulfillment journey is not activated" }
+      $ref: ./paths/stores.yaml#/components/schemas/PublicStore
     PublicationReviewItem:
-      type: object
-      additionalProperties: false
-      required: [id, name, verticalId, cityActive, verticalActive, locationRecorded, registrationTermsRecorded, weeklyHoursRecorded, catalogRecorded]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        cityActive: { type: boolean }
-        verticalActive: { type: boolean }
-        locationRecorded: { type: boolean }
-        registrationTermsRecorded: { type: boolean }
-        weeklyHoursRecorded: { type: boolean }
-        catalogRecorded: { type: boolean }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/PublicationReviewItem
     PublicationReviewCursor:
-      type: string
-      description: Exclusive Store-ID pagination cursor bound to the issuing city and Store relation.
-      pattern: '^[a-z0-9-]{1,64}\.(DIRECT|MARKETPLACE)\.[a-z0-9-]{1,64}$'
-      maxLength: 141
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/PublicationReviewCursor
     PublicationReviewPage:
-      type: object
-      additionalProperties: false
-      required: [cityId, relation, items]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        items:
-          type: array
-          maxItems: 20
-          items: { $ref: '#/components/schemas/PublicationReviewItem' }
-        nextCursor: { $ref: '#/components/schemas/PublicationReviewCursor' }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/PublicationReviewPage
     StoreRegistrationPolicy:
-      type: object
-      additionalProperties: false
-      if: { properties: { enabled: { const: true } }, required: [enabled] }
-      then: { properties: { version: { minimum: 1, maximum: 9007199254740990 } } }
-      required: [cityId, relation, version, enabled]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        enabled: { type: boolean }
-        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        termsText: { type: string, minLength: 1, maxLength: 4000 }
-        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
-        updatedAt: { type: string, format: date-time }
+      $ref: ./paths/merchant-registration-policy.yaml#/components/schemas/StoreRegistrationPolicy
     StoreRegistrationPolicyHistoryEntry:
-      type: object
-      additionalProperties: false
-      if: { properties: { enabled: { const: true } }, required: [enabled] }
-      then: { properties: { version: { maximum: 9007199254740990 } } }
-      required: [version, enabled, termsVersion, changedByActor, changeReason, updatedAt]
-      properties:
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        enabled: { type: boolean }
-        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
-        updatedAt: { type: string, format: date-time }
+      $ref: ./paths/merchant-registration-policy.yaml#/components/schemas/StoreRegistrationPolicyHistoryEntry
     StoreRegistrationPolicyHistoryPage:
-      type: object
-      additionalProperties: false
-      required: [cityId, relation, entries]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        entries:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/StoreRegistrationPolicyHistoryEntry' }
-        nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,18}$' }
+      $ref: ./paths/merchant-registration-policy.yaml#/components/schemas/StoreRegistrationPolicyHistoryPage
     StoreRegistrationPolicyChange:
-      type: object
-      additionalProperties: false
-      if: { properties: { enabled: { const: true } }, required: [enabled] }
-      then: { properties: { expectedVersion: { maximum: 9007199254740989 } } }
-      required: [operationId, expectedVersion, enabled, termsVersion, termsText, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        enabled: { type: boolean }
-        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        termsText: { type: string, minLength: 1, maxLength: 4000 }
-        reason: { $ref: '#/components/schemas/PolicyAuditReason', description: 'After trimming owner whitespace, control characters are forbidden.' }
+      $ref: ./paths/merchant-registration-policy.yaml#/components/schemas/StoreRegistrationPolicyChange
     StoreRegistrationPolicyResult:
-      type: object
-      additionalProperties: false
-      required: [policy, replay]
-      properties:
-        policy: { $ref: '#/components/schemas/StoreRegistrationPolicy' }
-        replay: { type: boolean }
+      $ref: ./paths/merchant-registration-policy.yaml#/components/schemas/StoreRegistrationPolicyResult
     MerchantRegistrationChoice:
-      type: object
-      additionalProperties: false
-      required: [cityId, relation, policyVersion, termsVersion, termsText]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        termsText: { type: string, minLength: 1, maxLength: 4000, description: Append-only DSH terms snapshot actually shown to the Merchant before consent }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/MerchantRegistrationChoice
     MerchantRegistrationOptions:
-      type: object
-      additionalProperties: false
-      required: [choices, verticals]
-      properties:
-        choices:
-          type: array
-          maxItems: 100
-          items: { $ref: '#/components/schemas/MerchantRegistrationChoice' }
-        verticals:
-          type: array
-          maxItems: 100
-          items: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/MerchantRegistrationOptions
     MerchantStoreRegistration:
-      type: object
-      additionalProperties: false
-      required: [operationId, name, cityId, verticalId, relation, latitude, longitude, policyVersion, termsVersion, acceptedTerms]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        name: { type: string, minLength: 1, maxLength: 120 }
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        latitude: { type: number, minimum: -90, maximum: 90 }
-        longitude: { type: number, minimum: -180, maximum: 180 }
-        policyVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-        termsVersion: { type: string, pattern: '^[a-z0-9._-]{3,80}$' }
-        acceptedTerms: { type: boolean, const: true }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/MerchantStoreRegistration
     MerchantStoreRegistrationResult:
-      type: object
-      additionalProperties: false
-      required: [store, replay]
-      properties:
-        store: { $ref: '#/components/schemas/MerchantOwnedStore' }
-        replay: { type: boolean }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/MerchantStoreRegistrationResult
     MerchantStoreRegistrationReceipt:
-      type: object
-      additionalProperties: false
-      required: [operationId, store]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        store: { $ref: '#/components/schemas/MerchantOwnedStore' }
+      $ref: ./paths/merchant-registration.yaml#/components/schemas/MerchantStoreRegistrationReceipt
     StoreRegistrationError:
       type: object
       additionalProperties: false
-      required: [code]
+      required: [ code ]
       properties:
         code:
           type: string
-          enum: [INVALID_STORE_REGISTRATION, REGISTRATION_RECEIPT_NOT_FOUND, STORE_REGISTRATION_CLOSED, STORE_REGISTRATION_POLICY_CHANGED, OPERATIONAL_POLICY_VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, UNAUTHENTICATED, STORE_OPERATION_FORBIDDEN, IDENTITY_OWNER_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN]
+          enum: [ INVALID_STORE_REGISTRATION, REGISTRATION_RECEIPT_NOT_FOUND, STORE_REGISTRATION_CLOSED, STORE_REGISTRATION_POLICY_CHANGED, OPERATIONAL_POLICY_VERSION_CONFLICT, IDEMPOTENCY_KEY_REUSED, UNAUTHENTICATED, STORE_OPERATION_FORBIDDEN, IDENTITY_OWNER_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN ]
     MerchantOwnedStore:
       type: object
       additionalProperties: false
-      required: [id, name, relation, published]
+      required: [ id, name, relation, published ]
       properties:
         id: { $ref: '#/components/schemas/PublicId' }
         name:
@@ -1096,147 +406,36 @@ components:
           maxLength: 120
           pattern: '^[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000][^\u0000-\u001f\u007f-\u009f]*$'
           description: Exact stored name of 1-120 Unicode scalar values, nonblank and without C0/C1 controls. Preserve the original name without trimming or normalization.
-        relation: { type: string, enum: [MARKETPLACE, DIRECT] }
+        relation: { type: string, enum: [ MARKETPLACE, DIRECT ] }
         published: { type: boolean }
     MerchantStoreStanding:
-      type: object
-      additionalProperties: false
-      required: [actorId, stores]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        stores:
-          type: array
-          maxItems: 100
-          uniqueItems: true
-          description: Complete current owner projection; Store IDs are unique even across otherwise distinct rows. Reject the whole projection if any row is invalid.
-          items: { $ref: '#/components/schemas/MerchantOwnedStore' }
+      $ref: ./paths/store-access.yaml#/components/schemas/MerchantStoreStanding
     PublicOffer:
-      type: object
-      additionalProperties: false
-      required: [id, storeId, name, variantId, priceYer, available]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        storeId: { $ref: '#/components/schemas/PublicId' }
-        name: { type: string, minLength: 1, maxLength: 160 }
-        variantId: { $ref: '#/components/schemas/PublicId' }
-        priceYer:
-          description: Exact whole YER. Safe JSON integers retain the numeric representation. Amounts above 9007199254740991 are canonical decimal strings, up to 9223372036854775807.
-          oneOf:
-            - { type: integer, minimum: 1, maximum: 9007199254740991 }
-            - allOf:
-                - $ref: '#/components/schemas/PositiveInt64Yer'
-                - not:
-                    pattern: '^(?:[1-9][0-9]{0,14}|[1-8][0-9]{15}|900[0-6][0-9]{12}|90070[0-9]{11}|90071[0-8][0-9]{10}|900719[0-8][0-9]{9}|9007199[0-1][0-9]{8}|90071992[0-4][0-9]{7}|900719925[0-3][0-9]{6}|9007199254[0-6][0-9]{5}|90071992547[0-3][0-9]{4}|9007199254740[0-8][0-9]{2}|90071992547409[0-8][0-9]|9007199254740990|9007199254740991)$'
-        available: { type: boolean, const: true }
+      $ref: ./paths/offers.yaml#/components/schemas/PublicOffer
     CityDeliveryDistanceBands:
-      type: array
-      minItems: 1
-      maxItems: 30
-      description: Strictly increasing finite bounds followed by exactly one open tier. Positive whole-YER marginal rates per kilometre.
-      items:
-        type: object
-        additionalProperties: false
-        required: [upToMeters, ratePerKmMinor]
-        properties:
-          upToMeters:
-            oneOf:
-              - { type: integer, minimum: 1, maximum: 500000 }
-              - { type: 'null' }
-          ratePerKmMinor: { type: integer, minimum: 1, maximum: 100000000 }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityDeliveryDistanceBands
     CityDeliveryPolicy:
-      type: object
-      additionalProperties: false
-      required: [cityId, version, radiusMetres, updatedAt]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
-        updatedAt: { type: string, format: date-time }
-        distanceBands: { $ref: '#/components/schemas/CityDeliveryDistanceBands' }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityDeliveryPolicy
     CityDeliveryPolicyState:
-      oneOf:
-        - $ref: '#/components/schemas/CityDeliveryPolicy'
-        - type: object
-          additionalProperties: false
-          required: [cityId, version]
-          properties:
-            cityId: { $ref: '#/components/schemas/PublicId' }
-            version: { type: integer, const: 0 }
-          description: Verified active city with no configured delivery policy; no default tariff or radius.
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityDeliveryPolicyState
     CityDeliveryPolicyPreviewInput:
-      type: object
-      additionalProperties: false
-      required: [expectedVersion, radiusMetres, distanceMetres, distanceBands]
-      properties:
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
-        distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
-        distanceBands: { $ref: '#/components/schemas/CityDeliveryDistanceBands' }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityDeliveryPolicyPreviewInput
     CityDeliveryPolicyPreview:
-      type: object
-      additionalProperties: false
-      required: [cityId, version, radiusMetres, distanceMetres, feeYer, payable]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        radiusMetres: { type: integer, minimum: 1, maximum: 2147483647 }
-        distanceMetres: { type: integer, minimum: 0, maximum: 2147483647 }
-        feeYer: { $ref: '#/components/schemas/AdvisoryDistanceFeeYer' }
-        payable: { type: boolean, const: false }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityDeliveryPolicyPreview
     CityStoreOperationalPolicy:
-      type: object
-      additionalProperties: false
-      required: [cityId, version, maxPauseSeconds, maxPreparationMinutes, changedByActor, changeReason, updatedAt]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
-        maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        changedByActor: { $ref: '#/components/schemas/IdentityActorId' }
-        changeReason: { $ref: '#/components/schemas/PolicyAuditReason' }
-        updatedAt: { type: string, format: date-time }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityStoreOperationalPolicy
     CityStoreOperationalPolicyState:
-      oneOf:
-        - $ref: '#/components/schemas/CityStoreOperationalPolicy'
-        - type: object
-          additionalProperties: false
-          required: [cityId, version]
-          properties:
-            cityId: { $ref: '#/components/schemas/PublicId' }
-            version: { type: integer, const: 0 }
-          description: Verified active city without an operational policy; no default limits or Store eligibility.
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityStoreOperationalPolicyState
     CityStoreOperationalPolicyHistoryPage:
-      type: object
-      additionalProperties: false
-      required: [cityId, entries]
-      properties:
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        entries:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/CityStoreOperationalPolicy' }
-        nextBeforeVersion: { type: string, pattern: '^[1-9][0-9]{0,15}$', description: Canonical decimal version from 1 through 9007199254740991 }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityStoreOperationalPolicyHistoryPage
     CityStoreOperationalPolicyChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, maxPauseSeconds, maxPreparationMinutes, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990, description: 0 only for deliberate first provisioning }
-        maxPauseSeconds: { type: integer, minimum: 0, maximum: 31536000 }
-        maxPreparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        reason: { $ref: '#/components/schemas/PolicyAuditReason' }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityStoreOperationalPolicyChange
     CityStoreOperationalPolicyResult:
-      type: object
-      additionalProperties: false
-      required: [policy, replay]
-      properties:
-        policy: { $ref: '#/components/schemas/CityStoreOperationalPolicy' }
-        replay: { type: boolean }
+      $ref: ./paths/operational-policies.yaml#/components/schemas/CityStoreOperationalPolicyResult
     OperationalWeeklyWindow:
       type: object
       additionalProperties: false
-      required: [weekday, opens, closes]
+      required: [ weekday, opens, closes ]
       properties:
         weekday:
           type: integer
@@ -1254,12 +453,12 @@ components:
     OperationalAvailability:
       type: object
       additionalProperties: false
-      required: [storeId, timezone, weekly, preparationMinutes, version, actingActorId, reason]
+      required: [ storeId, timezone, weekly, preparationMinutes, version, actingActorId, reason ]
       properties:
         storeId: { $ref: '#/components/schemas/PublicId' }
         timezone: { type: string, minLength: 3, maxLength: 64, description: Canonical DSH city IANA timezone; never client-chosen }
         weekly:
-          type: [array, 'null']
+          type: [ array, 'null' ]
           description: Null when no operational schedule has been configured; an empty array explicitly closes the whole week. Both remain closed for ordering.
           items: { $ref: '#/components/schemas/OperationalWeeklyWindow' }
         pausedUntil: { type: string, format: date-time, description: Omitted when the Store has no explicit pause }
@@ -1280,273 +479,72 @@ components:
         properties:
           actingActorId: { $ref: '#/components/schemas/IdentityActorId' }
     OperationalAvailabilityChange:
-      type: object
-      additionalProperties: false
-      required: [operationId, expectedVersion, weekly, preparationMinutes, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-        weekly:
-          type: array
-          items: { $ref: '#/components/schemas/OperationalWeeklyWindow' }
-        pausedUntil: { type: [string, 'null'], format: date-time }
-        preparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+      $ref: ./paths/store-access.yaml#/components/schemas/OperationalAvailabilityChange
     OperationalAvailabilityResult:
-      type: object
-      additionalProperties: false
-      required: [availability, replay]
-      properties:
-        availability: { $ref: '#/components/schemas/OperationalAvailability' }
-        replay: { type: boolean }
+      $ref: ./paths/store-access.yaml#/components/schemas/OperationalAvailabilityResult
     StoreOperationalError:
       type: object
       additionalProperties: false
-      required: [code]
+      required: [ code ]
       properties:
         code:
           type: string
-          enum: [UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, CATALOG_VERTICAL_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_REGISTRATION, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE]
+          enum: [ UNAUTHENTICATED, IDENTITY_OWNER_UNAVAILABLE, STORE_OPERATION_FORBIDDEN, STORE_NOT_FOUND, STORE_AVAILABILITY_VERSION_CONFLICT, OPERATIONAL_POLICY_VERSION_CONFLICT, STORE_PROFILE_VERSION_CONFLICT, STORE_PROFILE_PUBLISHED, CATALOG_CATEGORY_CONFLICT, CATALOG_VERTICAL_CONFLICT, IDEMPOTENCY_KEY_REUSED, INVALID_OPERATIONAL_CHANGE, INVALID_STORE_REGISTRATION, INVALID_STORE_PROFILE, OPERATION_RESULT_UNKNOWN, OPERATIONAL_POLICY_UNAVAILABLE, STORE_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE ]
     PublicVertical:
-      type: object
-      additionalProperties: false
-      required: [id, storeCount]
-      properties:
-        id: { $ref: '#/components/schemas/PublicId' }
-        storeCount: { type: integer, minimum: 1, maximum: 9007199254740991 }
+      $ref: ./paths/stores.yaml#/components/schemas/PublicVertical
     CityPage:
-      type: object
-      additionalProperties: false
-      required: [items, revision]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          uniqueItems: true
-          items: { $ref: '#/components/schemas/PublicId' }
-        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        nextCursor: { type: string, pattern: '^[A-Za-z0-9_-]{1,512}$' }
+      $ref: ./paths/stores.yaml#/components/schemas/CityPage
     VerticalPage:
-      type: object
-      additionalProperties: false
-      required: [items, revision]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/PublicVertical' }
-        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      $ref: ./paths/stores.yaml#/components/schemas/VerticalPage
     StorePage:
-      type: object
-      additionalProperties: false
-      required: [items, revision]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items:
-            $ref: '#/components/schemas/PublicStore'
-            not: { required: [description] }
-        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      $ref: ./paths/stores.yaml#/components/schemas/StorePage
     MarketplaceOffer:
-      type: object
-      additionalProperties: false
-      required: [offer, storeName, cityId, verticalId]
-      properties:
-        offer: { $ref: '#/components/schemas/PublicOffer' }
-        storeName: { type: string, minLength: 1, maxLength: 120 }
-        cityId: { $ref: '#/components/schemas/PublicId' }
-        verticalId: { $ref: '#/components/schemas/PublicId' }
+      $ref: ./paths/offers.yaml#/components/schemas/MarketplaceOffer
     MarketplaceOfferPage:
-      type: object
-      additionalProperties: false
-      required: [items, revision]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/MarketplaceOffer' }
-        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      $ref: ./paths/offers.yaml#/components/schemas/MarketplaceOfferPage
     OfferPage:
-      type: object
-      additionalProperties: false
-      required: [items, revision]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/PublicOffer' }
-        revision: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      $ref: ./paths/offers.yaml#/components/schemas/OfferPage
     Error:
       type: object
-      required: [error]
+      required: [ error ]
       properties:
         error: { type: string }
     ApprovedStanding:
-      type: object
-      additionalProperties: false
-      required: [actorId, status, version]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        status: { type: string, const: APPROVED }
-        version: { type: integer, minimum: 1, maximum: 9007199254740989 }
+      $ref: ./paths/captain-standing.yaml#/components/schemas/ApprovedStanding
     Standing:
-      type: object
-      additionalProperties: false
-      required: [actorId, status, version]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        status: { type: string, enum: [PENDING, APPROVED, SUSPENDED, REVOKED] }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-      allOf:
-        - if:
-            properties:
-              status: { enum: [PENDING, APPROVED] }
-          then:
-            properties:
-              version: { maximum: 9007199254740989 }
-        - if:
-            properties:
-              status: { const: SUSPENDED }
-          then:
-            properties:
-              version: { maximum: 9007199254740990 }
+      $ref: ./paths/captain-standing.yaml#/components/schemas/Standing
     OperatorCaptainStandingPage:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/Standing' }
-        nextCursor: { type: string, minLength: 1, maxLength: 512, pattern: '^[A-Za-z0-9_-]+$' }
+      $ref: ./paths/captain-standing.yaml#/components/schemas/OperatorCaptainStandingPage
     StandingChange:
-      type: object
-      additionalProperties: false
-      required: [status, expectedVersion, operationId, reason]
-      properties:
-        status: { type: string, enum: [APPROVED, SUSPENDED, REVOKED] }
-        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        reason: { type: string, minLength: 1, maxLength: 300 }
-      allOf:
-        - if:
-            properties:
-              status: { const: APPROVED }
-          then:
-            properties:
-              expectedVersion: { maximum: 9007199254740988 }
-        - if:
-            properties:
-              status: { const: SUSPENDED }
-          then:
-            properties:
-              expectedVersion: { maximum: 9007199254740989 }
+      $ref: ./paths/captain-standing.yaml#/components/schemas/StandingChange
     CaptainInterestContactText:
-      type: string
-      minLength: 1
-      pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff](?:[^\u0000-\u001f\u007f-\u009f\u200b\ufeff]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200b\u2028\u2029\u202f\u205f\u3000\ufeff])?$'
-      description: Exact Unicode scalar text without edge Unicode White_Space, C0/C1 controls, U+200B or U+FEFF. Owner wire admission also rejects malformed Unicode.
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestContactText
     CaptainInterestVehicleType:
-      type: string
-      enum: [MOTORCYCLE, ELECTRIC, BICYCLE, NONE]
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestVehicleType
     CaptainInterestPhoneType:
-      type: string
-      enum: [SMART, BASIC, NONE]
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestPhoneType
     CaptainInterestFieldRules:
-      description: Conditional fields of one Captain interest registration, not role or standing admission.
-      allOf:
-        - if:
-            properties:
-              vehicleType: { enum: [MOTORCYCLE, ELECTRIC] }
-            required: [vehicleType]
-          then: { required: [plateRegistered] }
-          else: { not: { required: [plateRegistered] } }
-        - if:
-            properties:
-              experienced: { const: false }
-            required: [experienced]
-          then:
-            properties:
-              experienceDetails: { const: '' }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestFieldRules
     CaptainInterestInput:
-      type: object
-      additionalProperties: false
-      allOf:
-        - $ref: '#/components/schemas/CaptainInterestFieldRules'
-      required: [name, phone, city, district, vehicleType, phoneType, experienced]
-      properties:
-        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
-        phone: { type: string, pattern: '^([+]967|967)?7[0-9]{8}$' }
-        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
-        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
-        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
-        plateRegistered: { type: boolean }
-        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
-        experienced: { type: boolean }
-        experienceDetails:
-          anyOf:
-            - { const: '' }
-            - { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestInput
     CaptainInterestReceived:
-      type: object
-      additionalProperties: false
-      required: [received]
-      properties:
-        received: { type: boolean, const: true }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestReceived
     CaptainInterestId:
-      type: integer
-      minimum: 1
-      maximum: 9007199254740991
-      description: Exact positive JSON integer identifying a candidate.
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestId
     CaptainInterestRecord:
-      type: object
-      additionalProperties: false
-      allOf:
-        - $ref: '#/components/schemas/CaptainInterestFieldRules'
-      required: [id, name, phone, city, district, vehicleType, phoneType, experienced, contacted, createdAt]
-      properties:
-        id: { $ref: '#/components/schemas/CaptainInterestId' }
-        name: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 4, maxLength: 100 }
-        phone: { type: string, pattern: '^7[0-9]{8}$' }
-        city: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 80 }
-        district: { $ref: '#/components/schemas/CaptainInterestContactText', minLength: 2, maxLength: 100 }
-        vehicleType: { $ref: '#/components/schemas/CaptainInterestVehicleType' }
-        plateRegistered: { type: boolean }
-        phoneType: { $ref: '#/components/schemas/CaptainInterestPhoneType' }
-        experienced: { type: boolean }
-        experienceDetails: { $ref: '#/components/schemas/CaptainInterestContactText', maxLength: 200 }
-        contacted: { type: boolean }
-        createdAt: { type: string, format: date-time }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestRecord
     CaptainInterestPage:
-      type: object
-      additionalProperties: false
-      required: [items]
-      properties:
-        items:
-          type: array
-          maxItems: 50
-          items: { $ref: '#/components/schemas/CaptainInterestRecord' }
-        nextCursor: { type: string, pattern: '^[1-9][0-9]{0,15}$', description: Canonical decimal representation of the final item id on a full page with more results. }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestPage
     CaptainInterestError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [RATE_LIMITED] }
+      $ref: ./paths/captain-interest.yaml#/components/schemas/CaptainInterestError
     CaptainError:
       type: object
       additionalProperties: false
-      required: [error]
+      required: [ error ]
       properties:
         error:
           type: string
-          enum: [UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, INVALID_REQUEST, CAPTAIN_NOT_ELIGIBLE, CAPTAIN_STANDING_VERSION_CONFLICT, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN]
+          enum: [ UNAUTHORIZED, FORBIDDEN, NOT_FOUND, METHOD_NOT_ALLOWED, INVALID_REQUEST, CAPTAIN_NOT_ELIGIBLE, CAPTAIN_STANDING_VERSION_CONFLICT, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN ]
 
   responses:
     CustomerInvalidRequest:
@@ -1559,9 +557,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [INVALID_REQUEST] }
+              error: { type: string, enum: [ INVALID_REQUEST ] }
     CustomerUnauthorized:
       description: No current verified Customer session
       headers:
@@ -1573,9 +571,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE ] }
     CustomerForbidden:
       description: Session does not authorize Customer role
       headers:
@@ -1586,9 +584,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE ] }
     CustomerWriteUnauthorized:
       description: No current session before or during mutation
       headers:
@@ -1600,9 +598,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED ] }
     CustomerWriteForbidden:
       description: Role not authorized before or during mutation
       headers:
@@ -1613,9 +611,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE, UNAUTHORIZED ] }
     CustomerReadUnavailable:
       description: Identity or DSH cannot confirm current representation
       headers:
@@ -1626,9 +624,9 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE ] }
     CustomerWriteUnavailable:
       description: Mutation outcome unconfirmed; reconcile with owner
       headers:
@@ -1639,166 +637,34 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
-              error: { type: string, enum: [UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN] }
+              error: { type: string, enum: [ UNAUTHORIZED_OR_OWNER_UNAVAILABLE, OWNER_UNAVAILABLE, OPERATION_RESULT_UNKNOWN ] }
     CustomerCartOfferUnavailable:
-      description: Store or Offer unavailable for draft
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [STORE_OR_OFFER_NOT_AVAILABLE] }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCartOfferUnavailable
     CustomerCartChangeConflict:
-      description: Cart version or operation identity conflict
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [CART_VERSION_OR_OPERATION_CONFLICT] }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCartChangeConflict
     CustomerMerchandiseConflict:
-      description: Cart or merchandise estimate not admissible
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE] }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerMerchandiseConflict
     CustomerCheckoutConflict:
-      description: Cart, merchandise, channel or delivery evidence conflict
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE] }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCheckoutConflict
     CustomerCheckoutCompositionConflict:
-      description: Changed composition or unavailable child intent
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, const: CHECKOUT_COMPOSITION_CONFLICT }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCheckoutCompositionConflict
     CustomerCheckoutCompositionNotFound:
-      description: Composition absent in verified Customer scope
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, const: CHECKOUT_COMPOSITION_NOT_FOUND }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCheckoutCompositionNotFound
 
     CustomerCheckoutIntentConflict:
-      description: Original intent identity or canonical pre-quote selection conflict
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [CHECKOUT_INTENT_CONFLICT, CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, ADDRESS_UNSERVICEABLE, SALES_CHANNEL_NOT_ELIGIBLE] }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCheckoutIntentConflict
     CustomerCheckoutIntentNotFound:
-      description: Intent absent in the current Customer and Store scope
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, const: CHECKOUT_INTENT_NOT_FOUND }
+      $ref: ./paths/cart.yaml#/components/responses/CustomerCheckoutIntentNotFound
     CustomerAddressNotFound:
-      description: Address absent in verified Customer scope
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [ADDRESS_NOT_FOUND] }
+      $ref: ./paths/locations.yaml#/components/responses/CustomerAddressNotFound
     CustomerCityUnavailable:
-      description: Selected service city unavailable
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [CITY_UNAVAILABLE] }
+      $ref: ./paths/locations.yaml#/components/responses/CustomerCityUnavailable
     CustomerAddressConflict:
-      description: Address version or replay conflict
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [ADDRESS_VERSION_CONFLICT] }
+      $ref: ./paths/locations.yaml#/components/responses/CustomerAddressConflict
     CustomerFavoriteStoreUnavailable:
-      description: Store not publicly eligible for addition
-      headers:
-        Cache-Control: { required: true, schema: { type: string, const: no-store } }
-        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [error]
-            properties:
-              error: { type: string, enum: [STORE_UNAVAILABLE] }
+      $ref: ./paths/customer-discovery.yaml#/components/responses/CustomerFavoriteStoreUnavailable
     BadRequest:
       description: Invalid city, page, path or cursor
       headers:
@@ -1837,10 +703,7 @@ components:
           schema: { $ref: '#/components/schemas/Error' }
 
     PolicyPermissionDenied:
-      description: The current Identity actor is not an Operator holding explicit platform_policies permission
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/StoreOperationalError' }
+      $ref: ./paths/operational-policies.yaml#/components/responses/PolicyPermissionDenied
     StoreUnauthorized:
       description: Missing, invalid, expired or revoked Identity bearer
       headers:
@@ -1854,20 +717,9 @@ components:
         application/json:
           schema: { $ref: '#/components/schemas/StoreOperationalError' }
     StoreMissing:
-      description: Canonical Store record does not exist
-      content:
-        application/json:
-          schema: { $ref: '#/components/schemas/StoreOperationalError' }
+      $ref: ./paths/store-access.yaml#/components/responses/StoreMissing
     CatalogInvalidChange:
-      description: Invalid or unsupported catalog request or command
-      content:
-        application/json:
-          schema:
-            type: object
-            additionalProperties: false
-            required: [code]
-            properties:
-              code: { type: string, const: INVALID_OPERATIONAL_CHANGE }
+      $ref: ./paths/catalog.yaml#/components/responses/CatalogInvalidChange
     StoreInvalidChange:
       description: Invalid or unsupported Store operational command
       content:
@@ -1893,8 +745,7 @@ components:
       description: Unexpected or invalid input rejected
       content: { application/json: { schema: { $ref: '#/components/schemas/CaptainError' } } }
     Conflict:
-      description: Stale expected version or conflicting operation replay
-      content: { application/json: { schema: { $ref: '#/components/schemas/CaptainError' } } }
+      $ref: ./paths/captain-standing.yaml#/components/responses/Conflict
     Unavailable:
       description: Identity/DSH owner unavailable or uncertain mutation outcome
       content: { application/json: { schema: { $ref: '#/components/schemas/CaptainError' } } }

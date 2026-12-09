@@ -2,6 +2,7 @@ import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { test } from "node:test";
 import YAML from "yaml";
+import { readBundledContract } from "../../../tools/dev/openapi-test-fixture.mjs";
 import {
   captainInterestFilterQuery,
   captainInterestRequiresPlate,
@@ -380,7 +381,7 @@ test("owner enum authority and exact filter limits cannot be widened by callers"
 });
 
 test("plate requirement matches the owner contract for every vehicle and answer", async t => {
-  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const { components: { schemas } } = readBundledContract("dsh");
   const rule = schemas.CaptainInterestFieldRules.allOf[0];
   for (const name of ["CaptainInterestInput", "CaptainInterestRecord"]) {
     const schema = schemas[name];
@@ -417,7 +418,7 @@ test("plate requirement matches the owner contract for every vehicle and answer"
 });
 
 test("interest contact text, experience and filter contracts match owner admission", () => {
-  const { components: { schemas } } = YAML.parse(readFileSync(new URL("../contracts/openapi/dsh.openapi.yaml", import.meta.url), "utf8"));
+  const { components: { schemas } } = readBundledContract("dsh");
   const input = schemas.CaptainInterestInput.properties;
   const output = schemas.CaptainInterestRecord.properties;
   const text = schemas.CaptainInterestContactText;

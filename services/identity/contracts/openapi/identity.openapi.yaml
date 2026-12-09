@@ -3,34 +3,20 @@ info:
   title: BThwani Identity API
   version: 0.2.0
   description: >
-    Isolated Identity phone and passkey verification, session and role admission,
-    credential recovery and Operator permission administration. Except the explicitly
-    admitted anonymous browser phone challenge, isolated browser-session operations and health, other operations use native
-    or server transport: browser Origin, Cookie, Fetch Metadata site/destination/user
-    and CORS request headers are rejected with 403 before owner access. This is
-    transport admission, never authentication. Identity session,
-    role and permission operations without a requestBody, and passkey authentication
-    options, admit only a complete empty request: no query component (including an
-    empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding
-    or trailers. Content-Length may be absent or zero. JSON commands admit
-    one complete bounded UTF-8 JSON document with exactly one application/json
-    Content-Type (an optional UTF-8 charset), no query component, fragment,
-    Content-Encoding or trailers, and exact declared length when present.
-    Native chunked or HTTP/2 streaming is allowed within the operation's
-    byte limit. Other representations are rejected before owner access.
+    Isolated Identity phone and passkey verification, session and role admission, credential recovery and Operator permission administration. Except the explicitly admitted anonymous browser phone challenge, isolated browser-session operations and health, other operations use native or server transport: browser Origin, Cookie, Fetch Metadata site/destination/user and CORS request headers are rejected with 403 before owner access. This is transport admission, never authentication. Identity session, role and permission operations without a requestBody, and passkey authentication options, admit only a complete empty request: no query component (including an empty delimiter), fragment, transfer coding, Content-Type, Content-Encoding or trailers. Content-Length may be absent or zero. JSON commands admit one complete bounded UTF-8 JSON document with exactly one application/json Content-Type (an optional UTF-8 charset), no query component, fragment, Content-Encoding or trailers, and exact declared length when present. Native chunked or HTTP/2 streaming is allowed within the operation's byte limit. Other representations are rejected before owner access.
 paths:
   /v1/browser/sessions/owner-grant:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1owner-grant'
   /v1/internal/browser/owner-session:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1internal~1browser~1owner-session'
   /v1/browser/operators/passkey/bootstrap/options:
-      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap~1options'
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap~1options'
   /v1/browser/operators/passkey/bootstrap:
-      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap'
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1bootstrap'
   /v1/browser/operators/passkey/recovery/options:
-      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery~1options'
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery~1options'
   /v1/browser/operators/passkey/recovery:
-      $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery'
+    $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1operators~1passkey~1recovery'
   /v1/browser/sessions/passkey/options:
     $ref: './paths/browser-sessions.yaml#/paths/~1v1~1browser~1sessions~1passkey~1options'
   /v1/browser/sessions/passkey:
@@ -90,240 +76,7 @@ paths:
 components:
   parameters:
     BrowserOwnerOperation:
-      name: X-Bthwani-Owner-Operation
-      in: header
-      required: true
-      description: Exact destination- and role-bound operation. Operator operations require the current explicit permission specified in the applicable group; participant operations still require the receiving owner's resource authority. Each operation occurs in exactly one group.
-      schema:
-        oneOf:
-          - type: string
-            enum:
-              - listCurrentCustomerCarts
-              - getCurrentCustomerCart
-              - estimateCurrentCustomerCartMerchandise
-              - replaceCurrentCustomerCart
-              - listCurrentCustomerCheckoutIntents
-              - readCurrentCustomerCheckoutIntent
-              - recordCurrentCustomerCheckoutIntent
-              - listCurrentCustomerOrders
-              - listCurrentCustomerAddresses
-              - getCurrentCustomerAddress
-              - saveCurrentCustomerAddress
-              - evaluateCurrentCustomerDeliveryAddress
-              - reviewCurrentCustomerCheckout
-              - readCurrentCustomerCheckoutComposition
-              - recordCurrentCustomerCheckoutComposition
-              - listCurrentCustomerFavoriteStores
-              - getCurrentCustomerFavoriteStore
-              - setCurrentCustomerFavoriteStore
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - customer
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - getCurrentCustomerWalletBalance
-              - listCurrentCustomerWalletTransactions
-              - getCurrentCustomerOrderPaymentAllocation
-            x-bthwani-destination: wlt
-            x-bthwani-roles:
-              - customer
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - getCurrentCaptainPersonalFundingBalance
-              - listCurrentCaptainPersonalFundingTransactions
-              - getCurrentCaptainCodCoverage
-              - getCurrentCaptainCodHold
-              - getCurrentCaptainSettlementDestination
-              - getCurrentCaptainSettlementIntake
-              - recordCurrentCaptainSettlementIntake
-            x-bthwani-destination: wlt
-            x-bthwani-roles:
-              - captain
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - listCurrentMerchantStores
-              - getMerchantStoreProfile
-              - changeMerchantStoreProfile
-              - getMerchantStoreRegistrationOptions
-              - registerMerchantStore
-              - getMerchantStoreRegistrationReceipt
-              - listCurrentMerchantStoreCatalog
-              - createCurrentMerchantCatalogDraft
-              - listCurrentMerchantSharedVariants
-              - attachCurrentMerchantSharedVariant
-              - updateCurrentMerchantCatalogDraft
-              - readCurrentMerchantCatalogDraftHistory
-              - readCurrentMerchantInventorySummary
-              - readMerchantCatalogImport
-              - startMerchantCatalogImport
-              - advanceMerchantCatalogImport
-              - listMerchantEmployees
-              - registerMerchantEmployee
-              - getMerchantEmployee
-              - changeMerchantEmployeeProfile
-              - listMerchantEmployeeProfileChanges
-              - getMerchantEmployeeRegistrationAudit
-              - confirmMerchantStoreOrderHandoff
-              - completeMerchantStoreCustomerPickup
-              - inviteMerchantStoreCaptain
-              - changeMerchantStoreCaptainMembership
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - merchant
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - getOwnedMerchantCommercialAgreementReview
-              - getOwnedMerchantStoreCommissionReceivables
-              - recordIsolatedMerchantAgreementDecision
-            x-bthwani-destination: wlt
-            x-bthwani-roles:
-              - merchant
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - getOperatorCommercialAgreementReview
-              - getOperatorStoreCommissionReceivables
-              - recordOperatorStoreCommissionRemittance
-              - getOperatorBeneficiaryDestination
-              - recordOperatorBeneficiaryDestination
-              - getOperatorCustomerManualWithdrawal
-              - recordOperatorCustomerManualWithdrawalEvent
-              - listOperatorOrderRefundCompensations
-              - recordOperatorOrderRefundCompensation
-              - recordIsolatedFinanceAgreementProposal
-              - recordIsolatedFinanceAgreementDecision
-            x-bthwani-destination: wlt
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [finance]
-          - type: string
-            enum:
-              - getOperatorStoreFinancialStanding
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [finance]
-          - type: string
-            enum:
-              - listOperatorStorePublicationReview
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [merchant]
-          - type: string
-            enum:
-              - listCompanyEmployees
-              - registerCompanyEmployee
-              - getCompanyEmployee
-              - changeCompanyEmployeeProfile
-              - listCompanyEmployeeProfileChanges
-              - getCompanyEmployeeRegistrationAudit
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [hr]
-          - type: string
-            enum:
-              - listOperatorCatalogVerticals
-              - changeOperatorCatalogVertical
-              - listOperatorCatalogCategories
-              - changeOperatorCatalogCategory
-              - listOperatorSharedCatalogProducts
-              - createOperatorSharedCatalogDraft
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [catalog]
-          - type: string
-            enum:
-              - listOperatorCaptainStandings
-              - getOperatorCaptainStanding
-              - changeCaptainStandingByAuthorizedOperator
-              - listOperatorCaptainInterest
-              - markOperatorCaptainInterestContacted
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [operations]
-          - type: string
-            enum:
-              - readOrderPreparation
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - customer
-              - operator
-            x-bthwani-operator-permissions: [operations]
-          - type: string
-            enum:
-              - getStoreOperationalAvailability
-              - updateStoreOperationalAvailability
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - merchant
-              - operator
-            x-bthwani-operator-permissions: [operations]
-          - type: string
-            enum:
-              - getCityStoreOperationalPolicy
-              - listCityStoreOperationalPolicyHistory
-              - getCityDeliveryPolicy
-              - previewCityDeliveryPolicy
-              - getCityFulfillmentPolicy
-              - getOperatorStoreRegistrationPolicy
-              - listOperatorStoreRegistrationPolicyHistory
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [platform_policies]
-          - type: string
-            enum:
-              - replaceCityStoreOperationalPolicy
-              - replaceCityDeliveryPolicy
-              - replaceCityFulfillmentPolicy
-              - readOrderStageTarget
-              - approveOrderStageTarget
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [platform_policies, operations]
-          - type: string
-            enum:
-              - changeOperatorStoreRegistrationPolicy
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - operator
-            x-bthwani-operator-permissions: [platform_policies, merchant]
-          - type: string
-            enum:
-              - getCurrentCaptainStanding
-              - getCurrentCaptainActiveAssignment
-              - listCurrentCaptainDispatchOffers
-              - acceptCurrentCaptainDispatchOffer
-              - declineCurrentCaptainDispatchOffer
-              - completeCurrentCaptainOrderPickup
-              - recordCurrentCaptainDeliveryOutcome
-              - listCurrentCaptainStoreInvitations
-              - acceptCurrentCaptainStoreInvitation
-              - declineCurrentCaptainStoreInvitation
-              - listCurrentCaptainStoreMemberships
-              - leaveCurrentCaptainStoreMembership
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - captain
-            x-bthwani-operator-permissions: []
-          - type: string
-            enum:
-              - listCurrentActorNotifications
-              - markCurrentActorNotificationRead
-            x-bthwani-destination: dsh
-            x-bthwani-roles:
-              - customer
-              - captain
-            x-bthwani-operator-permissions: []
+      $ref: ./paths/browser-sessions.yaml#/components/parameters/BrowserOwnerOperation
   securitySchemes:
     BrowserOwnerGrant:
       type: http
@@ -375,33 +128,9 @@ components:
       description: Host-only HttpOnly Secure SameSite None Partitioned Operator refresh credential, bound to the exact original Operator origin.
   schemas:
     BrowserOperatorWorkspaceAccess:
-      type: object
-      additionalProperties: false
-      required: [session, familyId, grants, originalOperator]
-      properties:
-        session: {$ref: '#/components/schemas/Principal'}
-        familyId: {type: string, format: uuid}
-        grants:
-          type: array
-          uniqueItems: true
-          maxItems: 7
-          items: {type: string, enum: [operations, merchant, catalog, marketing, finance, hr, platform_policies]}
-        originalOperator: {type: boolean}
+      $ref: ./paths/browser-sessions.yaml#/components/schemas/BrowserOperatorWorkspaceAccess
     BrowserSessionState:
-      type: object
-      additionalProperties: false
-      required: [enabled, session, renewalRequired, familyId]
-      properties:
-        enabled: {type: boolean}
-        session:
-          oneOf:
-            - {$ref: "#/components/schemas/Principal"}
-            - {type: "null"}
-        renewalRequired: {type: boolean}
-        familyId:
-          type: [string, "null"]
-          format: uuid
-          description: Non-secret Identity family identifier present only with an observed current session.
+      $ref: ./paths/browser-sessions.yaml#/components/schemas/BrowserSessionState
     Opaque256:
       type: string
       minLength: 43
@@ -420,73 +149,31 @@ components:
       pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T(?:[01][0-9]|2[0-3]):[0-5][0-9]:[0-5][0-9](?:\.[0-9]{1,9})?(?:Z|[+-](?:[01][0-9]|2[0-3]):[0-5][0-9])$'
       description: Identity-issued expiry instant in RFC 3339 with a valid Gregorian date, uppercase T and Z, explicit UTC or numeric offset, no leap-second representation, and at most nine fractional digits. Consumers must reject invalid calendar values and excess precision; millisecond clocks truncate, never extend, the observed expiry. This representation does not establish current authority.
     Principal:
-      type: object
-      additionalProperties: false
-      required: [actorId, role, sessionExpiresAt]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        role: {type: string, enum: [customer, merchant, captain, operator]}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+      $ref: ./paths/browser-sessions.yaml#/components/schemas/Principal
     VerifiedIdentitySession:
-      type: object
-      additionalProperties: false
-      required: [actorId, role, sessionExpiresAt]
-      properties:
-        actorId: {$ref: '#/components/schemas/IdentityActorId'}
-        role: {type: string, enum: [customer, merchant, captain, operator]}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
-        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
+      $ref: ./paths/session.yaml#/components/schemas/VerifiedIdentitySession
     MerchantAgreementPrincipal:
-      type: object
-      additionalProperties: false
-      required: [actorId, role, sessionExpiresAt, standingGrant]
-      properties:
-        actorId: {$ref: '#/components/schemas/IdentityActorId'}
-        role: {type: string, const: merchant}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
-        standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
+      $ref: ./paths/browser-sessions.yaml#/components/schemas/MerchantAgreementPrincipal
     FinanceAgreementPrincipal:
-      type: object
-      additionalProperties: false
-      required: [actorId, role, sessionExpiresAt, permission, standingGrant]
-      properties:
-        actorId: {$ref: '#/components/schemas/IdentityActorId'}
-        role: {type: string, const: operator}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
-        permission: {type: string, const: finance}
-        standingGrant: {type: string, pattern: '^[A-Za-z0-9_-]{90}[AEIMQUYcgkosw048]$'}
+      $ref: ./paths/browser-sessions.yaml#/components/schemas/FinanceAgreementPrincipal
     IssuedRoleSession:
       type: object
       additionalProperties: false
-      required: [accessToken, sessionExpiresAt]
+      required: [ accessToken, sessionExpiresAt ]
       properties:
-        accessToken: {$ref: '#/components/schemas/Opaque256'}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+        accessToken: { $ref: '#/components/schemas/Opaque256' }
+        sessionExpiresAt: { $ref: '#/components/schemas/IdentityCredentialExpiry' }
     PersistentGrant:
-      type: object
-      additionalProperties: false
-      required: [familyId, refreshToken, refreshExpiresAt]
-      properties:
-        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
-        refreshToken: {$ref: '#/components/schemas/Opaque256'}
-        refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+      $ref: ./paths/session.yaml#/components/schemas/PersistentGrant
     PersistentRotation:
-      type: object
-      additionalProperties: false
-      required: [familyId, accessToken, sessionExpiresAt, refreshToken, refreshExpiresAt]
-      properties:
-        familyId: {type: string, format: uuid, pattern: '^[a-f0-9]{8}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{4}-[a-f0-9]{12}$'}
-        accessToken: {$ref: '#/components/schemas/Opaque256'}
-        sessionExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
-        refreshToken: {$ref: '#/components/schemas/Opaque256'}
-        refreshExpiresAt: {$ref: '#/components/schemas/IdentityCredentialExpiry'}
+      $ref: ./paths/session.yaml#/components/schemas/PersistentRotation
     Error:
       type: object
       additionalProperties: false
-      required: [error]
+      required: [ error ]
       properties:
-        error: {type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE, SESSION_CONTEXT_CHANGED, SIGN_OUT_REQUIRED]}
-    MethodNotAllowed: {type: object, additionalProperties: false, required: [error], properties: {error: {type: string, const: METHOD_NOT_ALLOWED}}}
+        error: { type: string, enum: [ INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, VERIFICATION_REQUIRED, ALREADY_PROVISIONED, MERCHANT_NOT_ACTIVE, CONFLICT, OWNER_UNAVAILABLE, NOT_FOUND, METHOD_NOT_ALLOWED, PHONE_CHALLENGE_LIMIT, CAPTAIN_NOT_APPROVED, CAPTAIN_NOT_ACTIVE, SESSION_CONTEXT_CHANGED, SIGN_OUT_REQUIRED ] }
+    MethodNotAllowed: { type: object, additionalProperties: false, required: [ error ], properties: { error: { type: string, const: METHOD_NOT_ALLOWED } } }
   headers:
     NoStore:
       description: Identity responses must not be stored in any cache.

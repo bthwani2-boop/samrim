@@ -4,9 +4,7 @@ paths:
       operationId: listCurrentCustomerAddresses
       summary: List addresses belonging to the current verified Customer
       description: >-
-        Bounded live keyset read of up to 20 addresses. The UTF-8 JSON success
-        representation is bounded to 131072 bytes, including escaped Unicode.
-        No serviceability or delivery authorization is implied.
+        Bounded live keyset read of up to 20 addresses. The UTF-8 JSON success representation is bounded to 131072 bytes, including escaped Unicode. No serviceability or delivery authorization is implied.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -51,7 +49,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [actorId, address]
+                required: [ actorId, address ]
                 properties:
                   actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   address: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
@@ -64,14 +62,7 @@ paths:
       operationId: saveCurrentCustomerAddress
       summary: Create or replace a single private address with exact-version protection
       description: >-
-        Address ID is a stable opaque resource key scoped to the verified purchasing
-        Customer. expectedVersion 0 creates; a current positive version replaces.
-        An exact retry of the resulting version is readback, not a new mutation;
-        a subsequent edit or changed payload conflicts. The city must be active
-        for new writes. Coordinates do not establish delivery eligibility.
-        Unknown outcomes are reconciled by retrying the identical resource/version or reading the owner.
-        The UTF-8 JSON request representation is limited to 8192 bytes, independently of
-        the decoded address text limits; valid escaped Unicode is admitted within that bound.
+        Address ID is a stable opaque resource key scoped to the verified purchasing Customer. expectedVersion 0 creates; a current positive version replaces. An exact retry of the resulting version is readback, not a new mutation; a subsequent edit or changed payload conflicts. The city must be active for new writes. Coordinates do not establish delivery eligibility. Unknown outcomes are reconciled by retrying the identical resource/version or reading the owner. The UTF-8 JSON request representation is limited to 8192 bytes, independently of the decoded address text limits; valid escaped Unicode is admitted within that bound.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -100,3 +91,87 @@ paths:
         '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCityUnavailable' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerAddressConflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerWriteUnavailable' }
+components:
+  schemas:
+    CustomerAddress:
+      type: object
+      additionalProperties: false
+      required: [ id, cityId, label, details, latitude, longitude, version ]
+      properties:
+        id: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        label: { type: string, minLength: 1, maxLength: 80 }
+        details: { type: string, minLength: 1, maxLength: 300 }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    CustomerAddressChange:
+      type: object
+      additionalProperties: false
+      required: [ cityId, label, details, latitude, longitude, expectedVersion ]
+      properties:
+        cityId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        label: { type: string, minLength: 1, maxLength: 80 }
+        details: { type: string, minLength: 1, maxLength: 300 }
+        latitude: { type: number, minimum: -90, maximum: 90 }
+        longitude: { type: number, minimum: -180, maximum: 180 }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+    CustomerAddressPage:
+      type: object
+      additionalProperties: false
+      required: [ actorId, items ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        items:
+          type: array
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
+        nextCursor: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
+    CustomerAddressResult:
+      type: object
+      additionalProperties: false
+      required: [ actorId, address, replay ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        address: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerAddress' }
+        replay: { type: boolean }
+  responses:
+    CustomerAddressNotFound:
+      description: Address absent in verified Customer scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ ADDRESS_NOT_FOUND ] }
+    CustomerCityUnavailable:
+      description: Selected service city unavailable
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ CITY_UNAVAILABLE ] }
+    CustomerAddressConflict:
+      description: Address version or replay conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ ADDRESS_VERSION_CONFLICT ] }

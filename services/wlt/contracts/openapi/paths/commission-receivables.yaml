@@ -138,3 +138,46 @@ paths:
           content:
             application/json:
               schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+components:
+  schemas:
+    StoreCommissionReceivablesSummary:
+      type: object
+      additionalProperties: false
+      required: [ storeId, currency, totalAccruedYer, totalClearedYer, outstandingYer, receivableCount, remittanceCount ]
+      description: Exact whole-YER Store commission receivables conservation summary derived by WLT. totalAccruedYer equals totalClearedYer plus outstandingYer.
+      properties:
+        storeId: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+        currency: { type: string, const: YER }
+        totalAccruedYer: { $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer' }
+        totalClearedYer: { $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer' }
+        outstandingYer: { $ref: '../wlt.openapi.yaml#/components/schemas/NonnegativeAggregateYer' }
+        receivableCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        remittanceCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+    CommissionRemittanceInput:
+      type: object
+      additionalProperties: false
+      required: [ operationId, clearanceKind, amountYer, evidenceReference, reason ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        clearanceKind: { type: string, enum: [ VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL ] }
+        amountYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    CommissionRemittanceReceipt:
+      type: object
+      additionalProperties: false
+      required: [ storeId, operationId, clearanceKind, amountYer, currency, evidenceReference, state ]
+      properties:
+        storeId: { $ref: '../wlt.openapi.yaml#/components/schemas/StoreId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        clearanceKind: { type: string, enum: [ VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL ] }
+        amountYer: { $ref: '../wlt.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        currency: { type: string, const: YER }
+        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
+        state: { type: string, enum: [ RECORDED, REPLAYED ] }
+    CommissionRemittanceError:
+      type: object
+      additionalProperties: false
+      required: [ error ]
+      properties:
+        error: { type: string, enum: [ INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, REMITTANCE_CONFLICT, REMITTANCE_UNCONFIRMED ] }

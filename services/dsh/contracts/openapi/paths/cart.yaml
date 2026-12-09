@@ -4,11 +4,7 @@ paths:
       operationId: listCurrentCustomerCarts
       summary: List the current Customer's nonempty single-Store cart drafts
       description: >-
-        Read-only bounded directory of up to 20 existing DSH drafts. The UTF-8 JSON
-        success representation is limited to 65536 bytes, including escaped identifiers
-        and names. Actor comes only from verified Identity. Unpublished or inactive
-        Store names are withheld. Neither combined checkout nor Order, stock or payment
-        authorization.
+        Read-only bounded directory of up to 20 existing DSH drafts. The UTF-8 JSON success representation is limited to 65536 bytes, including escaped identifiers and names. Actor comes only from verified Identity. Unpublished or inactive Store names are withheld. Neither combined checkout nor Order, stock or payment authorization.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -61,14 +57,7 @@ paths:
       operationId: replaceCurrentCustomerCart
       summary: Replace a Customer single-Store cart draft with optimistic version and stable operation ID
       description: >-
-        DSH checks current Customer Identity, Store publication and bound operation payload
-        in one isolated owner transaction. Added lines or increased quantities require
-        current Offer, Variant and stock eligibility. The same draft may retain, decrease
-        or remove previously admitted lines whose stock or Offer availability has changed.
-        The UTF-8 JSON
-        command representation is limited to 16384 bytes, including escaped identifiers.
-        An ambiguous connection or 503 after dispatch must be reconciled using the same
-        operation identity; never assume a paid or confirmed Order.
+        DSH checks current Customer Identity, Store publication and bound operation payload in one isolated owner transaction. Added lines or increased quantities require current Offer, Variant and stock eligibility. The same draft may retain, decrease or remove previously admitted lines whose stock or Offer availability has changed. The UTF-8 JSON command representation is limited to 16384 bytes, including escaped identifiers. An ambiguous connection or 503 after dispatch must be reconciled using the same operation identity; never assume a paid or confirmed Order.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -135,22 +124,7 @@ paths:
       operationId: reviewCurrentCustomerCheckout
       summary: Review current cart, recipient and selected fulfillment in one DSH snapshot
       description: >-
-        Authenticated non-mutating review. Rechecks Identity and the exact Cart version,
-        current Offer quantities, stock and merchandise price. Requires an explicit sales channel;
-        DSH checks it against current Store relation, publication and city/vertical eligibility
-        in the same snapshot. DIRECT is eligible for either relation; MARKETPLACE is
-        forbidden for DIRECT Stores (409 SALES_CHANNEL_NOT_ELIGIBLE). The returned channel
-        matches the admitted request and does not authorize a payable quote or financial terms.
-        Delivery requires a current
-        owned Address version and evaluates canonical geographic serviceability in the same
-        snapshot. A valid versioned DSH distance-band tariff yields an optional
-        non-payable distance fee estimate using the same geographic evidence. Missing or
-        invalid tariffs and out-of-scope addresses produce no estimate.
-        Recipient contact syntax is validated without storing or echoing PII.
-        The UTF-8 JSON request representation is limited to 8192 bytes,
-        independently of decoded recipient and instruction text limits.
-        The selected mode is not admitted merely by this review. This is not a payable quote,
-        reservation, WLT allocation, or Order confirmation.
+        Authenticated non-mutating review. Rechecks Identity and the exact Cart version, current Offer quantities, stock and merchandise price. Requires an explicit sales channel; DSH checks it against current Store relation, publication and city/vertical eligibility in the same snapshot. DIRECT is eligible for either relation; MARKETPLACE is forbidden for DIRECT Stores (409 SALES_CHANNEL_NOT_ELIGIBLE). The returned channel matches the admitted request and does not authorize a payable quote or financial terms. Delivery requires a current owned Address version and evaluates canonical geographic serviceability in the same snapshot. A valid versioned DSH distance-band tariff yields an optional non-payable distance fee estimate using the same geographic evidence. Missing or invalid tariffs and out-of-scope addresses produce no estimate. Recipient contact syntax is validated without storing or echoing PII. The UTF-8 JSON request representation is limited to 8192 bytes, independently of decoded recipient and instruction text limits. The selected mode is not admitted merely by this review. This is not a payable quote, reservation, WLT allocation, or Order confirmation.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -184,11 +158,7 @@ paths:
       operationId: listCurrentCustomerCheckoutIntents
       summary: Discover the current Customer's recorded purchase intents for a Store
       description: >-
-        Returns at most 20 immutable receipts ordered by operationID ascending ASCII,
-        excluding the supplied cursor. The caller must explicitly choose the original
-        operation; no receipt is selected as active. Empty pages are not proof of
-        absence of an outstanding write. No contact, quote, inventory, payment or Order
-        authority is returned. Current Customer authority is checked again before reply.
+        Returns at most 20 immutable receipts ordered by operationID ascending ASCII, excluding the supplied cursor. The caller must explicitly choose the original operation; no receipt is selected as active. Empty pages are not proof of absence of an outstanding write. No contact, quote, inventory, payment or Order authority is returned. Current Customer authority is checked again before reply.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -229,15 +199,7 @@ paths:
       operationId: recordCurrentCustomerCheckoutIntent
       summary: Record an immutable purchase intent before any quote or payment
       description: >-
-        DSH verifies the current Customer and records a globally unique owner-generated
-        checkoutId bound to the original actor-scoped operationID, Store, cart version,
-        channel, recipient and fulfillment selection. A new operation checks the canonical
-        review evidence; delivery requires serviceability. Exact replay returns the original
-        receipt even after cart changes; reuse with a changed Store or selection conflicts.
-        Recipient contact is not persisted or returned. The receipt is not a payable quote,
-        reservation, WLT allocation, or Order. Uncertain effects require recovery using the
-        original operationID; never create a replacement operation merely because of a timeout.
-        The same 8192-byte UTF-8 JSON representation limit applies as for review.
+        DSH verifies the current Customer and records a globally unique owner-generated checkoutId bound to the original actor-scoped operationID, Store, cart version, channel, recipient and fulfillment selection. A new operation checks the canonical review evidence; delivery requires serviceability. Exact replay returns the original receipt even after cart changes; reuse with a changed Store or selection conflicts. Recipient contact is not persisted or returned. The receipt is not a payable quote, reservation, WLT allocation, or Order. Uncertain effects require recovery using the original operationID; never create a replacement operation merely because of a timeout. The same 8192-byte UTF-8 JSON representation limit applies as for review.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -264,9 +226,7 @@ paths:
       operationId: readCurrentCustomerCheckoutIntent
       summary: Recover the current Customer's immutable intent receipt
       description: >-
-        Lookup by original actor-scoped operation identity and Store. A missing or foreign
-        receipt returns the same 404. Absence is not proof that an in-flight write failed.
-        This is historical intent evidence, not present checkout readiness or financial authority.
+        Lookup by original actor-scoped operation identity and Store. A missing or foreign receipt returns the same 404. Absence is not proof that an in-flight write failed. This is historical intent evidence, not present checkout readiness or financial authority.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -295,15 +255,7 @@ paths:
       operationId: recordCurrentCustomerCheckoutComposition
       summary: Record immutable multi-Store composition of existing purchase intents
       description: >-
-        Records one owner-generated parent identity for two to twenty existing
-        single-Store intents of the authenticated Customer. Each Store and child
-        operation must be distinct; a child can belong to only one parent.
-        Input order is irrelevant; the receipt is ordered by Store ID ascending ASCII.
-        Exact replay returns the original parent and child receipts. Changed composition,
-        missing, foreign or already grouped children conflict without revealing foreign data.
-        The parent is not an Order or a quote; neither inventory nor financial effects
-        are authorized or produced. Recover uncertain writes by the original operationID.
-        The JSON representation is limited to 32768 bytes.
+        Records one owner-generated parent identity for two to twenty existing single-Store intents of the authenticated Customer. Each Store and child operation must be distinct; a child can belong to only one parent. Input order is irrelevant; the receipt is ordered by Store ID ascending ASCII. Exact replay returns the original parent and child receipts. Changed composition, missing, foreign or already grouped children conflict without revealing foreign data. The parent is not an Order or a quote; neither inventory nor financial effects are authorized or produced. Recover uncertain writes by the original operationID. The JSON representation is limited to 32768 bytes.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -330,10 +282,7 @@ paths:
       operationId: readCurrentCustomerCheckoutComposition
       summary: Recover the original multi-Store checkout composition
       description: >-
-        Current Customer only, by original operation identity. Returns the immutable
-        parent and original child receipts; not current order, quote, or payment state.
-        Foreign and missing parents return the same 404. Absence does not settle an
-        in-flight write.
+        Current Customer only, by original operation identity. Returns the immutable parent and original child receipts; not current order, quote, or payment state. Foreign and missing parents return the same 404. Absence does not settle an in-flight write.
       security:
         - OpaqueSession: []
         - BrowserOwnerGrant: []
@@ -351,3 +300,364 @@ paths:
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerForbidden' }
         '404': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerCheckoutCompositionNotFound' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/CustomerReadUnavailable' }
+components:
+  schemas:
+    CustomerCartLine:
+      type: object
+      additionalProperties: false
+      required: [ offerId, variantId, name, quantity, previewUnitYer, previewAvailable ]
+      properties:
+        offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        variantId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        name: { type: string, minLength: 1, maxLength: 160 }
+        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+        previewUnitYer: { $ref: '../dsh.openapi.yaml#/components/schemas/NonnegativeInt64Yer' }
+        previewAvailable: { type: boolean }
+    CustomerCartDirectory:
+      type: object
+      additionalProperties: false
+      required: [ actorId, carts ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        carts:
+          type: array
+          maxItems: 20
+          items:
+            type: object
+            additionalProperties: false
+            required: [ storeId, storeName, version, lineCount ]
+            properties:
+              storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+              storeName: { type: string, maxLength: 120 }
+              version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+              lineCount: { type: integer, minimum: 1, maximum: 20 }
+        nextCursor: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+    CustomerCart:
+      type: object
+      additionalProperties: false
+      required: [ actorId, storeId, version, lines ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        version: { type: integer, minimum: 0, maximum: 9007199254740991 }
+        lines:
+          type: array
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartLine' }
+    CustomerCartChangeLine:
+      type: object
+      additionalProperties: false
+      required: [ offerId, quantity ]
+      properties:
+        offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+    CustomerCartChange:
+      type: object
+      additionalProperties: false
+      required: [ operationId, expectedVersion, lines ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
+        lines:
+          type: array
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartChangeLine' }
+    CustomerCartMerchandiseEstimateLine:
+      type: object
+      additionalProperties: false
+      required: [ offerId, variantId, quantity, unitYer, lineTotalYer ]
+      properties:
+        offerId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        variantId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        quantity: { type: integer, minimum: 1, maximum: 2147483647 }
+        unitYer: { $ref: '../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        lineTotalYer: { $ref: '../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+    CustomerCartMerchandiseEstimate:
+      type: object
+      additionalProperties: false
+      required: [ actorId, storeId, cartVersion, lines, merchandiseSubtotalYer, checkoutReady ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        lines:
+          type: array
+          minItems: 1
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartMerchandiseEstimateLine' }
+        merchandiseSubtotalYer: { $ref: '../dsh.openapi.yaml#/components/schemas/PositiveInt64Yer' }
+        checkoutReady: { type: boolean, const: false }
+    CustomerCheckoutReviewInput:
+      type: object
+      additionalProperties: false
+      required: [ expectedCartVersion, salesChannel, recipientPurpose, fulfillmentMode ]
+      properties:
+        expectedCartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        salesChannel: { type: string, enum: [ DIRECT, MARKETPLACE ] }
+        recipientPurpose: { type: string, enum: [ SELF, OTHER ] }
+        fulfillmentMode: { type: string, enum: [ BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP ] }
+        addressId: { type: string, pattern: '^addr-[a-f0-9]{32}$' }
+        expectedAddressVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        recipientName: { type: string, minLength: 1, maxLength: 100 }
+        recipientPhone: { type: string, pattern: '^\+[1-9][0-9]{7,14}$' }
+        deliveryInstructions: { type: string, minLength: 1, maxLength: 300 }
+      allOf:
+        - if:
+            properties:
+              recipientPurpose: { const: SELF }
+          then:
+            not:
+              anyOf:
+                - required: [ recipientName ]
+                - required: [ recipientPhone ]
+                - required: [ deliveryInstructions ]
+          else:
+            required: [ recipientName, recipientPhone ]
+        - if:
+            properties:
+              fulfillmentMode: { const: CUSTOMER_PICKUP }
+          then:
+            not:
+              anyOf:
+                - required: [ addressId ]
+                - required: [ expectedAddressVersion ]
+                - required: [ deliveryInstructions ]
+          else:
+            required: [ addressId, expectedAddressVersion ]
+    CustomerCheckoutIntentPage:
+      type: object
+      additionalProperties: false
+      required: [ actorId, storeId, intents ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        intents:
+          type: array
+          maxItems: 20
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutIntentReceipt' }
+        nextCursor: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutCompositionInput:
+      type: object
+      additionalProperties: false
+      required: [ children ]
+      properties:
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          description: Store IDs and operation IDs must each be distinct.
+          items:
+            type: object
+            additionalProperties: false
+            required: [ storeId, operationId ]
+            properties:
+              storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+              operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+    CustomerCheckoutComposition:
+      type: object
+      additionalProperties: false
+      required: [ parentCheckoutId, actorId, operationId, children, status ]
+      properties:
+        parentCheckoutId: { type: string, pattern: '^multi-checkout-[a-f0-9]{32}$' }
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        children:
+          type: array
+          minItems: 2
+          maxItems: 20
+          uniqueItems: true
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCheckoutIntentReceipt' }
+        status: { type: string, const: COMPOSITION_RECORDED }
+    CustomerCheckoutIntentReceipt:
+      type: object
+      additionalProperties: false
+      required: [ checkoutId, operationId, actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, status ]
+      properties:
+        checkoutId: { type: string, pattern: '^checkout-[a-f0-9]{32}$' }
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        salesChannel: { type: string, enum: [ DIRECT, MARKETPLACE ] }
+        recipientPurpose: { type: string, enum: [ SELF, OTHER ] }
+        fulfillmentMode: { type: string, enum: [ BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP ] }
+        status: { type: string, const: INTENT_RECORDED }
+    CustomerCheckoutReview:
+      type: object
+      additionalProperties: false
+      required: [ actorId, storeId, cartVersion, salesChannel, recipientPurpose, fulfillmentMode, merchandise, checkoutReady, blockers, storeSchedule, cityFulfillmentPolicy ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        cartVersion: { type: integer, minimum: 1, maximum: 9007199254740991 }
+        salesChannel: { type: string, enum: [ DIRECT, MARKETPLACE ] }
+        recipientPurpose: { type: string, enum: [ SELF, OTHER ] }
+        fulfillmentMode: { type: string, enum: [ BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP ] }
+        merchandise: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCartMerchandiseEstimate' }
+        delivery:
+          $ref: '../dsh.openapi.yaml#/components/schemas/CustomerDeliveryServiceability'
+          not: { required: [ distanceFeeEstimate ] }
+        distanceFeeEstimate:
+          description: Non-payable DSH cumulative distance-band estimate from the same serviceability policy version; absent for pickup, unavailable tariff or ineligible address. No WLT allocation or payable quote.
+          $ref: '../dsh.openapi.yaml#/components/schemas/CustomerDistanceFeeEstimate'
+        storeSchedule:
+          type: object
+          additionalProperties: false
+          required: [ status ]
+          properties:
+            status: { type: string, enum: [ UNAVAILABLE, OPEN_BY_SCHEDULE, CLOSED_BY_SCHEDULE, PAUSED ] }
+            version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+            pausedUntil:
+              type: string
+              format: date-time
+              pattern: '^(?!0000-)\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(\.\d{1,6}0{0,3})?Z$'
+              description: DSH persisted pause expiry in UTC at review time, exact to PostgreSQL microseconds with optional zero padding up to nine fractional digits. Weekly hours and checkout requirements still apply after expiry.
+          dependentSchemas:
+            pausedUntil:
+              properties:
+                status: { const: PAUSED }
+          if:
+            properties:
+              status: { const: UNAVAILABLE }
+          then:
+            not: { required: [ version ] }
+          else:
+            required: [ version ]
+        cityFulfillmentPolicy:
+          description: Current DSH city policy decision for the selected mode, scoped to the actual Store relation.
+          type: object
+          additionalProperties: false
+          required: [ storeRelation, status ]
+          properties:
+            storeRelation: { type: string, enum: [ DIRECT, MARKETPLACE ] }
+            status: { type: string, enum: [ UNCONFIGURED, ALLOWED_BY_CITY_POLICY, DENIED_BY_CITY_POLICY ] }
+            version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+          if:
+            properties:
+              status: { const: UNCONFIGURED }
+          then:
+            not: { required: [ version ] }
+          else:
+            required: [ version ]
+        checkoutReady: { type: boolean, const: false }
+        blockers:
+          type: array
+          minItems: 3
+          maxItems: 4
+          uniqueItems: true
+          items:
+            type: string
+            enum: [ FULFILLMENT_MODE_NOT_ADMITTED, PAYABLE_QUOTE_NOT_AVAILABLE, PAYMENT_ALLOCATION_NOT_AVAILABLE, ADDRESS_UNSERVICEABLE ]
+    CustomerCartResult:
+      type: object
+      additionalProperties: false
+      required: [ cart, replay ]
+      properties:
+        cart: { $ref: '../dsh.openapi.yaml#/components/schemas/CustomerCart' }
+        replay: { type: boolean }
+  responses:
+    CustomerCartOfferUnavailable:
+      description: Store or Offer unavailable for draft
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ STORE_OR_OFFER_NOT_AVAILABLE ] }
+    CustomerCartChangeConflict:
+      description: Cart version or operation identity conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ CART_VERSION_OR_OPERATION_CONFLICT ] }
+    CustomerMerchandiseConflict:
+      description: Cart or merchandise estimate not admissible
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE ] }
+    CustomerCheckoutConflict:
+      description: Cart, merchandise, channel or delivery evidence conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, SALES_CHANNEL_NOT_ELIGIBLE ] }
+    CustomerCheckoutCompositionConflict:
+      description: Changed composition or unavailable child intent
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_CONFLICT }
+    CustomerCheckoutCompositionNotFound:
+      description: Composition absent in verified Customer scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, const: CHECKOUT_COMPOSITION_NOT_FOUND }
+    CustomerCheckoutIntentConflict:
+      description: Original intent identity or canonical pre-quote selection conflict
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, enum: [ CHECKOUT_INTENT_CONFLICT, CART_VERSION_CONFLICT, CART_EMPTY_OR_TOO_LARGE, CART_LINE_UNAVAILABLE, MERCHANDISE_AMOUNT_OUT_OF_RANGE, ADDRESS_OR_SERVICEABILITY_UNAVAILABLE, ADDRESS_VERSION_CONFLICT, ADDRESS_UNSERVICEABLE, SALES_CHANNEL_NOT_ELIGIBLE ] }
+    CustomerCheckoutIntentNotFound:
+      description: Intent absent in the current Customer and Store scope
+      headers:
+        Cache-Control: { required: true, schema: { type: string, const: no-store } }
+        X-Content-Type-Options: { required: true, schema: { type: string, const: nosniff } }
+      content:
+        application/json:
+          schema:
+            type: object
+            additionalProperties: false
+            required: [ error ]
+            properties:
+              error: { type: string, const: CHECKOUT_INTENT_NOT_FOUND }

@@ -72,7 +72,7 @@ components:
           schema:
             type: object
             additionalProperties: false
-            required: [error]
+            required: [ error ]
             properties:
               error: { const: UNAUTHORIZED }
   schemas:
@@ -89,194 +89,34 @@ components:
       pattern: '^[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000](?:[^\u0000-\u001f\u007f-\u009f]*[^\u0000-\u0020\u007f-\u00a0\u1680\u2000-\u200a\u2028\u2029\u202f\u205f\u3000])?$'
       description: Opaque Identity-owned reference, valid Unicode encoded as 1-128 UTF-8 bytes (not characters), with no edge Unicode White_Space or C0/C1 control characters. Preserve exact value; no trimming or normalization. Owner and SDK enforce the byte limit and reject malformed Unicode.
     CustomerWalletBalance:
-      type: object
-      additionalProperties: false
-      required: [actorId, currency, balanceYer, availableYer]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        currency: { type: string, const: YER }
-        balanceYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-          description: Exact whole YER posted in the journal, including reserved funds.
-        availableYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-          description: Posted funding minus outstanding wallet reservations in the same owner snapshot. Never exceeds balanceYer. Not payment authorization.
+      $ref: ./paths/wallets.yaml#/components/schemas/CustomerWalletBalance
     CaptainPersonalFundingBalance:
-      type: object
-      additionalProperties: false
-      required: [actorId, currency, postedPersonalFundingYer]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        currency: { type: string, const: YER }
-        postedPersonalFundingYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-          description: Exact posted personal funding only; not available COD coverage, earnings, or withdrawal entitlement.
+      $ref: ./paths/wallets.yaml#/components/schemas/CaptainPersonalFundingBalance
     CaptainCodCoverage:
-      type: object
-      additionalProperties: false
-      required: [actorId, currency, postedPersonalFundingYer, activeCodHoldYer, debitedCodYer, availableCodCoverYer]
-      description: Exact whole-YER Captain physical COD coverage snapshot derived by WLT. Posted personal funding equals active COD holds plus debited COD collections plus available COD cover; distinct from earnings, settlement, and withdrawal entitlement.
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        currency: { type: string, const: YER }
-        postedPersonalFundingYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-        activeCodHoldYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-        debitedCodYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
-        availableCodCoverYer:
-          $ref: '#/components/schemas/NonnegativeAggregateYer'
+      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodCoverage
     CaptainCodHoldReadback:
-      type: object
-      additionalProperties: false
-      required: [actorId, assignmentId, hold]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        assignmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        hold:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/CaptainCodHold' }
+      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodHoldReadback
     CaptainCodHold:
-      type: object
-      additionalProperties: false
-      required: [orderId, storeId, relationshipRevision, orderTotalYer, cashYer, currency, state]
-      description: Exact actor-scoped Captain physical COD hold, release, or once-only collection debit evidence. Cash is positive and never exceeds the confirmed order total.
-      properties:
-        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        relationshipRevision: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        orderTotalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        cashYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [HELD, RELEASED, DEBITED] }
+      $ref: ./paths/wallets.yaml#/components/schemas/CaptainCodHold
     FinancialUtcInstant:
       type: string
       format: date-time
       pattern: '^(?!0000-)(?!0001-01-01T00:00:00([.]0{1,6})?Z$)[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}([.][0-9]{1,6})?Z$'
       description: Exact nonzero UTC financial instant, year 0001 through 9999, with at most six fractional digits. The owner validates the calendar date and preserves PostgreSQL microsecond precision.
     FundingHistoryCursor:
-      type: string
-      minLength: 39
-      maxLength: 208
-      pattern: '^(?:[A-Za-z0-9_-]{4})*(?:[A-Za-z0-9_-][AQgw]|[A-Za-z0-9_-]{2}[AEIMQUYcgkosw048])?$'
-      description: Canonical unpadded base64url encoding of the WLT-issued UTC microsecond timestamp and funding ID key. WLT validates the decoded key, canonical spelling and ordered continuation; a cursor never selects an actor.
+      $ref: ./paths/wallets.yaml#/components/schemas/FundingHistoryCursor
     FundingTransaction:
-      type: object
-      additionalProperties: false
-      required: [fundingId, amountYer, postedAt]
-      properties:
-        fundingId:
-          type: string
-          pattern: '^[A-Za-z0-9._-]{8,128}$'
-        amountYer:
-          $ref: '#/components/schemas/PositiveInt64Yer'
-          description: Positive magnitude in whole YER. Entries with reversesFundingId debit the wallet.
-        postedAt: { $ref: '#/components/schemas/FinancialUtcInstant' }
-        reversesFundingId:
-          type: string
-          pattern: '^[A-Za-z0-9._-]{8,128}$'
-          description: Original posting ID when this entry reverses isolated sandbox funding.
+      $ref: ./paths/wallets.yaml#/components/schemas/FundingTransaction
     FundingHistory:
-      type: object
-      additionalProperties: false
-      required: [actorId, currency, items, hasMore, nextCursor]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        currency: { type: string, const: YER }
-        items:
-          type: array
-          maxItems: 10
-          items: { $ref: '#/components/schemas/FundingTransaction' }
-        hasMore: { type: boolean }
-        nextCursor:
-          description: Canonical keyset cursor for older posted transactions; null at the end.
-          oneOf:
-            - { $ref: '#/components/schemas/FundingHistoryCursor' }
-            - { type: 'null' }
-      if:
-        properties:
-          hasMore: { const: true }
-      then:
-        properties:
-          items: { minItems: 10 }
-          nextCursor: { type: string }
-      else:
-        properties:
-          nextCursor: { type: 'null' }
+      $ref: ./paths/wallets.yaml#/components/schemas/FundingHistory
     CustomerOrderPaymentReadback:
-      type: object
-      additionalProperties: false
-      required: [actorId, checkoutId, allocation]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        checkoutId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        allocation:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/OrderPaymentAllocation' }
+      $ref: ./paths/payment-intents.yaml#/components/schemas/CustomerOrderPaymentReadback
     OrderPaymentAllocation:
-      type: object
-      additionalProperties: false
-      required: [storeId, method, totalYer, walletYer, cashYer, currency, state]
-      description: Exact whole-YER owner allocation and release evidence, not a charge, a captured payment, an admitted order or an authorization to retry a write. Total equals wallet plus cash; COD is cash-only, WALLET wallet-only, MIXED requires both positive.
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        method: { type: string, enum: [COD, WALLET, MIXED] }
-        totalYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        walletYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        cashYer: { $ref: '#/components/schemas/NonnegativeInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [ALLOCATED, RELEASED] }
+      $ref: ./paths/payment-intents.yaml#/components/schemas/OrderPaymentAllocation
     CommercialAgreementReview:
-      type: object
-      additionalProperties: false
-      required: [storeId, proposal]
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        proposal:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/CommercialAgreementProposalReview' }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/CommercialAgreementReview
     CommercialAgreementProposalReview:
-      type: object
-      additionalProperties: false
-      required: [version, operationId, storeRelation, feeModel, collector, currency, commissionBasisPoints, subscriptionAmountYer, subscriptionPeriodDays, fulfillmentModes, proposedEffectiveAt, reviewState]
-      properties:
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        storeRelation: { type: string, enum: [MARKETPLACE, DIRECT] }
-        feeModel: { type: string, enum: [COMMISSION, SUBSCRIPTION] }
-        collector: { type: string, enum: [PLATFORM_MANAGED, STORE_MANAGED] }
-        currency: { type: string, const: YER }
-        commissionBasisPoints: { type: [integer, 'null'], minimum: 0, maximum: 10000 }
-        subscriptionAmountYer: { $ref: '#/components/schemas/AgreementSubscriptionAmountYer' }
-        subscriptionPeriodDays: { type: [integer, 'null'], minimum: 1, maximum: 2147483647 }
-        fulfillmentModes:
-          type: array
-          minItems: 1
-          maxItems: 3
-          uniqueItems: true
-          items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        proposedEffectiveAt: { $ref: '#/components/schemas/FinancialUtcInstant' }
-        reviewState:
-          type: string
-          enum: [AWAITING_MERCHANT_CONSENT, AWAITING_FINANCE_REVIEW, DECLINED, FINANCE_REJECTED, REVIEW_APPROVED_PENDING_ACTIVATION]
-      allOf:
-        - if:
-            properties:
-              feeModel: { const: COMMISSION }
-          then:
-            properties:
-              commissionBasisPoints: { type: integer }
-              subscriptionAmountYer: { type: 'null' }
-              subscriptionPeriodDays: { type: 'null' }
-          else:
-            properties:
-              commissionBasisPoints: { type: 'null' }
-              subscriptionAmountYer: { type: string }
-              subscriptionPeriodDays: { type: integer }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/CommercialAgreementProposalReview
     NonnegativeAggregateYer:
       type: string
       description: Nonnegative whole-YER aggregate decimal text, bounded by the 38-digit read projection.
@@ -291,342 +131,68 @@ components:
         - { type: string, const: '0' }
         - { $ref: '#/components/schemas/PositiveInt64Yer' }
     AgreementSubscriptionAmountYer:
-      oneOf:
-        - { type: 'null' }
-        - { $ref: '#/components/schemas/PositiveInt64Yer' }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementSubscriptionAmountYer
     AgreementProposalInput:
-      type: object
-      additionalProperties: false
-      required: [expectedVersion, operationId, feeModel, collector, fulfillmentModes, proposedEffectiveAt, reason]
-      properties:
-        expectedVersion: { type: integer, minimum: 0, maximum: 9007199254740990 }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        feeModel: { type: string, enum: [COMMISSION, SUBSCRIPTION] }
-        collector: { type: string, enum: [PLATFORM_MANAGED, STORE_MANAGED] }
-        commissionBasisPoints: { type: [integer, 'null'], minimum: 0, maximum: 10000 }
-        subscriptionAmountYer: { $ref: '#/components/schemas/AgreementSubscriptionAmountYer' }
-        subscriptionPeriodDays: { type: [integer, 'null'], minimum: 1, maximum: 2147483647 }
-        fulfillmentModes:
-          type: array
-          minItems: 1
-          maxItems: 3
-          uniqueItems: true
-          items: { type: string, enum: [BTHWANI_CAPTAIN, PARTNER_CAPTAIN, CUSTOMER_PICKUP] }
-        proposedEffectiveAt:
-          type: string
-          format: date-time
-          pattern: '^[0-9]{4}-[0-9]{2}-[0-9]{2}T[0-9]{2}:[0-9]{2}:[0-9]{2}(\.[0-9]{1,6}0*)?(Z|[+-]([01][0-9]|2[0-3]):[0-5][0-9])$'
-          description: Proposed instant in RFC 3339 exactly representable at microsecond precision.
-        reason:
-          type: string
-          minLength: 1
-          maxLength: 300
-          description: Trimmed Unicode reason without control characters, retained by WLT.
-      allOf:
-        - if:
-            properties:
-              feeModel: { const: COMMISSION }
-          then:
-            required: [commissionBasisPoints]
-            properties:
-              commissionBasisPoints: { type: integer }
-              subscriptionAmountYer: { type: 'null' }
-              subscriptionPeriodDays: { type: 'null' }
-          else:
-            required: [subscriptionAmountYer, subscriptionPeriodDays]
-            properties:
-              commissionBasisPoints: { type: 'null' }
-              subscriptionAmountYer: { type: string }
-              subscriptionPeriodDays: { type: integer }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementProposalInput
     AgreementProposalReceipt:
-      type: object
-      additionalProperties: false
-      required: [storeId, version, operationId, state]
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementProposalReceipt
     AgreementProposalError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, PROPOSAL_CONFLICT, PROPOSAL_UNCONFIRMED] }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementProposalError
     AgreementDecisionInput:
-      type: object
-      additionalProperties: false
-      required: [version, proposalOperationId, operationId, decision, reason]
-      properties:
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        proposalOperationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        decision: { type: string, enum: [ACCEPTED, DECLINED, FINANCE_APPROVED, FINANCE_REJECTED] }
-        reason:
-          type: string
-          minLength: 1
-          maxLength: 300
-          description: Required trimmed Unicode reason without control characters; retained only by the WLT owner.
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementDecisionInput
     AgreementDecisionReceipt:
-      type: object
-      additionalProperties: false
-      required: [storeId, version, proposalOperationId, operationId, state]
-      description: Exact recorded or replayed review decision identity, not effective terms or authorization of money or an Order.
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
-        proposalOperationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementDecisionReceipt
     AgreementDecisionError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, DECISION_CONFLICT, DECISION_UNCONFIRMED] }
+      $ref: ./paths/commercial-agreements.yaml#/components/schemas/AgreementDecisionError
     StoreCommissionReceivablesSummary:
-      type: object
-      additionalProperties: false
-      required: [storeId, currency, totalAccruedYer, totalClearedYer, outstandingYer, receivableCount, remittanceCount]
-      description: Exact whole-YER Store commission receivables conservation summary derived by WLT. totalAccruedYer equals totalClearedYer plus outstandingYer.
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        currency: { type: string, const: YER }
-        totalAccruedYer: { $ref: '#/components/schemas/NonnegativeAggregateYer' }
-        totalClearedYer: { $ref: '#/components/schemas/NonnegativeAggregateYer' }
-        outstandingYer: { $ref: '#/components/schemas/NonnegativeAggregateYer' }
-        receivableCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
-        remittanceCount: { type: integer, minimum: 0, maximum: 9007199254740991 }
+      $ref: ./paths/commission-receivables.yaml#/components/schemas/StoreCommissionReceivablesSummary
     CommissionRemittanceInput:
-      type: object
-      additionalProperties: false
-      required: [operationId, clearanceKind, amountYer, evidenceReference, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        clearanceKind: { type: string, enum: [VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL] }
-        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+      $ref: ./paths/commission-receivables.yaml#/components/schemas/CommissionRemittanceInput
     CommissionRemittanceReceipt:
-      type: object
-      additionalProperties: false
-      required: [storeId, operationId, clearanceKind, amountYer, currency, evidenceReference, state]
-      properties:
-        storeId: { $ref: '#/components/schemas/StoreId' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        clearanceKind: { type: string, enum: [VERIFIED_REMITTANCE, LAWFUL_OFFSET, REVERSAL] }
-        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        evidenceReference: { type: string, minLength: 4, maxLength: 128 }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/commission-receivables.yaml#/components/schemas/CommissionRemittanceReceipt
     CommissionRemittanceError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, REMITTANCE_CONFLICT, REMITTANCE_UNCONFIRMED] }
+      $ref: ./paths/commission-receivables.yaml#/components/schemas/CommissionRemittanceError
     BeneficiaryDestination:
-      type: object
-      additionalProperties: false
-      required: [destinationId, providerId, identifierType, receivingIdentifier, officialName, status]
-      properties:
-        destinationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        providerId: { type: string, pattern: '^[a-z0-9-]{2,64}$' }
-        identifierType: { type: string, enum: [PHONE, ACCOUNT, WALLET_ID] }
-        receivingIdentifier: { type: string, minLength: 4, maxLength: 128 }
-        officialName: { type: string, minLength: 2, maxLength: 160 }
-        status: { type: string, enum: [VERIFIED, REVOKED] }
+      $ref: ./paths/settlement.yaml#/components/schemas/BeneficiaryDestination
     BeneficiaryDestinationReadback:
-      type: object
-      additionalProperties: false
-      required: [actorId, beneficiaryRole, destination]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        beneficiaryRole: { type: string, enum: [merchant, captain] }
-        destination:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/BeneficiaryDestination' }
+      $ref: ./paths/settlement.yaml#/components/schemas/BeneficiaryDestinationReadback
     BeneficiaryDestinationInput:
-      type: object
-      additionalProperties: false
-      required: [operationId, providerId, identifierType, receivingIdentifier, officialName, status, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        providerId: { type: string, pattern: '^[a-z0-9-]{2,64}$' }
-        identifierType: { type: string, enum: [PHONE, ACCOUNT, WALLET_ID] }
-        receivingIdentifier: { type: string, minLength: 4, maxLength: 128 }
-        officialName: { type: string, minLength: 2, maxLength: 160 }
-        status: { type: string, enum: [VERIFIED, REVOKED] }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+      $ref: ./paths/settlement.yaml#/components/schemas/BeneficiaryDestinationInput
     BeneficiaryDestinationReceipt:
-      type: object
-      additionalProperties: false
-      required: [actorId, beneficiaryRole, destinationId, operationId, status, state]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        beneficiaryRole: { type: string, enum: [merchant, captain] }
-        destinationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        status: { type: string, enum: [VERIFIED, REVOKED] }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/settlement.yaml#/components/schemas/BeneficiaryDestinationReceipt
     BeneficiaryDestinationError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, DESTINATION_CONFLICT, DESTINATION_UNCONFIRMED] }
+      $ref: ./paths/settlement.yaml#/components/schemas/BeneficiaryDestinationError
     CaptainSettlementIntake:
-      type: object
-      additionalProperties: false
-      required: [intakeId, operationId, requestedAmountYer, currency, destinationId, intakeState]
-      properties:
-        intakeId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        destinationId:
-          oneOf:
-            - { type: 'null' }
-            - { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        intakeState: { type: string, enum: [FINANCE_REVIEW_REQUEST, READY_FOR_PAYOUT] }
+      $ref: ./paths/settlement.yaml#/components/schemas/CaptainSettlementIntake
     CaptainSettlementIntakeReadback:
-      type: object
-      additionalProperties: false
-      required: [actorId, intake]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        intake:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/CaptainSettlementIntake' }
+      $ref: ./paths/settlement.yaml#/components/schemas/CaptainSettlementIntakeReadback
     CaptainSettlementIntakeInput:
-      type: object
-      additionalProperties: false
-      required: [operationId, requestedAmountYer]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
+      $ref: ./paths/settlement.yaml#/components/schemas/CaptainSettlementIntakeInput
     CaptainSettlementIntakeReceipt:
-      type: object
-      additionalProperties: false
-      required: [actorId, intakeId, operationId, requestedAmountYer, currency, state]
-      properties:
-        actorId: { $ref: '#/components/schemas/IdentityActorId' }
-        intakeId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        requestedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/settlement.yaml#/components/schemas/CaptainSettlementIntakeReceipt
     SettlementIntakeError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, INTAKE_CONFLICT, INTAKE_UNCONFIRMED] }
+      $ref: ./paths/settlement.yaml#/components/schemas/SettlementIntakeError
     CustomerManualWithdrawalStatus:
-      type: object
-      additionalProperties: false
-      required: [withdrawalId, customerActorId, amountYer, currency, currentStage, statementReference]
-      properties:
-        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        currentStage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
-        statementReference:
-          oneOf:
-            - { type: 'null' }
-            - { type: string, minLength: 4, maxLength: 128 }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/CustomerManualWithdrawalStatus
     CustomerManualWithdrawalReadback:
-      type: object
-      additionalProperties: false
-      required: [withdrawalId, withdrawal]
-      properties:
-        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        withdrawal:
-          oneOf:
-            - { type: 'null' }
-            - { $ref: '#/components/schemas/CustomerManualWithdrawalStatus' }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/CustomerManualWithdrawalReadback
     CustomerManualWithdrawalEventInput:
-      type: object
-      additionalProperties: false
-      required: [operationId, stage, customerActorId, amountYer, statementReference, reason]
-      properties:
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        stage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        statementReference:
-          oneOf:
-            - { type: 'null' }
-            - { type: string, minLength: 4, maxLength: 128 }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/CustomerManualWithdrawalEventInput
     CustomerManualWithdrawalEventReceipt:
-      type: object
-      additionalProperties: false
-      required: [withdrawalId, stage, operationId, customerActorId, amountYer, currency, state]
-      properties:
-        withdrawalId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        stage: { type: string, enum: [REQUESTED, APPROVED_HELD, RECONCILED_COMPLETED, REJECTED] }
-        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        amountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/CustomerManualWithdrawalEventReceipt
     OrderRefundCompensationItem:
-      type: object
-      additionalProperties: false
-      required: [adjustmentId, orderId, orderLineId, customerActorId, originalLineAmountYer, compensatedAmountYer, currency]
-      properties:
-        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        originalLineAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/OrderRefundCompensationItem
     OrderRefundCompensationsReadback:
-      type: object
-      additionalProperties: false
-      required: [orderId, items]
-      properties:
-        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        items:
-          type: array
-          items: { $ref: '#/components/schemas/OrderRefundCompensationItem' }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/OrderRefundCompensationsReadback
     OrderRefundCompensationInput:
-      type: object
-      additionalProperties: false
-      required: [adjustmentId, orderLineId, customerActorId, originalLineAmountYer, compensatedAmountYer, reason]
-      properties:
-        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        originalLineAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        reason: { type: string, minLength: 1, maxLength: 300 }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/OrderRefundCompensationInput
     OrderRefundCompensationReceipt:
-      type: object
-      additionalProperties: false
-      required: [adjustmentId, orderId, orderLineId, customerActorId, compensatedAmountYer, currency, state]
-      properties:
-        adjustmentId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        orderId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        orderLineId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
-        customerActorId: { $ref: '#/components/schemas/IdentityActorId' }
-        compensatedAmountYer: { $ref: '#/components/schemas/PositiveInt64Yer' }
-        currency: { type: string, const: YER }
-        state: { type: string, enum: [RECORDED, REPLAYED] }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/OrderRefundCompensationReceipt
     WithdrawalCompensationError:
-      type: object
-      additionalProperties: false
-      required: [error]
-      properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, WITHDRAWAL_CONFLICT, WITHDRAWAL_UNCONFIRMED, COMPENSATION_CONFLICT, COMPENSATION_UNCONFIRMED] }
+      $ref: ./paths/withdrawals-and-refunds.yaml#/components/schemas/WithdrawalCompensationError
     Error:
       type: object
       additionalProperties: false
-      required: [error]
+      required: [ error ]
       properties:
-        error: { type: string, enum: [INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, OWNER_UNAVAILABLE] }
+        error: { type: string, enum: [ INVALID_REQUEST, UNAUTHORIZED, FORBIDDEN, METHOD_NOT_ALLOWED, OWNER_UNAVAILABLE ] }

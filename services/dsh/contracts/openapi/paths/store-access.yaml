@@ -48,11 +48,11 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [actorId, storeId, relation, ownerActorId]
+                required: [ actorId, storeId, relation, ownerActorId ]
                 properties:
                   actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
                   storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
-                  relation: { type: string, enum: [DIRECT, MARKETPLACE] }
+                  relation: { type: string, enum: [ DIRECT, MARKETPLACE ] }
                   ownerActorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
         '400':
           $ref: '../dsh.openapi.yaml#/components/responses/StoreInvalidChange'
@@ -173,7 +173,7 @@ paths:
             schema:
               type: object
               additionalProperties: false
-              required: [operationId, expectedVersion, name, description]
+              required: [ operationId, expectedVersion, name, description ]
               properties:
                 operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
                 expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
@@ -190,7 +190,7 @@ paths:
               schema:
                 type: object
                 additionalProperties: false
-                required: [profile, replay]
+                required: [ profile, replay ]
                 properties:
                   profile: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantStoreProfile' }
                   replay: { type: boolean }
@@ -199,3 +199,54 @@ paths:
         '403': { $ref: '../dsh.openapi.yaml#/components/responses/StoreForbidden' }
         '409': { $ref: '../dsh.openapi.yaml#/components/responses/StoreConflict' }
         '503': { $ref: '../dsh.openapi.yaml#/components/responses/StoreOperationalUnavailable' }
+components:
+  schemas:
+    MerchantStoreProfile:
+      type: object
+      additionalProperties: false
+      required: [ storeId, actorId, name, description, published, version ]
+      properties:
+        storeId: { $ref: '../dsh.openapi.yaml#/components/schemas/PublicId' }
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        name: { type: string, minLength: 1, maxLength: 120 }
+        description: { type: string, maxLength: 1000 }
+        published: { type: boolean }
+        version: { type: integer, minimum: 1, maximum: 9007199254740991 }
+    MerchantStoreStanding:
+      type: object
+      additionalProperties: false
+      required: [ actorId, stores ]
+      properties:
+        actorId: { $ref: '../dsh.openapi.yaml#/components/schemas/IdentityActorId' }
+        stores:
+          type: array
+          maxItems: 100
+          uniqueItems: true
+          description: Complete current owner projection; Store IDs are unique even across otherwise distinct rows. Reject the whole projection if any row is invalid.
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/MerchantOwnedStore' }
+    OperationalAvailabilityChange:
+      type: object
+      additionalProperties: false
+      required: [ operationId, expectedVersion, weekly, preparationMinutes, reason ]
+      properties:
+        operationId: { type: string, pattern: '^[A-Za-z0-9._-]{8,128}$' }
+        expectedVersion: { type: integer, minimum: 1, maximum: 9007199254740990 }
+        weekly:
+          type: array
+          items: { $ref: '../dsh.openapi.yaml#/components/schemas/OperationalWeeklyWindow' }
+        pausedUntil: { type: [ string, 'null' ], format: date-time }
+        preparationMinutes: { type: integer, minimum: 0, maximum: 1440 }
+        reason: { type: string, minLength: 1, maxLength: 300 }
+    OperationalAvailabilityResult:
+      type: object
+      additionalProperties: false
+      required: [ availability, replay ]
+      properties:
+        availability: { $ref: '../dsh.openapi.yaml#/components/schemas/OperationalAvailability' }
+        replay: { type: boolean }
+  responses:
+    StoreMissing:
+      description: Canonical Store record does not exist
+      content:
+        application/json:
+          schema: { $ref: '../dsh.openapi.yaml#/components/schemas/StoreOperationalError' }

@@ -379,13 +379,15 @@ function readOwnerContract(owner, base) {
 
   const normalized = JSON.stringify(Object.fromEntries(documents), (_key, value) => isObject(value)
     ? Object.fromEntries(Object.keys(value).sort(compare).map(key => [key, value[key]])) : value);
-  return { grants: owner === "identity" ? readGrantPolicy(main, documents) : [], rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
+  return { grants: owner === "identity" ? readGrantPolicy(main, documents, reference) : [], rows: rows.sort((a, b) => compare(a.id, b.id)), digest: createHash("sha256").update(normalized).digest("hex") };
 }
 
 // Identity owns purpose metadata. Independent method/path security floors
 // remain regression protections, not a second source of role or permission.
-function readGrantPolicy(main, documents) {
-  const parameter = main.components?.parameters?.BrowserOwnerOperation;
+function readGrantPolicy(main, documents, resolveReference) {
+  const declaration = main.components?.parameters?.BrowserOwnerOperation;
+  assert.deepEqual(declaration, { $ref: "./paths/browser-sessions.yaml#/components/parameters/BrowserOwnerOperation" }, "Missing canonical grant domain reference");
+  const { value: parameter } = resolveReference("identity.openapi.yaml", declaration.$ref);
   assert.ok(parameter?.name === "X-Bthwani-Owner-Operation" && parameter.in === "header" && parameter.required === true, "Missing canonical owner grant parameter");
   const reference = "../identity.openapi.yaml#/components/parameters/BrowserOwnerOperation";
   const paths = documents.get("paths/browser-sessions.yaml").paths;
