@@ -472,8 +472,7 @@ For ordinary source-only updates, follow the same native build, one-shot
 admission and service-scoped replacement sequence below. Use the existing
 configuration and verify the current serving image and dependencies; skip
 replacement for an identical healthy platform manifest. Keep the old serving
-container if building or admission fails. The removed PowerShell update
-wrapper is not required.
+container if building or admission fails.
 
 For a source-only update, or a deliberate separately authorized configuration or storage transition,
 apply the owner-specific native procedure to the exact authorized candidate.
