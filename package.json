@@ -9,7 +9,6 @@
     "pnpm": "12.15.0"
   },
   "scripts": {
-    "dev": "ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker",
     "check:workspace": "node tools/dev/verify-workspace.mjs",
     "check:coverage": "node tools/dev/run-coverage.mjs",
     "check:contracts": "node tools/dev/generate-openapi-operations.mjs --check && redocly lint --extends spec services/identity/contracts/openapi/identity.openapi.yaml services/dsh/contracts/openapi/dsh.openapi.yaml services/wlt/contracts/openapi/wlt.openapi.yaml",

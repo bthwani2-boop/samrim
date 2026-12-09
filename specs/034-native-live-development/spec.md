@@ -4,13 +4,13 @@ Scope: [environment issue #32](https://github.com/bthwani2-boop/bthwani-work-tra
 
 ## Intended behavior
 
-Native `docker compose watch` (`action: rebuild`) with BuildKit updates affected Go backend services (`identity`, `dsh`, `wlt`) from local source on Surface. Expo/Metro and Vite provide native application refresh, with independent SSH/ADB and Chrome access. Pre-replacement database admission and SQL-01 transitions remain separate from daily source saves.
+Native `docker compose watch` (`action: rebuild`) with BuildKit updates affected Go backend services (`identity`, `dsh`, `wlt`) from local source on Surface. Expo/Metro and Vite provide native application refresh, with independent OpenSSH/ADB and Chrome access and no root development launcher. Pre-replacement database admission and SQL-01 transitions remain separate from daily source saves.
 
 ## Acceptance scenarios
 
 1. Saving a Go backend source file triggers Compose Watch + BuildKit to rebuild and recreate only the affected service, reusing BuildKit cache and leaving unaffected services untouched.
 2. Saving an excluded file (`*_test.go`) or non-backend file does not trigger a container rebuild.
 3. A broken Go save fails the build cleanly without affecting other services; fixing the code and saving recovers the affected service to `healthy` automatically.
-4. Stopping `watch` and editing a service recovers cleanly via `docker compose up -d --build --no-deps <service>` or resuming `watch`.
+4. Stopping watch and editing a service recovers through the native scoped rebuild procedure before monitoring resumes; verify the missed change reaches the affected service.
 5. Container replacement preserves persistent PostgreSQL data (`bthwani-live_postgres-data`) and owner database admission (`verify-development-db`).
-6. Expo/Metro, Vite, SSH, ADB, and Chrome operate independently without waiting on Docker backend builds.
+6. Expo/Metro, Vite, OpenSSH, ADB, and Chrome operate independently without waiting on Docker backend builds; the root manifest has no development launcher and no consumer depends on one.

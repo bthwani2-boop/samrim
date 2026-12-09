@@ -158,14 +158,18 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The root `pnpm dev` command invokes native OpenSSH directly with the three
-loopback owner API forwards and strict host-key checking. Reuse an existing
-verified session; run the command only when the forwards are absent. It exits
-on forwarding failure, and KeepAlive detects a lost connection; resolve the
-cause before reconnecting. Do not kill or replace a conflicting listener.
-Automatic reconnect and platform reconciliation remain open. Verify actual
-forwarded owner health, origins and authorized requests. Docker administration
-uses the existing `bthwani-lenovo` context independently of SSH forwarding.
+Reuse the existing verified OpenSSH forwarding session. If all three
+loopback forwards are absent, start one native session from Surface:
+
+```powershell
+ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
+```
+
+OpenSSH detects forwarding failures and lost connections; it does not reconnect
+automatically. Resolve the cause before reconnecting. Do not kill or replace
+a conflicting listener. Verify forwarded owner health, origins and authorized
+requests. Docker administration uses the existing `bthwani-lenovo` context
+independently of API forwarding.
 
 ### Connected Android development device
 
@@ -439,7 +443,7 @@ docker --context bthwani-lenovo compose --env-file .env.live logs -f wlt
 docker --context bthwani-lenovo compose --env-file .env.live up -d --build --no-deps wlt
 ```
 
-Native SSH (`pnpm dev`), Expo/Metro, Vite, ADB, and Chrome operate independently of Docker backend builds. PostgreSQL and Mailpit retain their existing native restart policies. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
+Native OpenSSH, Expo/Metro, Vite, ADB, and Chrome operate independently of Docker backend builds. PostgreSQL and Mailpit retain their existing native restart policies. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
 
 For verified empty, authorized initial provisioning only, verify the live project and external volume identities, explicitly provision storage, and preview and start PostgreSQL alone:
 

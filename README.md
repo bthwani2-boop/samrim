@@ -4,17 +4,10 @@ BThwani is under progressive development. [AGENTS.md](AGENTS.md) is the executio
 
 ## Daily development
 
-From Surface, reuse the admitted SSH forwarding session or start it when absent:
-
-    pnpm dev
-
-This is the native SSH command in `package.json`, not a process manager. For
-Android mappings, Chrome and the on-demand Expo/Vite application commands,
-follow the [native connection procedure](infra/README.md#connection-boundaries).
-Compose owns the backend. Use `docker --context bthwani-lenovo compose --env-file .env.live watch`
-from `infra/` for automatic Go backend rebuilds, or see the [infrastructure runbook](infra/README.md#daily-operation)
-for explicit service updates and schema transitions.
-acceptance requirements, not provided by the SSH command.
+Use the [native infrastructure procedures](infra/README.md) on Surface:
+OpenSSH for API forwarding, Docker Compose for backend development, and the
+individual Expo/Vite application commands on demand. Each has an independent
+lifecycle; reuse existing healthy sessions and processes.
 
 ## Pinned toolchain and verification
 
