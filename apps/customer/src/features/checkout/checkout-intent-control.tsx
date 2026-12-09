@@ -1,9 +1,9 @@
 import type { CustomerCheckoutIntentReceipt, CustomerCheckoutReviewInput } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { useEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { PrivatePresentationScope } from "../access/private-presentation-scope";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import type { CheckoutIntentDirectoryState } from "./checkout-intent-operations";
 import { type CheckoutRecoveryState, createCheckoutIntentRecovery } from "./checkout-intent-recovery";
 import { listCheckoutIntents, readCheckoutIntent, recordCheckoutIntent } from "./checkout-intent-transport";

@@ -24,7 +24,7 @@ function memory() {
   const port = {
     read: async key => records.get(key) ?? null,
     write: async (key, value) => { records.set(key, value); },
-    lock: async (_key, _signal, action) => action(),
+    lock: async (_key, action, _signal) => action(),
     digest: async value => createHash("sha256").update(value).digest("hex"),
     randomUUID: () => operations.shift(),
   };

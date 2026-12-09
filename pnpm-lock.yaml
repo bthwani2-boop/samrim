@@ -735,16 +735,25 @@ importers:
       '@bthwani/http-json':
         specifier: workspace:*
         version: link:../http-json
+      '@bthwani/recovery-lock':
+        specifier: workspace:*
+        version: link:../recovery-lock
     devDependencies:
       '@types/react':
         specifier: 19.3.0
         version: 19.3.0
+      expo-crypto:
+        specifier: 58.0.9
+        version: 58.0.9(expo@58.1.1)
       expo-notifications:
         specifier: 58.1.11
         version: 58.1.11(expo@58.1.1)(react-native@0.88.1(@react-native/metro-config@0.88.1(supports-color@8.1.1))(@types/react@19.3.0)(react@19.3.0)(supports-color@8.1.1))(react@19.3.0)(supports-color@8.1.1)(typescript@7.0.2)
       expo-router:
         specifier: 58.0.34
         version: 58.0.34(5a7d3ef783bc451fe4412bd0676ae7eb)
+      expo-secure-store:
+        specifier: 58.0.3
+        version: 58.0.3(expo@58.1.1)
       react:
         specifier: 19.3.0
         version: 19.3.0

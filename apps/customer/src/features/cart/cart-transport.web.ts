@@ -1,8 +1,8 @@
 import { createBrowserCustomerCommerce, resolveDshBrowserOrigin } from "@bthwani/dsh";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import type { BrowserIdentitySession } from "@bthwani/identity";
 import { resolveIdentityBrowserOrigin } from "@bthwani/identity";
 import { readCustomerBrowserAdmission } from "../access/customer-session-transport.web.ts";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage.web.ts";
 import { createCartTransport } from "./cart-operations.ts";
 
 function owner(session: BrowserIdentitySession) {

@@ -5,7 +5,7 @@ export type MutationRecoveryPort = Readonly<{
   read: (key: string) => Promise<string | null>;
   write: (key: string, value: string) => Promise<void>;
   remove: (key: string) => Promise<void>;
-  lock: <T>(key: string, signal: AbortSignal, action: () => Promise<T>) => Promise<T>;
+  lock: <T>(key: string, action: () => Promise<T>, signal: AbortSignal) => Promise<T>;
   digest: (value: string) => Promise<string>;
   randomUUID: () => string;
 }>;
@@ -29,7 +29,7 @@ export async function withRecoveryJournal<T>(
   invalid: () => Error = () => new Error("MUTATION_RECOVERY_STORAGE_UNVERIFIED"),
 ): Promise<T> {
   check();
-  return port.lock(key, signal, () => withLockedRecoveryGeneration<string, T>({
+  return port.lock(key, () => withLockedRecoveryGeneration<string, T>({
     read: () => port.read(key),
     write: next => next === null ? port.remove(key) : port.write(key, next),
     capture: raw => raw,
@@ -37,7 +37,7 @@ export async function withRecoveryJournal<T>(
     check,
     changed: invalid,
     unconfirmed: invalid,
-  }, generation => action(Object.freeze({ original: generation.attempt, replace: generation.replace }))));
+  }, generation => action(Object.freeze({ original: generation.attempt, replace: generation.replace }))), signal);
 }
 
 type Interrupted = { kind: "unknown" | "unavailable" };

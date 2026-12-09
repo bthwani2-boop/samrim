@@ -21,7 +21,7 @@ function fixture(reject = async () => assert.fail("missing refusal fixture")) {
     read: async k => storage.get(k) ?? null,
     write: async (k, v) => { if (!badStorage) storage.set(k, v); },
     remove: async k => { if (!badRemove) storage.delete(k); },
-    lock: async (key, lifetime, run) => {
+    lock: async (key, run, lifetime) => {
       const result = (locks.get(key) ?? Promise.resolve()).then(() => { lifetime.throwIfAborted(); return run(); });
       locks.set(key, result.then(() => undefined, () => undefined));
       return result;

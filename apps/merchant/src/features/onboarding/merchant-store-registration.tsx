@@ -2,10 +2,10 @@ import type { MerchantRegistrationChoice, MerchantRegistrationOptions, MerchantS
 import { DshPublicError, type OperationAttempt, type PendingOperationAttempt, prepareMerchantStoreRegistration } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { createRadioGroup } from "@bthwani/expo-experience/radio-group";
+import { mobileRecoveryStorage as registrationPort } from "@bthwani/expo-experience/recovery-storage";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { Platform, Pressable, Text, TextInput, View } from "react-native";
 import { type MerchantActorVisit, type MerchantWorkspaceAccess, merchantActorVisit, merchantSessionRemaining, sameMerchantActorVisit } from "../access/entry-access";
-import { merchantCommandStorage as registrationPort } from "../mutation-recovery/command-storage";
 import { claimStoreRegistration, currentStoreRegistration, openStoreRegistrationRecovery, settleStoreRegistration } from "./store-registration-recovery";
 import { createMerchantStore, readMerchantStoreRegistrationOptions, readMerchantStoreRegistrationReceipt } from "./store-registration-transport";
 import StoreRelationChoice from "./store-relation-choice";

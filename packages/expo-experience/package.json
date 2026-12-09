@@ -13,12 +13,18 @@
     "./radio-group": "./src/radio-group.ts",
     "./notification-settings": "./src/notification-settings.tsx",
     "./notification-inbox-state": "./src/notification-inbox-state.ts",
-    "./notification-inbox": "./src/notification-inbox.tsx"
+    "./notification-inbox": "./src/notification-inbox.tsx",
+    "./recovery-storage": {
+      "browser": "./src/recovery-storage.web.ts",
+      "react-native": "./src/recovery-storage.native.ts",
+      "default": "./src/recovery-storage.web.ts"
+    }
   },
   "dependencies": {
     "@bthwani/design-system": "workspace:*",
     "@bthwani/device-readiness": "workspace:*",
-    "@bthwani/http-json": "workspace:*"
+    "@bthwani/http-json": "workspace:*",
+    "@bthwani/recovery-lock": "workspace:*"
   },
   "scripts": {
     "test": "node ../../tools/dev/run-coverage.mjs --project",
@@ -26,6 +32,8 @@
   },
   "devDependencies": {
     "@types/react": "19.3.0",
+    "expo-crypto": "58.0.9",
+    "expo-secure-store": "58.0.3",
     "expo-notifications": "58.1.11",
     "expo-router": "58.0.34",
     "react": "19.3.0",
@@ -33,6 +41,8 @@
     "typescript": "7.0.2"
   },
   "peerDependencies": {
+    "expo-crypto": "58.0.9",
+    "expo-secure-store": "58.0.3",
     "expo-notifications": "58.1.11",
     "expo-router": "58.0.34",
     "react": "19.3.0",

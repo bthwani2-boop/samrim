@@ -5,7 +5,7 @@ export function cartRecoveryFixture() {
     read: async key => storage.get(key) ?? null,
     write: async (key, value) => { storage.set(key, value); },
     remove: async key => { storage.delete(key); },
-    lock: async (key, signal, action) => {
+    lock: async (key, action, signal) => {
       const result = (locks.get(key) ?? Promise.resolve()).then(() => { signal.throwIfAborted(); return action(); });
       const tail = result.then(() => undefined, () => undefined);
       locks.set(key, tail);

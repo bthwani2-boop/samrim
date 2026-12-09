@@ -1,10 +1,10 @@
 import { type MerchantCatalogImportOutcome, type MerchantCatalogImportResult, validMerchantCatalogImportChange } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as merchantCommandStorage } from "@bthwani/expo-experience/recovery-storage";
 import { useLayoutEffect, useRef, useState } from "react";
 import { Pressable, Text, View } from "react-native";
 import type { MerchantStoreViewLifetime } from "../access/store-view-lifetime";
 import { withMerchantCommandJournal } from "../mutation-recovery/command-journal";
-import { merchantCommandStorage } from "../mutation-recovery/command-storage";
 import { type ImportAttempt, parseImportAttempt } from "./catalog-command-recovery";
 import { buildImportManifest, type previewCatalogCsv } from "./catalog-import-data";
 import { requestCatalogImport } from "./catalog-transport";

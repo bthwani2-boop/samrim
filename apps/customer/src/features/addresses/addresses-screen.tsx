@@ -1,4 +1,5 @@
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as customerRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { randomUUID } from "expo-crypto";
 import { Link, useLocalSearchParams } from "expo-router";
 import { useCallback, useRef, useState } from "react";
@@ -9,7 +10,6 @@ import type { PrivatePresentationScope } from "../access/private-presentation-sc
 import { usePrivatePresentation } from "../access/use-private-presentation";
 import { serviceCityLabel } from "../location/service-city-label";
 import ServiceCityScope from "../location/service-city-scope";
-import { customerRecoveryStorage } from "../mutation-recovery/recovery-storage";
 import AddressEditor from "./address-editor";
 import { parseDraftCoordinates } from "./address-location-selection";
 import { addressUnavailable, settledAddressRejection } from "./address-operations";

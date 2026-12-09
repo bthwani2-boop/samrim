@@ -38,7 +38,7 @@ function browser(t, nativeLocks) {
   const oldWindow = Object.getOwnPropertyDescriptor(globalThis, "window");
   const oldLocation = Object.getOwnPropertyDescriptor(globalThis, "location");
   const oldNavigator = Object.getOwnPropertyDescriptor(globalThis, "navigator");
-  const locks = nativeLocks ?? { request: (key, options, run) => port.lock(key, options.signal, run) };
+  const locks = nativeLocks ?? { request: (key, options, run) => port.lock(key, run, options.signal) };
   Object.defineProperty(globalThis, "navigator", { configurable: true, value: { locks } });
   Object.defineProperty(globalThis, "window", { configurable: true, value: {
     localStorage: { getItem: key => storage.get(key) ?? null, setItem: (key, value) => storage.set(key, value), removeItem: key => storage.delete(key) },

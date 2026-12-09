@@ -65,6 +65,17 @@ export async function withBrowserRecoveryLock<T>(key: string, signal: AbortSigna
   });
 }
 
+/** Technical storage transport; application owners retain journal identity,
+ * admission, settlement and the required cancellation lifetime. */
+export type RecoveryStorage = Readonly<{
+  read: (key: string) => Promise<string | null>;
+  write: (key: string, raw: string | null) => Promise<void>;
+  remove: (key: string) => Promise<void>;
+  digest: (value: string) => Promise<string>;
+  randomUUID: () => string;
+  lock: <T>(key: string, action: () => Promise<T>, signal?: AbortSignal) => Promise<T>;
+}>;
+
 /** Native browser storage and cryptography for durable command recovery.
  * Callers retain their own namespaces, lock lifetime and domain settlement.
  * Errors propagate; no fallback storage, digest or generated identity. */

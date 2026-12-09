@@ -24,7 +24,7 @@ function fixture() {
       if (failure) throw Error("storage failed");
       saved.set(key, value);
     },
-    lock: async (key, lifetime, run) => {
+    lock: async (key, run, lifetime) => {
       const result = (locks.get(key) ?? Promise.resolve()).then(() => { lifetime.throwIfAborted(); return run(); });
       locks.set(key, result.then(() => undefined, () => undefined));
       return result;

@@ -10,7 +10,7 @@ function fixture() {
     read: async () => value,
     write: async (_key, next) => { writes.push(next); value = next; },
     remove: async () => { writes.push(null); value = null; },
-    lock: (_key, signal, action) => {
+    lock: (_key, action, signal) => {
       const result = tail.then(() => { signal.throwIfAborted(); return action(); });
       tail = result.then(() => undefined, () => undefined);
       return result;
@@ -110,7 +110,7 @@ test("native Customer queued cancellation returns before a held journal settles"
     read: async () => { reads++; return raw; },
     write: async (_key, value) => { raw = value; },
     remove: async () => { raw = null; },
-    lock: (key, signal, action) => withNativeRecoveryLock("android", key, signal, action),
+    lock: (key, action, signal) => withNativeRecoveryLock("android", key, signal, action),
   };
   const held = withRecoveryJournal(port, key, live(), () => {}, async journal => {
     await journal.replace("pending");

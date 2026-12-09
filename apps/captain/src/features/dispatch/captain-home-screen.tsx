@@ -1,6 +1,7 @@
 import { bindRouteFocus } from "@bthwani/device-readiness/route-foreground";
 import type { CaptainStanding } from "@bthwani/dsh";
 import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
+import { mobileRecoveryStorage as captainDispatchRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { identitySessionClock } from "@bthwani/identity";
 import { useFocusEffect } from "expo-router";
 import { type ReactNode, useCallback, useState, useSyncExternalStore } from "react";
@@ -9,7 +10,6 @@ import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
 import { createCaptainDispatchAccess } from "./dispatch-access";
-import { captainDispatchRecoveryStorage } from "./dispatch-recovery-storage";
 import { createCaptainDispatchClient } from "./dispatch-transport";
 
 function CaptainDispatchOffers({
