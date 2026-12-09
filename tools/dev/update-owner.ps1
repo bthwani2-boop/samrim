@@ -15,72 +15,51 @@ function Get-ComposeArguments {
     '--env-file'; 'infra/.env.live'; '-f'; 'infra/compose.yaml'
 }
 
-function Get-ComposeObservation($Rows, [string]$Directory) {
-    $required = @('postgres','identity','dsh','wlt')
-    $optional = @('mailpit','payment-mock')
-    $rows = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
-    foreach ($row in $rows) {
-        if ($row.Project -cne 'bthwani-live' -or $row.Service -cnotin ($required + $optional) -or
-            $row.Name -cne "bthwani-live-$($row.Service)-1" -or
-            "com.docker.compose.project.working_dir=$Directory" -notin ($row.Labels -split ',') -or
-            'com.docker.compose.oneoff=False' -notin ($row.Labels -split ',') -or
-            @($rows | Where-Object Service -ceq $row.Service).Count -ne 1) {
-            return 'conflicting native Compose inventory'
-        }
-    }
-    $states = foreach ($service in ($required + $optional)) {
-        $row = $rows | Where-Object Service -ceq $service
-        $state = if (!$row) {
-            if ($service -cin $required) { 'missing; explicit owner procedure required' } else { 'not provisioned' }
-        } elseif ($row.State -eq 'running' -and $row.Health -eq 'healthy') { 'healthy' }
-        elseif ($row.State -eq 'running' -and $row.Health -eq 'starting') { 'starting' }
-        elseif ($row.State -eq 'running' -and !$row.Health -and $service -cin $optional) { 'running' }
-        elseif ($row.State -eq 'restarting') { 'restarting; explicit diagnosis required' }
-        elseif ($row.State -eq 'exited') { "exited ($($row.ExitCode)); explicit owner procedure required" }
-        else { 'not ready; explicit diagnosis required' }
-        "$service=$state"
-    }
-    return ($states -join '; ')
-}
-
+# The native Compose configuration hash inventory owns service membership.
 function Get-ComposeConfigHashes([string]$Output) {
     $hashes = @{}
     foreach ($line in ($Output -split '\r?\n' | Where-Object { $_.Trim() })) {
-        if ($line -cnotmatch '^([a-z-]+)\s+([a-f0-9]{64})$' -or $hashes.ContainsKey($Matches[1])) {
+        if ($line -cnotmatch '^([a-z][a-z0-9-]*)\s+([a-f0-9]{64})$' -or $hashes.ContainsKey($Matches[1])) {
             throw 'Invalid native Compose configuration hash inventory'
         }
         $hashes[$Matches[1]] = $Matches[2]
     }
-    if (@('postgres','identity','dsh','wlt','mailpit','payment-mock' | Where-Object { !$hashes.ContainsKey($_) }).Count -or $hashes.Count -ne 6) {
-        throw 'Incomplete native Compose configuration hash inventory'
-    }
+    if (!$hashes.Count) { throw 'Empty native Compose configuration hash inventory' }
     return $hashes
 }
 
-function Test-ComposeRowHash($Row, $Hashes) {
-    return $Row -and $Hashes.ContainsKey($Row.Service) -and
-        "com.docker.compose.config-hash=$($Hashes[$Row.Service])" -cin ($Row.Labels -split ',')
+function Get-CanonicalComposeInventory($Rows, $Hashes, [string]$Directory) {
+    $inventory = @{}
+    foreach ($row in $Rows) {
+        $labels = @($row.Labels -split ',')
+        $oneoff = @($labels | Where-Object { $_ -clike 'com.docker.compose.oneoff=*' })
+        if ($row.Project -cne 'bthwani-live' -or !$Hashes.ContainsKey($row.Service) -or
+            "com.docker.compose.project.working_dir=$Directory" -cnotin $labels -or
+            $oneoff.Count -ne 1 -or $oneoff[0] -cnotin 'com.docker.compose.oneoff=True','com.docker.compose.oneoff=False') {
+            throw 'Conflicting native Compose inventory'
+        }
+        if ($oneoff[0] -ceq 'com.docker.compose.oneoff=True') { continue }
+        if ($row.Name -cne "bthwani-live-$($row.Service)-1" -or $inventory.ContainsKey($row.Service) -or
+            $row.ID -cnotmatch '^[a-f0-9]{64}$') {
+            throw 'Conflicting native Compose inventory'
+        }
+        $inventory[$row.Service] = $row
+    }
+    return $inventory
 }
 
-function Test-NativeComposeMutation($Processes) {
+# Recognize actual conflicting backend writers without a scheduler lifecycle.
+function Test-ConflictingOwnerWriter($Processes) {
     return @($Processes | Where-Object {
-        $_.Name -in 'docker.exe','docker-compose.exe' -and
-        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
-        $_.CommandLine -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create|run|update)(?:\s|$)'
-    }).Count -gt 0
-}
-
-function Test-ComposeWatchConflict($Processes) {
-    return @($Processes | Where-Object {
-        $_.Name -in 'docker.exe','docker-compose.exe' -and
-        $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
-        $_.CommandLine -match '(?:^|\s)(?:watch|--watch)(?:\s|$)'
-    }).Count -gt 0
-}
-
-function Test-OwnerUpdateInFlight($Processes) {
-    return @($Processes | Where-Object {
-        $_.Name -ieq 'pwsh.exe' -and $_.CommandLine -match '(?i)tools[\\/]dev[\\/]update-owner\.ps1'
+        $command = [string]$_.CommandLine
+        if ($_.Name -in 'docker.exe','docker-compose.exe') {
+            $command -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and
+                $command -match '(?:^|\s)(?:up|start|stop|down|build|restart|rm|create|run|update|watch|--watch)(?:\s|$)'
+        } elseif ($_.Name -ieq 'pwsh.exe') {
+            $command -match '(?i)tools[\\/]dev[\\/]update-owner\.ps1'
+        } elseif ($_.Name -ieq 'tilt.exe') {
+            $command -match '(?i)samrim[\\/]infra[\\/]'
+        }
     }).Count -gt 0
 }
 
@@ -115,26 +94,23 @@ function Read-ScopedOwnerContract([string]$Name) {
 }
 
 function Get-ScopedOwnerAdmission([string]$Name, $Rows, $Hashes, [string]$Directory, $Contract) {
-    if ((Get-ComposeObservation $Rows $Directory) -eq 'conflicting native Compose inventory') {
-        throw 'Conflicting native Compose inventory'
-    }
-    $regular = @($Rows | Where-Object { 'com.docker.compose.oneoff=True' -notin ($_.Labels -split ',') })
+    $inventory = Get-CanonicalComposeInventory $Rows $Hashes $Directory
     $admitted = @{}
     foreach ($key in (@($Contract.Dependencies) + @($Name))) {
-        $row = @($regular | Where-Object Service -ceq $key)
-        if ($row.Count -ne 1 -or !(Test-ComposeRowHash $row[0] $Hashes) -or
-            $row[0].ID -cnotmatch '^[a-f0-9]{64}$') {
+        $row = $inventory[$key]
+        if (!$row -or !$Hashes.ContainsKey($key) -or
+            "com.docker.compose.config-hash=$($Hashes[$key])" -cnotin ($row.Labels -split ',')) {
             throw "Missing or configuration-diverged existing service: $key"
         }
         if ($key -cne $Name) {
-            if ($row[0].State -cne 'running' -or $row[0].Health -cne 'healthy') {
+            if ($row.State -cne 'running' -or $row.Health -cne 'healthy') {
                 throw "Dependency not healthy: $key"
             }
-        } elseif ($row[0].State -cnotin 'running','exited' -or
-            ($row[0].State -ceq 'running' -and $row[0].Health -cne 'healthy')) {
+        } elseif ($row.State -cnotin 'running','exited' -or
+            ($row.State -ceq 'running' -and $row.Health -cne 'healthy')) {
             throw "Target not in an admitted update state: $key"
         }
-        $admitted[$key] = $row[0]
+        $admitted[$key] = $row
     }
     return $admitted
 }
@@ -178,9 +154,7 @@ function Assert-ScopedOwnerUnchanged($Before, $After) {
 # Coordinate the actual shared Compose writer, never the application/transport session.
 function Assert-ScopedOwnerWriter([string]$Name) {
     $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop | Where-Object ProcessId -ne $PID)
-    if ((Test-ComposeWatchConflict $processes) -or (Test-NativeComposeMutation $processes) -or
-        (Test-OwnerUpdateInFlight $processes) -or
-        @($processes | Where-Object { $_.Name -ieq 'tilt.exe' -and $_.CommandLine -match 'samrim[\\/]infra[\\/]' }).Count) {
+    if (Test-ConflictingOwnerWriter $processes) {
         throw 'Conflicting live writer; coordinate the actual owner handoff'
     }
 }

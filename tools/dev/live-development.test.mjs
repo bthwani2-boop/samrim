@@ -128,18 +128,49 @@ test("native SSH recovers a confirmed silent exit but not denial or unknown star
   `);
   assert.deepEqual(result,{foreignConfirmed:false,confirmed:true,conflictStarts:0,restarted:1,startupBlocked:true,deniedBlocked:true,dispositions:["recover","unclassified","recover","denied","unclassified"]});
 });
-test("Compose observation reports independent owner failure, rejects conflicts and never proposes starts", () => {
-  const result = runPowerShell(String.raw`. (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity; $dir='D:\samrim\infra'; $rows=@(foreach($s in 'postgres','identity','dsh','wlt','mailpit'){[pscustomobject]@{Project='bthwani-live';Service=$s;Name="bthwani-live-$s-1";Labels="com.docker.compose.oneoff=False,com.docker.compose.project.working_dir=$dir";State='running';Health='healthy';ExitCode=0}}); $states=@(Get-ComposeObservation $rows $dir); $rows[3].State='restarting';$rows[3].Health='';$states+=Get-ComposeObservation $rows $dir; $rows[3].State='exited';$rows[3].ExitCode=1;$states+=Get-ComposeObservation $rows $dir; $rows[3].ExitCode=0;$states+=Get-ComposeObservation $rows $dir; $states+=Get-ComposeObservation @($rows|Where-Object Service -ne 'wlt') $dir; $states+=Get-ComposeObservation ($rows+@($rows[0])) $dir; $states+=Get-ComposeObservation $rows 'C:\foreign'; ConvertTo-Json -InputObject $states -Compress`);
-  const prefix = "postgres=healthy; identity=healthy; dsh=healthy; wlt=";
-  const suffix = "; mailpit=healthy; payment-mock=not provisioned";
-  assert.deepEqual(result, [
-    prefix + "healthy" + suffix,
-    prefix + "restarting; explicit diagnosis required" + suffix,
-    prefix + "exited (1); explicit owner procedure required" + suffix,
-    prefix + "exited (0); explicit owner procedure required" + suffix,
-    prefix + "missing; explicit owner procedure required" + suffix,
-    "conflicting native Compose inventory", "conflicting native Compose inventory",
-  ]);
+test("native Compose inventory is the sole service membership source; foreign and ambiguous resources fail closed", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    $hash='a'*64; $dir=Join-Path $root 'infra'
+    $native=Get-ComposeConfigHashes ("identity $hash"+[char]10+"future-owner $hash")
+    function Row($service,$oneoff='False'){
+      [pscustomobject]@{Project='bthwani-live';Service=$service;Name="bthwani-live-$service-1";ID=('b'*64);State='running';Health='healthy';Labels="com.docker.compose.oneoff=$oneoff,com.docker.compose.project.working_dir=$dir,com.docker.compose.config-hash=$hash"}
+    }
+    $id=Row identity; $future=Row 'future-owner'; $probe=Row identity 'True';$probe.Name='bthwani-live-identity-run-fixture'
+    function Reject($rows,$hashes=$native,$directory=$dir){try{Get-CanonicalComposeInventory $rows $hashes $directory|Out-Null;$false}catch{$true}}
+    function BadHash($raw){try{Get-ComposeConfigHashes $raw|Out-Null;$false}catch{$true}}
+    $keys=@((Get-CanonicalComposeInventory @($id,$future,$probe) $native $dir).Keys|Sort-Object)
+    $duplicate=Reject @($id,$id)
+    $unknown=Reject @($id,(Row alien))
+    $foreign=Reject @($id) $native 'C:\foreign'
+    $name=Row identity;$name.Name='foreign-name';$wrongName=Reject @($name)
+    $project=Row identity;$project.Project='foreign';$wrongProject=Reject @($project)
+    $flag=Row identity 'unknown';$wrongFlag=Reject @($flag)
+    $flag=Row identity;$flag.Labels+=',com.docker.compose.oneoff=True';$ambiguousFlag=Reject @($flag)
+    $short=Row identity;$short.ID='abc';$shortId=Reject @($short)
+    [pscustomobject]@{keys=$keys;duplicate=$duplicate;unknown=$unknown;foreign=$foreign;wrongName=$wrongName;wrongProject=$wrongProject;wrongFlag=$wrongFlag;ambiguousFlag=$ambiguousFlag;shortId=$shortId;empty=(BadHash '');badHash=(BadHash 'identity abc');duplicateHash=(BadHash ("identity $hash"+[char]10+"identity $hash"))}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{keys:["future-owner","identity"],duplicate:true,unknown:true,foreign:true,wrongName:true,wrongProject:true,wrongFlag:true,ambiguousFlag:true,shortId:true,empty:true,badHash:true,duplicateHash:true});
+});
+
+test("the independent backend writer check rejects native mutations and retired or competing writers, not connection sessions", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    function Proc($name,$command){[pscustomobject]@{Name=$name;CommandLine=$command}}
+    $commands=@(
+      (Proc 'docker.exe' 'docker compose -p bthwani-live build identity'),
+      (Proc 'docker-compose.exe' 'docker compose -p bthwani-live watch'),
+      (Proc 'docker.exe' 'docker compose -p bthwani-live up --watch'),
+      (Proc 'pwsh.exe' 'pwsh -File tools/dev/update-owner.ps1 -Service wlt'),
+      (Proc 'tilt.exe' 'tilt up --file D:\samrim\infra\Tiltfile'),
+      (Proc 'docker.exe' 'docker compose -p bthwani-live ps'),
+      (Proc 'docker.exe' 'docker compose -p unrelated build app'),
+      (Proc 'pwsh.exe' 'pwsh -File tools/dev/live-development.ps1'),
+      (Proc 'ssh.exe' 'ssh -NT bthwani-docker')
+    )
+    ConvertTo-Json -InputObject @(foreach($row in $commands){Test-ConflictingOwnerWriter @($row)}) -Compress
+  `);
+  assert.deepEqual(result,[true,true,true,true,true,false,false,false,false]);
 });
 
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
