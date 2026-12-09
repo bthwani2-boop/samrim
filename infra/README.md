@@ -500,7 +500,27 @@ temporary one-shot containers, with the same configuration and restricted
 serving credentials, no published ports, no dependencies started and automatic
 one-shot cleanup. These checks do not perform bootstrap or business writes.
 
-For WLT, for example, after confirming authority and the above preconditions:
+For a source-only reconciliation with the existing configuration unchanged,
+use the single scoped source-update command after coordinating and pausing
+the shared live-development writer:
+
+    pwsh -NoProfile -File tools/dev/update-owner.ps1 -Service wlt
+
+The command supports identity, dsh, wlt and the already provisioned
+payment-mock. Add -Inspect to read existing container, dependency and
+platform-manifest admission without mutation. For an update, the command
+uses native Compose BuildKit, skips replacement when the current platform
+manifest is identical, admits a changed candidate through the existing owner
+database verification or isolated Payment Mock smoke, and checks the exact
+candidate and existing resource identity before scoped replacement. It
+refuses absent resources, configuration drift, conflicting writers and
+unhealthy dependencies. It does not automate protected transitions or run a
+second watcher.
+
+For a deliberate, separately authorized configuration or storage transition,
+apply the owner-specific native procedure to the exact authorized candidate
+instead of the source-only command. For WLT, for example, after confirming
+authority and the above preconditions:
 
 ```powershell
 docker @live build wlt

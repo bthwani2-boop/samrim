@@ -357,3 +357,77 @@ test("native Android bridge has a shared deadline and never publishes failed or 
   assert.ok(result.elapsed < 7000, `hung client blocked for ${result.elapsed} ms`);
   assert.deepEqual(result.exhausted, { Success: false, Lines: [] });
 });
+
+test("scoped owner source admission rejects missing, drifted, unhealthy and ambiguous resources", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    $dir=Join-Path $root 'infra';$hash='a'*64
+    $hashes=@{}; $rows=@()
+    foreach($name in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){
+      $hashes[$name]=$hash
+      $rows+=[pscustomobject]@{Project='bthwani-live';Service=$name;Name="bthwani-live-$name-1";ID=('b'*64);State='running';Health='healthy';Labels="com.docker.compose.oneoff=False,com.docker.compose.config-hash=$hash,com.docker.compose.project.working_dir=$dir"}
+    }
+    function Reject($name,$inputRows){try{Get-ScopedOwnerAdmission $name $inputRows $hashes $dir|Out-Null;$false}catch{$true}}
+    $scopes=@(foreach($name in 'identity','dsh','wlt','payment-mock'){(@((Get-ScopedOwnerAdmission $name $rows $hashes $dir).Keys|Sort-Object) -join ',')})
+    $missing=Reject 'wlt' @($rows|Where-Object Service -ne 'wlt')
+    $optional=Reject 'payment-mock' @($rows|Where-Object Service -ne 'payment-mock')
+    $rows[1].Health='unhealthy';$unhealthy=Reject 'dsh' $rows;$independent=!(Reject 'payment-mock' $rows)
+    $rows[1].Health='healthy';$rows[2].Labels=$rows[2].Labels.Replace($hash,('c'*64));$drift=Reject 'wlt' $rows
+    $rows[2].Labels=$rows[2].Labels.Replace(('c'*64),$hash)
+    $ambiguous=Reject 'identity' ($rows+@($rows[1]))
+    $rows[1].ID='b'*12;$short=Reject 'identity' $rows;$rows[1].ID='b'*64
+    $rows[1].State='exited';$rows[1].Health='';$refused=!(Reject 'identity' $rows);$blockedDependency=Reject 'dsh' $rows
+    [pscustomobject]@{scopes=$scopes;missing=$missing;optional=$optional;unhealthy=$unhealthy;independent=$independent;drift=$drift;ambiguous=$ambiguous;short=$short;refused=$refused;blockedDependency=$blockedDependency}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{scopes:["identity,postgres","dsh,identity,postgres","dsh,identity,postgres,wlt","payment-mock"],missing:true,optional:true,unhealthy:true,independent:true,drift:true,ambiguous:true,short:true,refused:true,blockedDependency:true});
+});
+
+test("scoped owner update builds and admits before replacing, preserving unchanged or refused candidates", () => {
+  const result = runPowerShell(String.raw`
+    . (Join-Path $root 'tools/dev/update-owner.ps1') -Service identity
+    function Read-ScopedOwnerAdmission($name) {
+      $script:reads++
+      $id=if($script:replaced -or ($script:scenario -eq 'inventory' -and $script:reads -gt 1)){'c'*64}else{'b'*64}
+      $state=if($script:scenario -eq 'refused'){'exited'}else{'running'}
+      @{identity=[pscustomobject]@{ID=$id;State=$state;Health=$(if($state -eq 'running'){'healthy'}else{''});Labels='canonical'};
+        postgres=[pscustomobject]@{ID=('a'*64);State='running';Health='healthy';Labels='canonical'}}
+    }
+    function Read-ScopedOwnerManifest($reference,[switch]$Image) {
+      $old='sha256:'+('d'*64);$new='sha256:'+('e'*64)
+      if(!$Image){if($script:replaced){return $new};return $old}
+      $script:images++
+      if($script:scenario -in 'same','refused'){return $old}
+      if($script:scenario -eq 'candidate' -and $script:images -gt 1){return 'sha256:'+('f'*64)}
+      return $new
+    }
+    function Assert-ScopedOwnerWriter {
+      if($script:scenario -eq 'conflict'){throw 'conflicting writer'}
+    }
+    function Invoke-OwnerCompose([string[]]$Arguments) {
+      $script:calls+=($Arguments -join ' ')
+      if($Arguments[0] -eq 'build' -and $script:scenario -eq 'build'){throw 'failed build'}
+      if($Arguments[0] -eq 'run' -and $script:scenario -eq 'admission'){throw 'failed admission'}
+      if($Arguments[0] -eq 'up'){$script:replaced=$true}
+    }
+    $rows=@()
+    foreach($scenario in 'same','refused','build','admission','candidate','inventory','conflict','success','inspect'){
+      $script:scenario=$scenario;$script:calls=@();$script:images=0;$script:reads=0;$script:replaced=$false
+      $ok=$true
+      try{Invoke-ScopedOwnerUpdate identity -InspectOnly:($scenario -eq 'inspect') 6>$null|Out-Null}catch{$ok=$false}
+      $rows+=[pscustomobject]@{name=$scenario;ok=$ok;calls=@($script:calls)}
+    }
+    ConvertTo-Json -InputObject $rows -Depth 4 -Compress
+  `);
+  const build="build identity", admit="run --rm --no-deps --pull never -T identity verify-development-db", up="up -d --no-build --no-deps --pull never --wait identity";
+  assert.deepEqual(result,[
+    {name:"same",ok:true,calls:[build]},
+    {name:"refused",ok:false,calls:[build]},
+    {name:"build",ok:false,calls:[build]},
+    {name:"admission",ok:false,calls:[build,admit]},
+    {name:"candidate",ok:false,calls:[build,admit]},
+    {name:"inventory",ok:false,calls:[build,admit]},
+    {name:"conflict",ok:false,calls:[]},
+    {name:"success",ok:true,calls:[build,admit,up]},
+    {name:"inspect",ok:true,calls:[]},
+  ]);
+});
