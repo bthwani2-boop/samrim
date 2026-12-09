@@ -36,7 +36,7 @@ resume their existing containers when its engine returns. Mailpit and Payment
 Mock remain opt-in for initial creation. Identity, DSH and WLT use
 `restart: "no"` to keep rejected database admission visible and avoid retry
 loops. After the engine returns, confirm the dependencies are healthy and use
-the [scoped owner admission procedure](#schema-aware-native-owner-update) for
+the [explicit transition procedure](#explicit-schema-configuration-and-protected-transitions) for
 each stopped owner. Compose dependency conditions order explicit Compose
 startup. Verify recovery with the running image, health and owner readback.
 The Lenovo Windows sign-in lifecycle must bring Docker Desktop up before any
@@ -428,7 +428,8 @@ From Surface (`infra/`), use PowerShell 7 and native Docker Compose:
 
 ```powershell
 # Automatic Go backend rebuilds on source save (Compose Watch + BuildKit):
-docker --context bthwani-lenovo compose --env-file .env.live watch
+# Use --no-up when containers are already running; --prune=false retains previous images.
+docker --context bthwani-lenovo compose --env-file .env.live watch --no-up --prune=false
 
 # Status and logs:
 docker --context bthwani-lenovo compose --env-file .env.live ps
@@ -440,87 +441,34 @@ docker --context bthwani-lenovo compose --env-file .env.live up -d --build --no-
 
 Native SSH (`pnpm dev`), Expo/Metro, Vite, ADB, and Chrome operate independently of Docker backend builds. PostgreSQL and Mailpit retain their existing native restart policies. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
 
-For verified empty, authorized initial provisioning only, resolve all
-profiles in memory without printing credentials, verify the live project
-and external volume identities, explicitly provision storage, and preview
-and start PostgreSQL alone:
+For verified empty, authorized initial provisioning only, verify the live project and external volume identities, explicitly provision storage, and preview and start PostgreSQL alone:
 
 ```powershell
-docker @live --dry-run up -d --no-build --no-deps --pull never postgres
-docker @live up -d --no-build --no-deps --pull never --wait postgres
+docker --context bthwani-lenovo compose --env-file .env.live --dry-run up -d --no-build --no-deps --pull never postgres
+docker --context bthwani-lenovo compose --env-file .env.live up -d --no-build --no-deps --pull never --wait postgres
 ```
 
-These commands do not provision owner databases or TLS. Follow the fresh
-owner lifecycle above. Use peer-authenticated PostgreSQL administration as
-OS user postgres; SCRAM-SHA-256 protects TCP. Never change storage or replay
-a baseline to recover an existing service.
+These commands do not provision owner databases or TLS. Follow the fresh owner lifecycle above. Use peer-authenticated PostgreSQL administration as OS user postgres; SCRAM-SHA-256 protects TCP. Never change storage or replay a baseline to recover an existing service.
 
-### Schema-aware native owner update
+### Explicit schema, configuration, and protected transitions
 
-For daily Go source edits, use `docker --context bthwani-lenovo compose --env-file .env.live watch` (`action: rebuild` + BuildKit). Temporary interruption during a broken save in isolated synthetic development is expected; fixing the code and saving recovers natively.
+Daily Go source changes use native `docker compose watch` (`action: rebuild` + BuildKit) directly; temporary interruption during a broken save in isolated synthetic development is expected and recovers on the next valid save.
 
-Use the explicit scoped procedure below only for schema/configuration transitions, acceptance checks, or protected shared serving updates:
-
-One executor holds the affected owner image/configuration/database transition
-and coordinates conflicting writers. Verify the approved context, effective
-private configuration (without printing secrets), storage identities, required
-healthy dependencies and actual existing container/image. Rebuild only when
-effective image inputs changed, and preserve the previous image identity for
-authorized recovery. Use the existing original owner admission commands in
-temporary one-shot containers, with the same configuration and restricted
-serving credentials, no published ports, no dependencies started and automatic
-one-shot cleanup. These checks do not perform bootstrap or business writes.
-
-For ordinary source-only updates, follow the same native build, one-shot
-admission and service-scoped replacement sequence below. Use the existing
-configuration and verify the current serving image and dependencies; skip
-replacement for an identical healthy platform manifest. Keep the old serving
-container if building or admission fails.
-
-For a source-only update, or a deliberate separately authorized configuration or storage transition,
-apply the owner-specific native procedure to the exact authorized candidate.
-For WLT, for example, after confirming
-authority and the above preconditions:
+Reserve the explicit owner admission and scoped replacement commands below for deliberate schema/configuration transitions, acceptance checks, or protected shared serving updates:
 
 ```powershell
-docker @live build wlt
-if ($LASTEXITCODE -ne 0) { throw 'WLT build failed; existing container retained' }
-$candidate = docker --context bthwani-lenovo image inspect bthwani/wlt:live --format '{{.Id}}'
-if ($LASTEXITCODE -ne 0 -or $candidate -cnotmatch '^sha256:[a-f0-9]{64}$') { throw 'Unverified WLT image' }
-docker @live run --rm --no-deps --pull never -T wlt verify-development-db
-if ($LASTEXITCODE -ne 0) { throw 'WLT database admission failed; no replacement' }
-# Confirm the same image/configuration and owner handoff before replacement.
-$admitted = docker --context bthwani-lenovo image inspect bthwani/wlt:live --format '{{.Id}}'
-if ($LASTEXITCODE -ne 0 -or $admitted -cne $candidate) { throw 'WLT candidate changed' }
-docker @live up -d --no-build --no-deps --pull never --wait wlt
-if ($LASTEXITCODE -ne 0) { throw 'WLT serving failed; diagnose without retries' }
+# WLT (or `identity verify-development-db` / `dsh -mode verify-development-db`):
+docker --context bthwani-lenovo compose --env-file .env.live run --rm --no-deps --pull never -T wlt verify-development-db
+docker --context bthwani-lenovo compose --env-file .env.live up -d --no-build --no-deps --pull never --wait wlt
 ```
 
-Use `identity verify-development-db` or `dsh -mode verify-development-db` as
-the service and arguments in the corresponding native one-shot command; apply
-the same image/configuration and writer checks to those owners. When image
-inputs did not change, omit the build; use the admitted existing image. A
-database admission check is necessary, not complete acceptance of every route:
-prove affected schema, grants, contracts and business operations as required
-by SQL-01 before replacing an owner. Incompatible storage remains a separate
-authorized transition; preserve the existing service until compatibility and
-safe recovery are proven. Do not replay a baseline or start an older image
-against changed storage without verification. Once the scoped service starts,
-verify the actual running image ID, health, owner readback and affected
-consumer behavior. If it fails, keep the failure visible and use the original
-native recovery procedure; no blind restart. Existing owner containers created
-with an earlier restart policy require explicit scoped configuration
-reconciliation; do not recreate unrelated healthy services just to change it.
-
-To initialize synthetic Sanaa registration references once in a verified
-empty DSH registry, use the existing owner command, only when authorized:
+To initialize synthetic Sanaa registration references once in a verified empty DSH registry, use the existing owner command, only when authorized:
 
 ```powershell
-docker @live exec -e DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION=true dsh /usr/local/bin/dsh -mode isolated-seed -seed-profile development-registration
+docker --context bthwani-lenovo compose --env-file .env.live exec -e DSH_BOOTSTRAP_SYNTHETIC_REGISTRATION=true dsh /usr/local/bin/dsh -mode isolated-seed -seed-profile development-registration
 ```
 
-It refuses existing registration records and advances the public read
-revision in the same transaction.
+It refuses existing registration records and advances the public read revision in the same transaction.
 
 ## Selective updates
 
@@ -601,7 +549,7 @@ Reuse WireMock when a new external HTTP contract needs local simulation. Keep
 each provider's mappings and test state separate. Add provider scenarios as
 their contracts become available.
 
-Payment Mock uses the same [scoped owner procedure](#schema-aware-native-owner-update)
+Payment Mock uses the same [explicit transition procedure](#explicit-schema-configuration-and-protected-transitions)
 as the Go services for an existing configuration-matching container. Build only payment-mock, run its isolated native smoke and admit the exact candidate before replacement.
 No port, real rail, or owner database is added.
 
