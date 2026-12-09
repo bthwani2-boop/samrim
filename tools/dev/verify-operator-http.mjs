@@ -8,6 +8,7 @@ import { createServer } from "node:net";
 import path from "node:path";
 import { setTimeout as delay } from "node:timers/promises";
 import { fileURLToPath, pathToFileURL } from "node:url";
+import { stripVTControlCharacters } from "node:util";
 import { assertArabicHtmlDocument, attr, child, elements, htmlElement, isExecutableScriptEntry, scriptKind } from "./web-document.mjs";
 import { mimeEssence, requestWebHttp } from "./web-http.mjs";
 import { assertNoWebEnvironmentFiles, isolatedWebEnvironment } from "./web-smoke-environment.mjs";
@@ -210,8 +211,8 @@ export async function withOperatorHost(executable, args, { cwd, env, readinessPa
     while (performance.now() < expires) {
       if (childError || stopped()) throw new Error("Operator host exited before readiness: " + diagnostic());
       // Never probe HTTP before the native host reports that it has bound.
-      // Strip ANSI SGR sequences so Vite preview's colored Local: URL matches cleanly.
-      const plainOutput = output.replace(/\x1b\[[0-9;]*m/gu, "");
+      // Strip terminal control sequences so Vite preview's colored Local: URL matches cleanly.
+      const plainOutput = stripVTControlCharacters(output);
       if (/(?:Local:\s+http:\/\/127\.0\.0\.1:|Ready in\b)/i.test(plainOutput)) {
         try {
           const remaining = Math.max(1, Math.ceil(expires - performance.now()));

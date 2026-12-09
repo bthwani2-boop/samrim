@@ -221,7 +221,7 @@ test("an Operator host that exits during verification cannot pass", { timeout: 1
     }), /exited during verification/);
 });
 
-const healthyHostFixture = "require('node:http').createServer((req,res)=>res.end('healthy')).listen(Number(process.argv[1]),'127.0.0.1',()=>console.log('Local:   http://127.0.0.1:'+process.argv[1]+'/'))";
+const healthyHostFixture = "require('node:http').createServer((req,res)=>res.end('healthy')).listen(Number(process.argv[1]),'127.0.0.1',()=>console.log(String.fromCharCode(27)+'[32mLocal:'+String.fromCharCode(27)+'[0m   '+String.fromCharCode(27)+'[36mhttp://127.0.0.1:'+process.argv[1]+'/'+String.fromCharCode(27)+'[0m'))";
 
 test("live child verification succeeds only after its owned host closes", { timeout: 15000 }, async () => {
   const port = await availableLoopbackPort(0);
