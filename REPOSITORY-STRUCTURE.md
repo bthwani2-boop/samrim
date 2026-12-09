@@ -91,7 +91,7 @@ The native workspace, owner manifests and actual tool configuration remain the e
 | tools/dev/ | Shared development lifecycle and source/contract/coverage/placement tools, operations documentation |
 | tools/mobile/ | Native configuration, registered identities, renderer, route and platform-source verification |
 | tools/security/ | Shared source-security checks and regression fixtures |
-| infra/ | Environment-owned compose.yaml, configuration example and operating documentation |
+| infra/ | Environment-owned compose.yaml, native Tiltfile, configuration example and operating documentation |
 | .graphifyignore, .coderabbit.yaml, sonar-project.properties | Original Graphify corpus exclusion, CodeRabbit and Sonar configuration; no alternate checker or inventory |
 | patches/ | Necessary exact-version dependency patches referenced by the frozen pnpm graph (such as Picomatch security patches); actual membership and versions remain in the lock/config |
 | tests/ | Cross-owner or infrastructure integration proof; focused tests remain with their implementation owners |

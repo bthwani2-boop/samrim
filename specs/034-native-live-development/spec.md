@@ -4,18 +4,18 @@ Scope: [environment issue #32](https://github.com/bthwani2-boop/bthwani-work-tra
 
 ## Requirements
 
-- One native Compose Watch session owns local source-driven builds; native initial convergence reconciles saved changes missed during interruption for admitted, running, configuration-matching services.
-- Rebuild only affected services, including the isolated Payment Mock. Preserve unaffected containers and retain the working version when a build fails.
-- Recover after a confirmed transport interruption or owned Watch exit using fresh native inventory. Do not replace foreign processes, implicitly provision missing resources, retry denied operations, or automatically restart refused owners.
-- If initial convergence fails or an owner is unready, retain future-edit monitoring only where admissible and make the need for scoped reconciliation explicit.
-- PostgreSQL and Mailpit retain native restart policies and existing data/trust boundaries. Schema, grants, and retained-data transitions remain explicitly scoped.
-- Accept the native Expo cache-reset invocation without admitting foreign or duplicate listeners.
+- One native Tilt scheduler owns initial reconciliation and saved source events; Compose and BuildKit retain image and environment authority. Remove the competing Compose Watch implementation and definitions.
+- Reconcile saves made during initial construction, missed saves during interruption, and subsequent edits after a failed build. Independent admitted resources continue.
+- The single scoped owner procedure verifies the existing effective configuration, actual resource identities, dependencies and exact candidate admission before replacement. A build or admission failure preserves the preceding serving container.
+- Unchanged healthy images do not cause replacement. Missing resources, configuration drift, foreign writers, unchanged refused images and authorization denials do not authorize mutation.
+- Native scheduler recovery requires fresh readback; no implicit data/configuration transition, network exposure or pruning.
+- Preserve PostgreSQL and Mailpit restart policies, protected owner data, native Expo/Vite refresh and shared SSH/ADB lifecycle.
 
 ## Acceptance scenarios
 
-1. Save a change: affected source-built service changes, unrelated service identity remains unchanged.
-2. Invalid build: last running version remains; a subsequent valid save converges.
-3. Interrupt owned Watch, save, and resume: native initial build reconciles the missed edit, preserving unaffected services.
-4. Denial, foreign process, missing resource, unready owner, and configuration drift must not cause unauthorized mutation.
-5. Payment Mock remains isolated; verify request/response cases, timeout and recovery using the native Docker smoke test.
-6. Confirm live process ownership, service health and manifest parity; separately prove actual network recovery and app refresh across all applicable platforms before accepting their scopes.
+1. Save during initial build; last saved input reaches the affected container without another save.
+2. Independent missed edit converges despite another failed build; corrected save recovers.
+3. Changed candidate passes original owner admission before scoped replacement. Unchanged image, failed build/admission, drift, missing resources, refusal and foreign writer preserve affected serving resources.
+4. Rapid saves and excluded files obey actual native scheduler semantics; unaffected services remain unchanged.
+5. Exact owned scheduler interruption/recovery and native readback, no parallel watcher, verified configuration and image identity, health, and affected consumer behavior.
+6. Verify Android and actual transport failure where applicable; protected retained-data transitions and production remain separate acceptance scopes.

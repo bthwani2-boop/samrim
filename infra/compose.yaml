@@ -48,10 +48,6 @@ services:
       context: ../services/identity
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/identity
     depends_on:
       postgres:
         condition: service_healthy
@@ -103,10 +99,6 @@ services:
       context: ../services/dsh
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/dsh
     depends_on:
       postgres:
         condition: service_healthy
@@ -155,10 +147,6 @@ services:
       context: ../services/wlt
       dockerfile: backend/Dockerfile
       target: live
-    develop:
-      watch:
-        - action: rebuild
-          path: ../services/wlt
     depends_on:
       postgres:
         condition: service_healthy
@@ -209,10 +197,6 @@ services:
     build:
       context: ../tests/infra/payment-mock
       dockerfile: Dockerfile
-    develop:
-      watch:
-        - action: rebuild
-          path: ../tests/infra/payment-mock
     restart: unless-stopped
     pull_policy: never
     user: "1000:1000"

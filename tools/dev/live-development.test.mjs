@@ -142,65 +142,78 @@ test("Compose observation reports independent owner failure, rejects conflicts a
   ]);
 });
 
-test("Compose Watch admits only the exact native selected executable and pair", () => {
-  const result = runPowerShell(String.raw`$docker='C:\Docker\docker.exe'; $selected='C:\Native\docker-compose.exe'; $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}; $states=@((Get-ComposeWatchState @() $docker $selected),(Get-ComposeWatchState @($client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker $selected),(Get-ComposeWatchState @($plugin) $docker $selected),(Get-ComposeWatchState @($client,$plugin,$client) $docker $selected),(Get-ComposeWatchState @($client,$plugin) $docker '')); $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$null; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $plugin.ExecutablePath=$selected; $plugin.ParentProcessId=999; $states+=Get-ComposeWatchState @($client,$plugin) $docker $selected; $client.CommandLine=$client.CommandLine.Replace('identity dsh wlt','identity wlt'); $states+=Get-ComposeWatchState @($client) $docker $selected; ConvertTo-Json -InputObject $states -Compress`);
-  assert.deepEqual(result, ["missing", "starting", "ready", "conflict", "conflict", "unverified", "conflict", "conflict", "conflict", "conflict"]);
-});
-
-test("native Docker selection rejects ambiguous, absent, relative and erroneous plugin records", () => {
-  const result = runPowerShell(String.raw`$p=[IO.Path]::GetFullPath((Join-Path ([IO.Path]::GetTempPath()) 'docker-compose.exe')); $valid=[pscustomobject]@{Name='compose';Path=$p}; $native=Read-ComposePluginPath (ConvertTo-Json -InputObject @($valid) -Compress); $rejected=@(foreach($value in @('not-json','[]','{}',(ConvertTo-Json -InputObject @($valid,$valid) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path='docker-compose.exe'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$p;Err='invalid'}) -Compress),(ConvertTo-Json -InputObject @([pscustomobject]@{Name='other';Path=$p}) -Compress))){try{Read-ComposePluginPath $value|Out-Null;$false}catch{$true}}); [pscustomobject]@{selected=($native -ceq $p);rejected=$rejected}|ConvertTo-Json -Compress`);
-  assert.deepEqual(result, {selected:true,rejected:[true,true,true,true,true,true,true]});
-});
-
-test("native Watch admission, catch-up, future-only fallback, transient recovery and denial", () => {
+test("native Tilt admits only the owned exact invocation and scheduled resource ancestry", () => {
   const result = runPowerShell(String.raw`
-    $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-compose-test-'+[guid]::NewGuid())
+    $tilt='C:\Native\tilt.exe';$pwsh='C:\Native\pwsh.exe'
+    $tail=(Get-TiltArguments @('identity','payment-mock'))-join ' '
+    $launcher=[pscustomobject]@{Name='pwsh.exe';ExecutablePath=$pwsh;ProcessId=10;CommandLine='pwsh -NoProfile -File tools/dev/live-development.ps1'}
+    $scheduler=[pscustomobject]@{Name='tilt.exe';ExecutablePath=$tilt;ProcessId=20;ParentProcessId=10;CommandLine='"'+$tilt+'" '+$tail}
+    $worker=[pscustomobject]@{Name='pwsh.exe';ExecutablePath=$pwsh;ProcessId=30;ParentProcessId=20}
+    $legacy=[pscustomobject]@{Name='docker.exe';ProcessId=40;CommandLine='docker.exe --context bthwani-lenovo compose --project-name bthwani-live watch identity'}
+    $rows=@($launcher,$scheduler,$worker)
+    $states=@((Get-TiltSessionState @() $tilt 10 0),(Get-TiltSessionState $rows $tilt 10 20),(Get-TiltSessionState $rows $tilt 10 0),(Get-TiltSessionState $rows $tilt 99 20),(Get-TiltSessionState ($rows+@($legacy)) $tilt 10 20),(Get-TiltSessionState ($rows+@($scheduler)) $tilt 10 20))
+    $valid=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 30 'identity'
+    $wrongService=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 30 'wlt'
+    $wrongAccount=Test-ScheduledOwnerAncestry $rows $tilt 'C:\Foreign\pwsh.exe' 30 'identity'
+    $foreign=Test-ScheduledOwnerAncestry $rows $tilt $pwsh 999 'identity'
+    $conflict=Test-ScheduledOwnerAncestry ($rows+@($legacy)) $tilt $pwsh 30 'identity'
+    $scheduler.CommandLine=$scheduler.CommandLine.Replace('payment-mock','identity')
+    $duplicate=Get-TiltSessionState $rows $tilt 10 20
+    $scheduler.CommandLine='"'+$tilt+'" '+$tail
+    $scheduler.ExecutablePath='C:\Foreign\tilt.exe'
+    $wrongExe=Get-TiltSessionState $rows $tilt 10 20
+    [pscustomobject]@{states=$states;valid=$valid;wrongService=$wrongService;wrongAccount=$wrongAccount;foreign=$foreign;conflict=$conflict;duplicate=$duplicate;wrongExe=$wrongExe}|ConvertTo-Json -Compress
+  `);
+  assert.deepEqual(result,{states:["missing","owned","conflict","conflict","conflict","conflict"],valid:true,wrongService:false,wrongAccount:false,foreign:false,conflict:false,duplicate:"conflict",wrongExe:"conflict"});
+});
+
+test("native Tilt scheduling recovers established sessions without future-only fallback and refuses unknown startup or denial", () => {
+  const result = runPowerShell(String.raw`
+    $root=Join-Path ([IO.Path]::GetTempPath()) ('bthwani-tilt-test-'+[guid]::NewGuid())
     $null=New-Item -ItemType Directory -Path (Join-Path $root 'infra')
     $null=New-Item -ItemType File -Path (Join-Path $root 'infra/.env.live')
     try {
-      $script:events=@(); $script:pluginJson='[]'; $script:containerRows=''; $script:failure=''
-      $selected=[IO.Path]::GetFullPath((Join-Path $root 'docker-compose.exe')); $docker='C:\Docker\docker.exe'
-      $tail=(Get-ComposeWatchArguments)-join ' '; $client=[pscustomobject]@{Name='docker.exe';ExecutablePath=$docker;CommandLine='"'+$docker+'" '+$tail;ProcessId=30}; $plugin=[pscustomobject]@{Name='docker-compose.exe';ExecutablePath=$selected;CommandLine='docker-compose.exe '+$tail;ProcessId=31;ParentProcessId=30}
-      $hash='a'*64
+      $script:events=@();$script:failure='';$script:containerRows='';$docker='C:\Native\docker.exe';$tilt='C:\Native\tilt.exe';$hash='a'*64
       $script:hashRows=(@('postgres','identity','dsh','wlt','mailpit','payment-mock')|ForEach-Object{"$_ $hash"}) -join [char]10
-      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";Labels=('com.docker.compose.oneoff=False,com.docker.compose.config-hash='+$hash+',com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
+      $rows=@(foreach($owner in 'postgres','identity','dsh','wlt','mailpit','payment-mock'){[pscustomobject]@{Project='bthwani-live';Service=$owner;Name="bthwani-live-$owner-1";ID=('b'*64);Labels=('com.docker.compose.oneoff=False,com.docker.compose.config-hash='+$hash+',com.docker.compose.project.working_dir='+ (Join-Path $root 'infra'));State='running';Health='healthy';ExitCode=0}})
       function Set-Inventory($rows){$script:containerRows=($rows|ForEach-Object{ConvertTo-Json -InputObject $_ -Compress}) -join [char]10}
       Set-Inventory $rows
-      function Start-NativeCompose($Docker,[string[]]$Arguments,[switch]$Capture,[switch]$Watch){
-        $kind=if('info' -in $Arguments){'plugin'}elseif('ps' -in $Arguments){'containers'}elseif('config' -in $Arguments){'config'}elseif('watch' -in $Arguments){if('--no-up' -in $Arguments){'future:'+($Arguments[-1])}else{'converge:'+($Arguments[-1])}}else{throw 'unexpected native mutation'}
-        $script:events+=$kind; $p=[pscustomobject]@{Id=30;HasExited=(!$Watch);ExitCode=0}; $p|Add-Member ScriptMethod Dispose {}; $p|Add-Member ScriptMethod Kill {$this.HasExited=$true;$this.ExitCode=1}
-        $output=if($kind -eq 'plugin'){$script:pluginJson}elseif($kind -eq 'containers'){$script:containerRows}elseif($kind -eq 'config'){$script:hashRows}else{''}
-        if($script:failure -and !$Watch){$p.ExitCode=1}
-        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$output)});ErrorRead=$(if(!$Watch){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure='';Enabled=$false}
+      function Start-NativeDevelopmentProcess($Executable,[string[]]$Arguments,[switch]$Stream,[hashtable]$Environment=@{}){
+        $kind=if('ps' -in $Arguments){'containers'}elseif('config' -in $Arguments){'config'}elseif($Executable -eq $tilt -and $Stream){'schedule:'+($Arguments[($Arguments.IndexOf('--')+1)..($Arguments.Count-1)] -join ',')}else{throw 'unexpected native action'}
+        $script:events+=$kind
+        $p=[pscustomobject]@{Id=20;HasExited=(!$Stream);ExitCode=0};$p|Add-Member ScriptMethod Dispose {};$p|Add-Member ScriptMethod Kill {$this.HasExited=$true;$this.ExitCode=1}
+        $output=if($kind -eq 'containers'){$script:containerRows}elseif($kind -eq 'config'){$script:hashRows}else{''}
+        if($script:failure -and !$Stream){$p.ExitCode=1}
+        [pscustomobject]@{Process=$p;Since=[datetime]::UtcNow;Output=$(if(!$Stream){[Threading.Tasks.Task]::FromResult([string]$output)});ErrorRead=$(if(!$Stream){[Threading.Tasks.Task]::FromResult([string]$script:failure)});Failure='';Enabled=$false}
       }
-      function Take-Events {$r=@($script:events); $script:events=@(); $r}
-      function Tick($s,$procs){1..4|ForEach-Object{Update-ComposeSession $s $procs $docker 3>$null}}
-      $invalid=New-ComposeSession; Tick $invalid @(); $first=@(Take-Events)
-      $script:pluginJson=ConvertTo-Json -InputObject @([pscustomobject]@{Name='compose';Path=$selected}) -Compress
-      $script:failure='permission denied'; $denied=New-ComposeSession; Tick $denied @(); $denial=@(Take-Events); $script:failure=''
-      $ready=New-ComposeSession; Tick $ready @($client,$plugin); $second=@(Take-Events)
-      $plugin.ExecutablePath='C:\Foreign\docker-compose.exe'; $foreign=New-ComposeSession; Tick $foreign @($client,$plugin); $third=@(Take-Events)
-      $new=New-ComposeSession; Tick $new @(); $fourth=@(Take-Events)
-      $new.Watch.Enabled=$true; $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fifth=@(Take-Events)
-      $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $fallback=@(Take-Events)
-      $new.Watch.Process.HasExited=$true; $new.Watch.Process.ExitCode=1; $new.Watch.Failure='transport'; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $recovered=@(Take-Events)
-      $new.Watch.Failure='denied'; $new.Watch.Process.HasExited=$false; Update-ComposeSession $new @() $docker 3>$null; $new.NextProbe=[datetime]::MinValue; Tick $new @(); $afterDenial=@(Take-Events)
-      $rows[3].State='exited';$rows[3].Health='';$rows[3].ExitCode=1;Set-Inventory $rows; $refused=New-ComposeSession; Tick $refused @(); $refusedEvents=@(Take-Events)
-      $rows[3].State='running';$rows[3].Health='healthy';$rows[3].ExitCode=0
-      Set-Inventory @($rows|Where-Object Service -ne 'wlt'); $missing=New-ComposeSession; Tick $missing @(); $sixth=@(Take-Events)
-      $rows[0].Health='unhealthy';Set-Inventory $rows; $db=New-ComposeSession; Tick $db @(); $seventh=@(Take-Events)
-      $rows[0].Health='healthy';$rows[2].Labels=$rows[2].Labels.Replace($hash,('b'*64));Set-Inventory $rows
-      $drift=New-ComposeSession; Tick $drift @(); $eighth=@(Take-Events)
-      [pscustomobject]@{first=$first;invalidBlocked=$invalid.Blocked;denial=$denial;blocked=$denied.Blocked;second=$second;ready=$ready.State;third=$third;foreign=$foreign.State;fourth=$fourth;fifth=$fifth;fallback=$fallback;recovered=$recovered;afterDenial=$afterDenial;refused=$refusedEvents;sixth=$sixth;seventh=$seventh;eighth=$eighth;driftState=$drift.State;services=@(Get-ComposeWatchServices $rows (Get-ComposeConfigHashes $script:hashRows));failureKinds=@((Get-NativeDockerFailure 'host key verification failed; connection refused'),(Get-NativeDockerFailure 'connection reset'),(Get-NativeDockerFailure 'build failed'))}|ConvertTo-Json -Depth 6 -Compress
+      function Take-Events {$r=@($script:events);$script:events=@();$r}
+      function Tick($s,$procs){1..3|ForEach-Object{Update-ComposeSession $s $procs $docker $tilt 3>$null}}
+      $legacy=[pscustomobject]@{Name='docker.exe';CommandLine='docker.exe compose --project-name bthwani-live watch identity'}
+      $s=New-ComposeSession;Tick $s @($legacy);$conflict=@(Take-Events)
+      $s=New-ComposeSession;$s.CanLaunch=$false;Tick $s @();$observe=@(Take-Events)
+      $script:failure='permission denied';$s=New-ComposeSession;Tick $s @();$denied=@(Take-Events);$deniedBlocked=$s.Blocked;$script:failure=''
+      $s=New-ComposeSession;Tick $s @();$initial=@(Take-Events)
+      $s.Scheduler.Enabled=$true;$s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
+      Update-ComposeSession $s @() $docker $tilt 3>$null;$s.NextProbe=[datetime]::MinValue;Tick $s @();$recovered=@(Take-Events)
+      $s.Scheduler.Failure='denied';Update-ComposeSession $s @() $docker $tilt 3>$null;Tick $s @();$afterDenial=@(Take-Events);$blocked=$s.Blocked
+      $s=New-ComposeSession;Tick $s @();$null=Take-Events
+      $s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
+      Update-ComposeSession $s @() $docker $tilt 3>$null;Tick $s @();$startup=@(Take-Events);$startupBlocked=$s.Blocked
+      $s=New-ComposeSession;Tick $s @();$null=Take-Events
+      $s.Scheduler.Failure='transport';$s.Scheduler.Process.HasExited=$true;$s.Scheduler.Process.ExitCode=1
+      Update-ComposeSession $s @() $docker $tilt 3>$null;$s.NextProbe=[datetime]::MinValue;Tick $s @();$transport=@(Take-Events)
+      $rows[3].State='exited';$rows[3].Health='';$rows[3].Labels=$rows[3].Labels.Replace($hash,('c'*64));Set-Inventory $rows
+      $s=New-ComposeSession;Tick $s @();$drift=@(Take-Events)
+      Set-Inventory @($rows|Where-Object Service -notin 'wlt','payment-mock')
+      $s=New-ComposeSession;Tick $s @();$missing=@(Take-Events)
+      [pscustomobject]@{conflict=$conflict;observe=$observe;denied=$denied;deniedBlocked=$deniedBlocked;initial=$initial;recovered=$recovered;afterDenial=$afterDenial;blocked=$blocked;startup=$startup;startupBlocked=$startupBlocked;transport=$transport;drift=$drift;missing=$missing;failureKinds=@((Get-NativeDockerFailure 'host key verification failed; connection refused'),(Get-NativeDockerFailure 'connection reset'),(Get-NativeDockerFailure 'build failed'))}|ConvertTo-Json -Depth 6 -Compress
     } finally { Remove-Item -LiteralPath $root -Recurse -Force }
   `);
-  const observation = "postgres=healthy; identity=healthy; dsh=healthy; wlt=healthy; mailpit=healthy; payment-mock=healthy";
-  const converge = ["plugin","containers","config","converge:payment-mock"];
-  const future = ["plugin","containers","config","future:payment-mock"];
-  assert.deepEqual(result, {first:["plugin"],invalidBlocked:false,denial:["plugin"],blocked:true,second:["plugin","containers"],ready:observation+"; Watch ready",third:["plugin","containers"],foreign:observation+"; Watch conflict",fourth:converge,fifth:converge,fallback:future,recovered:converge,afterDenial:[],refused:future,sixth:converge,seventh:converge,eighth:converge,driftState:observation+"; Watch missing; starting native Watch (identity, payment-mock)",services:["identity","payment-mock"],failureKinds:["denied","transport","other"]});
+  const schedule=["containers","config","schedule:identity,dsh,wlt,payment-mock"];
+  assert.deepEqual(result,{conflict:["containers"],observe:["containers"],denied:["containers"],deniedBlocked:true,initial:schedule,recovered:schedule,afterDenial:[],blocked:true,startup:[],startupBlocked:true,transport:schedule,drift:["containers","config","schedule:identity,dsh,payment-mock"],missing:["containers","config","schedule:identity,dsh"],failureKinds:["denied","transport","other"]});
 });
 
-test("native Watch lifecycle drains both actual process streams before classifying exit", () => {
+test("native scheduler drains both actual process streams before classifying exit", () => {
   const result = runPowerShell(String.raw`
     $pwsh=(Get-Process -Id $PID).Path
     $output=[IO.StringWriter]::new();$errors=[IO.StringWriter]::new()
@@ -209,17 +222,17 @@ test("native Watch lifecycle drains both actual process streams before classifyi
     try {
       [Console]::SetOut($output);[Console]::SetError($errors)
       foreach($command in @(
-        '[Console]::Out.WriteLine("Watch enabled"); [Console]::Error.WriteLine("connection reset"); exit 1',
-        '[Console]::Out.WriteLine("Watch enabled"); [Console]::Error.WriteLine("host key verification failed"); [Console]::Out.WriteLine("connection reset"); exit 1',
-        '[Console]::Out.WriteLine("#1 Watch enabled"); [Console]::Error.WriteLine("Build failed"); exit 1'
+        '[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("connection reset"); exit 1',
+        '[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("host key verification failed"); [Console]::Out.WriteLine("connection reset"); exit 1',
+        '[Console]::Out.WriteLine("#1 Successfully loaded Tiltfile (1ms)"); [Console]::Error.WriteLine("Build failed"); exit 1'
       )){
-        $watch=Start-NativeCompose $pwsh @('-NoProfile','-Command',$command) -Watch
+        $scheduler=Start-NativeDevelopmentProcess $pwsh @('-NoProfile','-Command',$command) -Stream
         try{
-          if(!$watch.Process.WaitForExit(5000)){throw 'native diagnostic fixture timed out'}
+          if(!$scheduler.Process.WaitForExit(5000)){throw 'native diagnostic fixture timed out'}
           $end=[datetime]::UtcNow.AddSeconds(5)
-          do{Read-NativeWatchDiagnostics $watch;if(!$watch.Output -and !$watch.ErrorRead){break};Start-Sleep -Milliseconds 10}while([datetime]::UtcNow -lt $end)
-          $results+=[pscustomobject]@{enabled=$watch.Enabled;failure=$watch.Failure;drained=(!$watch.Output -and !$watch.ErrorRead);exit=$watch.Process.ExitCode}
-        }finally{if(!$watch.Process.HasExited){$watch.Process.Kill($true)};$watch.Process.Dispose()}
+          do{Read-NativeSchedulerDiagnostics $scheduler;if(!$scheduler.Output -and !$scheduler.ErrorRead){break};Start-Sleep -Milliseconds 10}while([datetime]::UtcNow -lt $end)
+          $results+=[pscustomobject]@{enabled=$scheduler.Enabled;failure=$scheduler.Failure;drained=(!$scheduler.Output -and !$scheduler.ErrorRead);exit=$scheduler.Process.ExitCode}
+        }finally{if(!$scheduler.Process.HasExited){$scheduler.Process.Kill($true)};$scheduler.Process.Dispose()}
       }
     }finally{[Console]::SetOut($originalOut);[Console]::SetError($originalError);$output.Dispose();$errors.Dispose()}
     ConvertTo-Json -InputObject $results -Compress
@@ -230,47 +243,49 @@ test("native Watch lifecycle drains both actual process streams before classifyi
     {enabled:false,failure:"",drained:true,exit:1},
   ]);
 });
-test("completed native Compose phases advance in one bounded maintenance pass", () => {
+
+test("completed native inventory phases advance in one bounded maintenance pass", () => {
   const result = runPowerShell(String.raw`
     $script:events=@();$script:inventories=0
     function Get-CimInstance { param($ClassName,$ErrorAction);$script:inventories++;@() }
-    function Update-ComposeSession($Session,$Processes,$Docker){
-      $script:events+=@('plugin','containers','config','watch')[$script:events.Count]
-      if($script:events.Count -lt 4){
+    function Update-ComposeSession($Session,$Processes,$Docker,$Tilt){
+      $script:events+=@('containers','config','tilt')[$script:events.Count]
+      if($script:events.Count -lt 3){
         $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $true}
         $Session.Inventory=[pscustomobject]@{Process=$p}
       }else{$Session.Inventory=$null}
     }
-    $s=New-ComposeSession; Invoke-ComposeMaintenance $s @() 'docker.exe'
+    $s=New-ComposeSession; Invoke-ComposeMaintenance $s @() 'docker.exe' 'tilt.exe'
     $complete=$script:events;$refresh=$script:inventories
     $script:events=@();$script:inventories=0
-    function Update-ComposeSession($Session,$Processes,$Docker){
+    function Update-ComposeSession($Session,$Processes,$Docker,$Tilt){
       $script:events+='slow'
       $p=[pscustomobject]@{};$p|Add-Member ScriptMethod WaitForExit {param($ms) $false}
       $Session.Inventory=[pscustomobject]@{Process=$p}
     }
-    $s=New-ComposeSession;Invoke-ComposeMaintenance $s @() 'docker.exe'
+    $s=New-ComposeSession;Invoke-ComposeMaintenance $s @() 'docker.exe' 'tilt.exe'
     [pscustomobject]@{complete=$complete;refresh=$refresh;slow=$script:events;slowRefresh=$script:inventories;pending=[bool]$s.Inventory}|ConvertTo-Json -Compress
   `);
-  assert.deepEqual(result, {complete:["plugin","containers","config","watch"],refresh:3,slow:["slow"],slowRefresh:0,pending:true});
+  assert.deepEqual(result, {complete:["containers","config","tilt"],refresh:2,slow:["slow"],slowRefresh:0,pending:true});
 });
-test("native Watch idle wait drains output and wakes on an exited child", () => {
+test("native scheduler idle wait drains output and wakes on an exited child", () => {
   const result = runPowerShell(String.raw`
-    $watch=Start-NativeCompose (Get-Process -Id $PID).Path @('-NoProfile','-Command','[Console]::Out.WriteLine("Watch enabled"); exit 1') -Watch
-    $compose=New-ComposeSession;$compose.Watch=$watch
+    $scheduler=Start-NativeDevelopmentProcess (Get-Process -Id $PID).Path @('-NoProfile','-Command','[Console]::Out.WriteLine("Successfully loaded Tiltfile (1ms)"); exit 1') -Stream
+    $compose=New-ComposeSession;$compose.Scheduler=$scheduler
     $writer=[IO.StringWriter]::new();$original=[Console]::Out
     try{
-      if(!$watch.Process.WaitForExit(5000)){throw 'native fixture timed out'}
+      if(!$scheduler.Process.WaitForExit(5000)){throw 'native fixture timed out'}
       [Console]::SetOut($writer)
       $clock=[Diagnostics.Stopwatch]::StartNew()
       Wait-LiveConnections $compose
       $elapsed=$clock.ElapsedMilliseconds
-      $result=[pscustomobject]@{enabled=$watch.Enabled;exited=$watch.Process.HasExited;woke=($elapsed -lt 4000)}
-    }finally{[Console]::SetOut($original);$writer.Dispose();if(!$watch.Process.HasExited){$watch.Process.Kill($true)};$watch.Process.Dispose()}
+      $result=[pscustomobject]@{enabled=$scheduler.Enabled;exited=$scheduler.Process.HasExited;woke=($elapsed -lt 4000)}
+    }finally{[Console]::SetOut($original);$writer.Dispose();if(!$scheduler.Process.HasExited){$scheduler.Process.Kill($true)};$scheduler.Process.Dispose()}
     $result|ConvertTo-Json -Compress
   `);
   assert.deepEqual(result, {enabled:true,exited:true,woke:true});
 });
+
 test("shared connection loop does not start app servers, browser pages or Android activities", () => {
   const result = runPowerShell(String.raw`
     $script:adbCalls=@(); $script:unexpected=@()

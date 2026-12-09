@@ -27,8 +27,7 @@ validate_compose_model() {
       .image == ("bthwani/"+$name+":live") and .pull_policy == "never" and
       .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile","target":"live"} and
       .restart == "no" and
-      (.develop | if .watch[0].exec == {"command":null} then del(.watch[0].exec) else . end) ==
-        {"watch":[{"path":("../services/"+$name),"action":"rebuild"}]} and
+      .develop == null and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
       (.networks | exact_keys(["api","database"])) and
@@ -100,9 +99,8 @@ validate_compose_model() {
         "--smtp-tls-cert=/run/mailpit-trust/server.pem","--smtp-tls-key=/run/mailpit-trust/server-key.pem"]) and
     (.services["payment-mock"] | .restart == "unless-stopped" and
       .build == {"context":"../tests/infra/payment-mock","dockerfile":"Dockerfile"} and
-      (.develop | if .watch[0].exec == {"command":null} then del(.watch[0].exec) else . end) ==
-        {"watch":[{"path":"../tests/infra/payment-mock","action":"rebuild"}]} and
-      del(.logging,.restart,.build,.develop) == {
+      .develop == null and
+      del(.logging,.restart,.build) == {
       "profiles":["payment-test"],"image":"bthwani/payment-mock:dev",
       "pull_policy":"never","user":"1000:1000","cap_drop":["ALL"],
       "security_opt":["no-new-privileges:true"],"networks":{"payment-test":null},
@@ -297,9 +295,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.wlt.image = "bthwani/wlt:latest"'
     '.services.wlt.image = "bthwani/identity:dev"'
     '.services["payment-mock"].build = {"context":"."}'
-    'del(.services["payment-mock"].develop)'
-    '.services["payment-mock"].develop.watch[0].path = "../../other"'
-    '.services["payment-mock"].develop.watch[0].action = "sync+restart"'
+    '.services["payment-mock"].develop.watch = [{"action":"rebuild","path":"."}]'
     '.services["payment-mock"].image = "bthwani/payment-mock:latest"'
     '.services["payment-mock"].user = "0:0"'
     'del(.services["payment-mock"].user)'
@@ -331,7 +327,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.networks.database.name = "retained_database"'
     '.services.identity.image = "bthwani/identity:dev"'
     '.services.dsh.build.target = "committed"'
-    'del(.services.wlt.develop)'
+    '.services.wlt.develop.watch = [{"action":"rebuild","path":"."}]'
     '.services.identity.ports[0].published = "3201"'
     '.services.dsh.environment.DSH_DB_HOST = "retained"'
     '.services.postgres.develop.watch = [{"action":"rebuild","path":"."}]'

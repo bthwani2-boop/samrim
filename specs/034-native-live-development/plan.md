@@ -1,16 +1,14 @@
 # Implementation plan
 
-Use native Docker Compose Watch, build, config, ps and inspect. Keep the existing PowerShell live-development entry point as the sole session admission/recovery integration; no second watcher or source hashing/build engine. Reuse the existing Compose service configuration, Docker restart policies, Expo/Vite mechanisms and native probes.
+Replace Compose Watch with native Tilt local-resource scheduling. Tiltfile derives build contexts and file filters from the canonical Compose definition and Docker ignore rules. Keep native Compose BuildKit and the existing scoped owner command as the single guarded update path; no duplicated image builder or watcher.
 
 ## Affected foundation
 
-- `tools/dev/live-development.ps1` and its native-process behavior tests: ownership, configuration eligibility, initial convergence, diagnostics, fallback, recovery, denial.
-- `infra/compose.yaml`: Payment Mock build and Watch ownership; no change to database/SMTP data boundaries.
-- Existing infrastructure model guard and Payment Mock smoke suite.
-- Canonical engineering and infrastructure documentation; environment issue #32 for evidence and remaining work.
+- Existing live-development process admission/recovery, scoped owner update and native lifecycle tests.
+- infra/Tiltfile and infra/compose.yaml; retire the old Watch declarations and reconcile only affected existing configuration hashes.
+- Native infrastructure model guard, existing owner admission and isolated Payment Mock smoke.
+- Canonical infrastructure/engineering documentation and reference catalog; issue #32 for evidence.
 
 ## Verification
 
-Run native process behavior tests and Compose configuration validation, then a disposable two-service Compose project for selective rebuild, invalid build retention, recovery on next valid edit, and missed-edit initial convergence. Run Payment Mock Docker smoke against its built image, reconcile only its existing live container, compare unrelated IDs and running platform manifest. Inspect the live Watch session and health before any handoff; avoid destructive interruption of other owners.
-
-Native initial convergence has a pre-watch startup interval. Future-only fallback cannot reconcile missed edits by itself. A successful isolated proof does not certify every live application, real network outage, or protected data transition.
+Evaluate the actual Tiltfile using native Tilt and exercise file filters and scheduling in isolated fixtures. Run the native process/admission tests, configuration guard and compare effective old/new Compose model without exposing credentials. Establish actual writer handoff, verify each changed configuration and exact candidate with the original owner procedure; preserve unaffected services. Verify actual selective source saves, failure/admission retention, interruption/catch-up, manifests and health. Keep any denied/protected owner isolated from independent accepted work.

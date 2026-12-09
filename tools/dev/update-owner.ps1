@@ -2,7 +2,8 @@
 [CmdletBinding()]
 param(
     [Parameter(Mandatory)][ValidateSet('identity','dsh','wlt','payment-mock')][string]$Service,
-    [switch]$Inspect
+    [switch]$Inspect,
+    [switch]$Scheduled
 )
 
 # The scoped source-update procedure uses the same native environment and
@@ -78,20 +79,36 @@ function Assert-ScopedOwnerUnchanged($Before, $After) {
     }
 }
 
-function Assert-ScopedOwnerWriter {
+function Assert-ScopedOwnerWriter([string]$Name, [switch]$FromScheduler) {
     $processes = @(Get-CimInstance Win32_Process -ErrorAction Stop)
-    # Manual procedure requires the existing shared launcher to be paused.
-    # Never assume a process name or a lock alone establishes a handoff.
+    if ((Test-LegacyComposeWatch $processes) -or (Test-NativeComposeMutation $processes) -or
+        (Test-OwnerUpdateInFlight @($processes | Where-Object ProcessId -ne $PID))) {
+        throw 'Conflicting live writer; coordinate the actual owner handoff'
+    }
+    if ($FromScheduler) {
+        $tilt = (Get-Command tilt.exe -ErrorAction Stop).Source
+        $pwsh = (Get-Process -Id $PID).Path
+        if (!(Test-ScheduledOwnerAncestry $processes $tilt $pwsh $PID $Name)) {
+            throw 'Native Tilt writer ancestry not admitted'
+        }
+        $scheduler = $processes | Where-Object Name -ieq 'tilt.exe'
+        $owner = [Security.Principal.WindowsIdentity]::GetCurrent().Name
+        foreach ($row in @($scheduler, ($processes | Where-Object ProcessId -eq $scheduler.ParentProcessId))) {
+            $identity = Invoke-CimMethod -InputObject $row -MethodName GetOwner
+            if ($identity.ReturnValue -ne 0 -or "$($identity.Domain)\$($identity.User)" -ine $owner) {
+                throw 'Native scheduler account not admitted'
+            }
+        }
+        return
+    }
     if (@($processes | Where-Object {
-        ($_.Name -eq 'pwsh.exe' -and $_.ProcessId -ne $PID -and $_.CommandLine -match ' -File tools/dev/live-development\.ps1(?:\s|$)') -or
-        ($_.Name -in 'docker.exe','docker-compose.exe' -and $_.CommandLine -match '(?i)bthwani-live|infra[\\/]compose\.yaml' -and $_.CommandLine -match '(?:^|\s)(?:watch|--watch)(?:\s|$)') -or
+        ($_.Name -eq 'pwsh.exe' -and $_.ProcessId -ne $PID -and $_.CommandLine -match ' -File tools[\\/]dev[\\/]live-development\.ps1(?:\s|$)') -or
         $_.Name -eq 'tilt.exe'
-    }).Count -or (Test-NativeComposeMutation $processes)) {
+    }).Count) {
         throw 'Conflicting live writer; coordinate the actual owner handoff'
     }
 }
-
-function Invoke-ScopedOwnerUpdate([string]$Name, [switch]$InspectOnly) {
+function Invoke-ScopedOwnerUpdate([string]$Name, [switch]$InspectOnly, [switch]$FromScheduler) {
     $before = Read-ScopedOwnerAdmission $Name
     $prior = Read-ScopedOwnerManifest $before[$Name].ID
     $tag = if ($Name -eq 'payment-mock') { 'bthwani/payment-mock:dev' } else { "bthwani/${Name}:live" }
@@ -100,7 +117,7 @@ function Invoke-ScopedOwnerUpdate([string]$Name, [switch]$InspectOnly) {
         return
     }
 
-    Assert-ScopedOwnerWriter
+    Assert-ScopedOwnerWriter $Name -FromScheduler:$FromScheduler
     Invoke-OwnerCompose @('build',$Name) | Out-Host
     $candidate = Read-ScopedOwnerManifest $tag -Image
     if ($candidate -ceq $prior) {
@@ -119,7 +136,7 @@ function Invoke-ScopedOwnerUpdate([string]$Name, [switch]$InspectOnly) {
         default { Invoke-OwnerCompose @('run','--rm','--no-deps','--pull','never','-T',$Name,'verify-development-db') | Out-Host }
     }
 
-    Assert-ScopedOwnerWriter
+    Assert-ScopedOwnerWriter $Name -FromScheduler:$FromScheduler
     Assert-ScopedOwnerUnchanged $before (Read-ScopedOwnerAdmission $Name)
     if ((Read-ScopedOwnerManifest $tag -Image) -cne $candidate) { throw 'Candidate platform manifest changed before replacement' }
     Invoke-OwnerCompose @('up','-d','--no-build','--no-deps','--pull','never','--wait',$Name) | Out-Host
@@ -136,19 +153,27 @@ function Invoke-ScopedOwnerUpdate([string]$Name, [switch]$InspectOnly) {
 
 if ($MyInvocation.InvocationName -ne '.') {
     if (!$IsWindows) { throw 'The canonical connected development environment is on Surface' }
+    if ($Inspect -and $Scheduled) { throw 'Inspection and scheduled writer modes are exclusive' }
     $docker = (Get-Command docker.exe -ErrorAction Stop).Source
-    if ($Inspect) {
-        Invoke-ScopedOwnerUpdate $Service -InspectOnly
-    } else {
-        $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
-        $held = $false
-        try {
-            try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
-            if (!$held) { throw 'The live development session owns the current writer admission' }
-            Invoke-ScopedOwnerUpdate $Service
-        } finally {
-            if ($held) { $mutex.ReleaseMutex() }
-            $mutex.Dispose()
+    Push-Location -LiteralPath $root
+    try {
+        if ($Inspect) {
+            Invoke-ScopedOwnerUpdate $Service -InspectOnly
+        } elseif ($Scheduled) {
+            # Tilt schedules one local resource at a time. Its exact live
+            # launcher ancestry is checked before each mutating boundary.
+            Invoke-ScopedOwnerUpdate $Service -FromScheduler
+        } else {
+            $mutex = [Threading.Mutex]::new($false, 'Local\BThwaniSurfaceLiveDevelopment')
+            $held = $false
+            try {
+                try { $held = $mutex.WaitOne(0) } catch [Threading.AbandonedMutexException] { $held = $true }
+                if (!$held) { throw 'The live development session owns the current writer admission' }
+                Invoke-ScopedOwnerUpdate $Service
+            } finally {
+                if ($held) { $mutex.ReleaseMutex() }
+                $mutex.Dispose()
+            }
         }
-    }
+    } finally { Pop-Location }
 }

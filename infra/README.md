@@ -158,7 +158,7 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes existing containers and admits one native Compose Watch for saved local changes and initial reconciliation of already running, configuration-matching services. It does not start refused owners on a timer, create missing containers or modify data. A confirmed transport loss of its own Watch requires native readback before re-admission; a known authorization denial stops recovery. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
+The daily `pnpm dev` entrypoint uses [one local connection integration](../tools/dev/live-development.ps1) to observe native application and Chrome listeners and restore lost SSH and ADB connectivity while running. It does not start application servers, open browser pages, foreground Android activities or replay application launch requests on reconnect. Native workspace commands and platform tools own on-demand execution and Fast Refresh. It observes existing containers and admits one native Tilt scheduler for saved local changes and initial reconciliation of existing configuration-matching services. It does not start unchanged refused images, create missing containers or modify data. A confirmed transport loss of its own scheduler requires native readback before re-admission; a known authorization denial stops recovery. Owner admission and scoped transitions follow the native procedure below; coordinate actual writers before maintenance.
 
 For independent native SSH diagnosis, the same three owner API ports are forwarded in one session:
 
@@ -439,7 +439,7 @@ docker @live logs --tail 100 dsh
 ```
 
 The daily `pnpm dev` entrypoint maintains connections, observes containers
-and admits one native Compose Watch. Saving an effective backend or provisioned
+and admits one native Tilt scheduler. Saving an effective backend or provisioned
 Payment Mock build input rebuilds the affected service automatically; application
 Fast Refresh remains native. PostgreSQL and Mailpit recover through their existing
 native restart policies. Provision missing resources only through the owner
@@ -464,31 +464,33 @@ a baseline to recover an existing service.
 ### Schema-aware native owner update
 
 For ordinary saved source changes in the authorized synthetic live project,
-the connection loop owns admission of a single native Watch. Do not start a
-second one. When the existing configured owners are running, native Compose
-initial convergence builds current inputs using BuildKit and replaces diverged
-services before monitoring future edits. Its arguments are equivalent to:
+use the existing Surface entrypoint:
 
-```powershell
-docker @live watch --prune=false identity dsh wlt payment-mock
-```
+    pnpm dev
 
-Include Payment Mock only when already provisioned, and admit owner services
-only with their existing dependencies and matching native configuration hashes.
-A confirmed transient loss of the owned session triggers fresh native readback
-and recovery; do not replace another executor's Watch. If initial convergence
-fails or a selected owner is refused/unready, use native `--no-up` for future
-edits without retrying the refused owner on a timer. This fallback does not
-recover missed edits; use the scoped owner procedure for outstanding convergence.
-Native initial Up may not watch edits made concurrently before its watcher is
-enabled; verify the current source at admission when exact parity matters.
-Native Watch can replace a container before startup admission; incompatible
-storage can temporarily stop that owner. A failed build preserves the previous
-running container. The existing serving admission fails closed and
-`restart: "no"` prevents retry storms. No implicit database provisioning,
-baseline replay, schema/grant/credential change or extra pre_start hook.
-For deliberate schema, storage and configuration transitions pause the owned
-Watch and use the scoped procedure below, preserving other services.
+Install the official Windows x86_64 Tilt release admitted by [Tiltfile](Tiltfile)
+in the user tool path and verify its official release checksum before running.
+The entrypoint owns exactly one Tilt process; never start a separate Tilt
+or Compose Watch on this project. The native Tiltfile derives source-built
+resources and file dependencies from the canonical Compose build contexts
+and their Docker ignore rules. Tilt schedules the existing scoped owner
+command serially, with initial reconciliation and source-triggered updates.
+It does not run a second Compose lifecycle, load private environment values
+into its configuration, prune images, provision Kubernetes or publish ports.
+An invalid build or owner admission failure leaves the previous serving
+container untouched; independent admitted resources continue. An identical
+healthy platform manifest does not cause a replacement. A refused unchanged
+image is not restarted. A confirmed transient loss of the owned scheduler
+requires fresh native readback; a known denial stops recovery.
+
+Only existing configuration-matching resources are selected at session
+admission. The owner command rechecks exact configuration, actual resource
+identity and healthy dependencies at the mutation boundaries. Missing or
+configuration-diverged resources require explicit owner reconciliation, not
+implicit creation. Pause the owned session and coordinate the actual writer
+before deliberate schema, storage or configuration transitions. A source
+save never authorizes database mutation. Follow SQL-01 and the scoped
+procedure below, preserving unaffected resources.
 
 One executor holds the affected owner image/configuration/database transition
 and coordinates conflicting writers. Verify the approved context, effective
@@ -566,7 +568,7 @@ revision in the same transaction.
 
 | Change | Native action |
 | --- | --- |
-| Effective service or provisioned Payment Mock build inputs | Native Watch automatic scoped rebuild; native initial convergence for running admitted services; owner procedure for fallback or protected transitions |
+| Effective service or provisioned Payment Mock build inputs | Native Tilt scheduling and guarded Compose/BuildKit update; explicit owner procedure for configuration or protected transitions |
 | Container settings only | Reuse the image; verify candidate configuration and owner admission before scoped replacement |
 | UI, SDK, tests or docs outside image inputs | No Docker build or restart |
 | SQL or grants | Separate owner SQL-01 transition |
@@ -574,7 +576,7 @@ revision in the same transaction.
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
 Live Development is the only image-build path in the current phase. Use
-native Watch for ordinary saved local build inputs or the scoped admission above for deliberate transitions; verify actual build inputs and image ID, then the authorized running
+native Tilt scheduling for ordinary saved local build inputs or the scoped admission above for deliberate transitions; verify actual build inputs and image ID, then the authorized running
 container's image/configuration and behavior. A tag mismatch alone neither
 proves outdated code nor requires a build. Do not create separate SHA-tagged
 images for development or acceptance. Git delivery and CI remain exact-candidate
