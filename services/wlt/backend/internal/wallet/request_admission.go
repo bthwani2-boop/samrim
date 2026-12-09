@@ -171,6 +171,7 @@ const (
 	walletTargetStore
 	walletTargetCheckout
 	walletTargetAssignment
+	walletTargetBeneficiary
 )
 
 func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
@@ -192,6 +193,11 @@ func (target walletTarget) admit(r *http.Request) (*historyCursor, bool) {
 		}
 	case walletTargetAssignment:
 		if !financialdomain.ValidID(r.PathValue("assignmentID")) {
+			return nil, false
+		}
+	case walletTargetBeneficiary:
+		role := r.PathValue("beneficiaryRole")
+		if (role != "merchant" && role != "captain") || !validActorID(r.PathValue("actorId")) {
 			return nil, false
 		}
 	default:

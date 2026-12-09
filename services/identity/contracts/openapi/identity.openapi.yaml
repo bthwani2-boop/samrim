@@ -135,6 +135,7 @@ components:
               - listCurrentCaptainPersonalFundingTransactions
               - getCurrentCaptainCodCoverage
               - getCurrentCaptainCodHold
+              - getCurrentCaptainSettlementDestination
             x-bthwani-destination: wlt
             x-bthwani-roles:
               - captain
@@ -185,6 +186,8 @@ components:
               - getOperatorCommercialAgreementReview
               - getOperatorStoreCommissionReceivables
               - recordOperatorStoreCommissionRemittance
+              - getOperatorBeneficiaryDestination
+              - recordOperatorBeneficiaryDestination
               - recordIsolatedFinanceAgreementProposal
               - recordIsolatedFinanceAgreementDecision
             x-bthwani-destination: wlt

@@ -3,6 +3,12 @@
 
 export { type AgreementDecisionInput, type AgreementProposalInput, prepareFinanceAgreementDecision, prepareFinanceAgreementProposal, prepareMerchantAgreementDecision, prepareMerchantAgreementDecisionDraft } from "./agreement-command-input.ts";
 export { claimAgreementRecovery, isAgreementRecoveryFingerprint } from "./agreement-recovery.ts";
+export {
+  type BeneficiaryDestination, type BeneficiaryDestinationInput, type BeneficiaryDestinationReadback,
+  type BeneficiaryDestinationReceipt, type BeneficiaryRole, createBrowserFinanceBeneficiaryDestination,
+  type DestinationIdentifierType, type DestinationStatus, parseBeneficiaryDestinationReadback,
+  parseBeneficiaryDestinationReceipt, prepareBeneficiaryDestinationInput, readCurrentCaptainSettlementDestination,
+} from "./beneficiary-settlement.ts";
 export { type CaptainCodCoverage, type CaptainCodHold, type CaptainCodHoldReadback, parseCaptainCodCoverage, parseCaptainCodHoldReadback } from "./cod-coverage-readback.ts";
 export { type CommercialAgreementReview, parseCommercialAgreementReview, readOperatorCommercialAgreementReview, readOwnedMerchantCommercialAgreementReview } from "./commercial-agreement.ts";
 export {

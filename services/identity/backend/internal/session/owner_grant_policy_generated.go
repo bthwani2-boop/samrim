@@ -67,6 +67,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainPersonalFundingBalance":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
+	case "getCurrentCaptainSettlementDestination":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCaptainStanding":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"captain"}, permissions: []string{}}, true
 	case "getCurrentCustomerAddress":
@@ -89,6 +91,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
 	case "getMerchantStoreRegistrationReceipt":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "getOperatorBeneficiaryDestination":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "getOperatorCaptainStanding":
 		return ownerGrantOperation{destination: "dsh", id: operation, roles: []string{"operator"}, permissions: []string{"operations"}}, true
 	case "getOperatorCommercialAgreementReview":
@@ -193,6 +197,8 @@ func ownerGrantPolicy(operation string) (ownerGrantOperation, bool) {
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "recordIsolatedMerchantAgreementDecision":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"merchant"}, permissions: []string{}}, true
+	case "recordOperatorBeneficiaryDestination":
+		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "recordOperatorStoreCommissionRemittance":
 		return ownerGrantOperation{destination: "wlt", id: operation, roles: []string{"operator"}, permissions: []string{"finance"}}, true
 	case "registerCompanyEmployee":

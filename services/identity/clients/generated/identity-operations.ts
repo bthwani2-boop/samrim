@@ -1,6 +1,6 @@
 // GENERATED - do not edit. Run: node tools/dev/generate-openapi-operations.mjs
 // Owner contract is services/identity/contracts/openapi/identity.openapi.yaml.
-// Normalized OpenAPI SHA-256: caea2cfec2796bda956230d00033663d834930465096966dcb910f3dc61fe48e
+// Normalized OpenAPI SHA-256: 14469007dee10ce51b79aa182065d0c9e307e3680a9279871aa6c74f2d0c2142
 // DTO and runtime validation remain the owner's responsibility.
 export const identityOperations = {
   admitVerifiedCurrentCustomerAsMerchant: { method: "POST", path: "/v1/actors/me/merchant-role" },
@@ -74,6 +74,7 @@ export const browserOwnerOperations = {
   getCurrentCaptainCodCoverage: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainCodHold: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainPersonalFundingBalance: {"destination":"wlt","roles":["captain"],"permissions":[]},
+  getCurrentCaptainSettlementDestination: {"destination":"wlt","roles":["captain"],"permissions":[]},
   getCurrentCaptainStanding: {"destination":"dsh","roles":["captain"],"permissions":[]},
   getCurrentCustomerAddress: {"destination":"dsh","roles":["customer"],"permissions":[]},
   getCurrentCustomerCart: {"destination":"dsh","roles":["customer"],"permissions":[]},
@@ -85,6 +86,7 @@ export const browserOwnerOperations = {
   getMerchantStoreProfile: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   getMerchantStoreRegistrationOptions: {"destination":"dsh","roles":["merchant"],"permissions":[]},
   getMerchantStoreRegistrationReceipt: {"destination":"dsh","roles":["merchant"],"permissions":[]},
+  getOperatorBeneficiaryDestination: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorCaptainStanding: {"destination":"dsh","roles":["operator"],"permissions":["operations"]},
   getOperatorCommercialAgreementReview: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   getOperatorStoreCommissionReceivables: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
@@ -137,6 +139,7 @@ export const browserOwnerOperations = {
   recordIsolatedFinanceAgreementDecision: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   recordIsolatedFinanceAgreementProposal: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   recordIsolatedMerchantAgreementDecision: {"destination":"wlt","roles":["merchant"],"permissions":[]},
+  recordOperatorBeneficiaryDestination: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   recordOperatorStoreCommissionRemittance: {"destination":"wlt","roles":["operator"],"permissions":["finance"]},
   registerCompanyEmployee: {"destination":"dsh","roles":["operator"],"permissions":["hr"]},
   registerMerchantEmployee: {"destination":"dsh","roles":["merchant"],"permissions":[]},

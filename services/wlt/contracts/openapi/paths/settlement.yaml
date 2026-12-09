@@ -1,0 +1,142 @@
+paths:
+  /v1/captains/me/settlement-destination:
+    get:
+      operationId: getCurrentCaptainSettlementDestination
+      summary: Read the current Captain's latest Finance-verified receiving destination
+      description: Read-only beneficiary view of the verified receiving destination recorded by Finance in WLT. Absence returns null; never authorizes payout or destination mutation.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      responses:
+        '200':
+          description: Current Captain receiving destination or explicit absence
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationReadback' }
+        '400':
+          description: Invalid request representation
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Captain role required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: Read-only resource permits GET only
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Owner unavailable
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+  /v1/operators/beneficiaries/{beneficiaryRole}/{actorId}/destination:
+    get:
+      operationId: getOperatorBeneficiaryDestination
+      summary: Read a beneficiary's latest Finance-verified receiving destination
+      description: Requires a current Operator session and explicit Identity finance grant.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: beneficiaryRole
+          in: path
+          required: true
+          schema: { type: string, enum: [merchant, captain] }
+        - name: actorId
+          in: path
+          required: true
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+      responses:
+        '200':
+          description: Latest beneficiary receiving destination or explicit absence
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationReadback' }
+        '400':
+          description: Invalid path identity or request representation
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Explicit Finance permission required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '405':
+          description: Method not allowed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+        '503':
+          description: Owner unavailable
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/Error' }
+    post:
+      operationId: recordOperatorBeneficiaryDestination
+      summary: Record or revoke a Finance-verified external receiving destination for a beneficiary
+      description: Requires a current Operator session and explicit Identity finance grant. Appends an immutable destination record in WLT; exact replay returns REPLAYED.
+      security:
+        - OpaqueSession: []
+        - BrowserOwnerGrant: []
+      parameters:
+        - name: beneficiaryRole
+          in: path
+          required: true
+          schema: { type: string, enum: [merchant, captain] }
+        - name: actorId
+          in: path
+          required: true
+          schema: { $ref: '../wlt.openapi.yaml#/components/schemas/IdentityActorId' }
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationInput' }
+      responses:
+        '200':
+          description: Destination recorded or exact idempotent replay confirmed
+          headers:
+            Cache-Control:
+              schema: { type: string, const: no-store }
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationReceipt' }
+        '400':
+          description: Invalid request or fields
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationError' }
+        '401': { $ref: '../wlt.openapi.yaml#/components/responses/Unauthorized' }
+        '403':
+          description: Explicit Finance permission required
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationError' }
+        '405':
+          description: Method not allowed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationError' }
+        '409':
+          description: Conflicting operation replay
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationError' }
+        '503':
+          description: Owner unavailable or unconfirmed
+          content:
+            application/json:
+              schema: { $ref: '../wlt.openapi.yaml#/components/schemas/BeneficiaryDestinationError' }
