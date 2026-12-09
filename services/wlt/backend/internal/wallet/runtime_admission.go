@@ -66,7 +66,7 @@ func VerifyRuntimeAdmission(ctx context.Context, db *sql.DB) error {
 // Native PostgreSQL 18 deparse fingerprints are derived evidence, not authored
 // financial policy. Rederive from the fresh owner baseline after an intentional
 // schema change. Noncanonical deparse settings fail closed.
-const ownerTableCatalogFingerprint = "fd21f8faf99587f21300daf1c27d8a6897d9f09268d11639801cf65b0f5a6430"
+const ownerTableCatalogFingerprint = "42c41f5b2ade426ba9d24679f705d9a89efc4d960134ac2733b1138795e9b27f"
 
 // The serving and synthetic command principals share one owner catalog
 // contract. Their identities and admitted command sets remain distinct.
@@ -93,11 +93,15 @@ WITH
       ('captain_financial_relationship_events','r',false,NULL::text),
       ('funding_intents','r',false,NULL::text),
       ('wallet_funding_journal','r',false,NULL::text),
+      ('wallet_ledger_postings','r',false,NULL::text),
+      ('customer_wallet_holds','r',false,NULL::text),
+      ('customer_wallet_hold_resolutions','r',false,NULL::text),
       ('wallet_funding_entries','v',false,'fe88f8dabce757749405f286252eeae0498fab8a760cc3514b5fae9e12b54b0d'),
+      ('wallet_ledger_entries','v',false,'0846c82c5699b00c90b8598c6a602984fe3dec1d2dbb3bb62a5fef82e3d955a6'),
       ('wallet_funding_balances','v',false,'de86e953c95596602ae4317de9e0a513a459ddcc1a310dae46ab7fb84503dc5d'),
       ('captain_personal_funding_balances','v',true,'62b8ea670efe0ae71df11768c57d6b784a4f3204176eeaf38b2fd58a82ffa4c7'),
-      ('customer_wallet_balances','v',true,'3edd0d78a6bcc1718e8e22ad4e914dc2a67be531fd2b9838112b695ad05b365d'),
-      ('customer_wallet_availability','v',true,'7567500ce9faf34b43fb85d859936a5a0a0774efefd7bbaaf625700e117de341'),
+      ('customer_wallet_balances','v',true,'6353bd41668aa64c54f1ed72e5254a0a2b9a35060a6a3d3dbcd17117e34833d8'),
+      ('customer_wallet_availability','v',true,'ae495c4671881d7ffad4641f4dbcea0a7bac580d15db40a902f7e208f33b01dd'),
       ('customer_funding_history','v',true,'4825c705d74559d56d758d93038e5f34953fd9bd5fd78f6c44930360da2fb5e6'),
       ('captain_funding_history','v',true,'2ea81e1a4f8f816f16e86952a08acc0922efd813cdf92aaf27f4838b07eb9db6'),
       ('store_commercial_agreement_proposals','r',false,NULL::text),
@@ -120,6 +124,7 @@ WITH
       ('current_beneficiary_destinations','v',true,'ddaf3d040be221a7a516d2cbb7418e31efa4a6929b833b74e4647d65decc5e0c'),
       ('latest_settlement_intakes','v',true,'dea91fb543aaefd74d685ed6c39a981f4296a6b2cb69c5daf31743c4d088c0a9'),
       ('customer_manual_withdrawal_events','r',false,NULL::text),
+      ('customer_manual_withdrawal_reconciliations','r',false,NULL::text),
       ('order_refund_compensations','r',false,NULL::text),
       ('customer_manual_withdrawal_status','v',true,'fbe1aeb4ce1d3234a283a7cd4ab85fc95712947af6e28445cc00f02c69616d31'),
       ('order_refund_compensation_readback','v',true,'4d0119847dd732d758a8797a828481414fcb6de9e3afec41e8bc17316b90f699')
@@ -128,18 +133,20 @@ WITH
   -- owner baseline; this is the sole routine identity and grant inventory.
   routine_contract(signature, executable, sandbox, fingerprint) AS (
     VALUES
-      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false,false,'288904dd829c9e8e2cf7015b1666e02335c2eb3dabcfe281b4a8e1dde2d8018f'),
+      ('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)',false,false,'991294d4a1c0beb7c664dd11ae90e0f69a7cbedd5ea6565b9ca01f73d58928d6'),
       ('wlt.append_commercial_agreement_proposal(text,bigint,text,text,text,text,integer,bigint,integer,text[],timestamptz,text,text)',true,false,'ebf3ecde6fa8073449f5e1cd588caa6bbb6b87258ff160861ef0dc40a7217df9'),
       ('wlt.available_captain_cod_cover_yer(text)',false,false,'e4fb7c9d103d3d27a6932079788c94b7313d10fe107934379c5c6dc87edc21bc'),
-      ('wlt.available_order_wallet_yer(text)',false,false,'c78dc64ca2565c7941df08841dea13ff7119f15415c7eb8025a77cddb37657b3'),
+      ('wlt.available_customer_wallet_yer(text)',false,false,'5370ea3ea2e5bc293f679df8952bc18a389b8cc1cb4e0c59ec653f8f7f197405'),
+      ('wlt.available_order_wallet_yer(text)',false,false,'6e115ac2803968baedcc0a023ed27d988b700c962bed48fa82bb77597cac5b30'),
       ('wlt.current_captain_financial_relationship(text)',false,false,'41973a82f9bf5c24aae896b3028d8ae2d8a150b543bd6fa4f33ec68582a60067'),
       ('wlt.debit_captain_cod_collection(text,text,text)',false,false,'a31bca41338bc6b028efcf67e0af3602275ad865ba1e37b215ef2439ee83151a'),
       ('wlt.guard_reserved_funding_reversal()',false,false,'9398083bb770d536caa9f7c27cc79f18105112fb15c4041cb62b9fce2eb99ad1'),
       ('wlt.lock_captain_financial_relationship(text)',false,false,'fb53e9dde10957048a5618319c7312af2eb813f56b35808250c5eddcf240d235'),
-      ('wlt.lock_wallet_rights(text)',false,false,'204d7b9327a78ea9ddbd6a1c96a318cca52ed7c4be100a2a86f70c4e5961611d'),
+      ('wlt.lock_wallet_rights(text)',false,false,'67233490265124acce9da5aac994d3ee7fd0a0b2e4e929f0999aa72773e3ad6d'),
+      ('wlt.reconcile_customer_manual_withdrawal(text,text,text,bigint,text,text,text,text,text)',true,false,'67fde4a46b662267318447f3a137f6c498a190a24493fd4294063b8f17d912e0'),
       ('wlt.record_beneficiary_destination(text,text,text,text,text,text,text,text,text,text,text)',true,false,'79706b3e0639982ca9f9f982ed1055285eff9ebf670a813c1ff59c759b42a58e'),
       ('wlt.record_commercial_agreement_decision(text,bigint,text,text,text,text,text)',true,false,'df1686fcff1bee96cd21fc8ec7b98589aad0a08231918ede077d25ed48accaee'),
-      ('wlt.record_customer_manual_withdrawal_event(text,text,text,text,bigint,text,text,text)',true,false,'8eda7207d2ae6aa96a283e2cb670e030aae52052f51ea3354bdfcb76d0d6539c'),
+      ('wlt.record_customer_manual_withdrawal_event(text,text,text,text,bigint,text,text,text)',true,false,'30573550b2cdb8a36b3b6b61f79ad337578a4d2ce98eb30e7a28073c3261f449'),
       ('wlt.record_order_refund_compensation(text,text,text,text,bigint,bigint,text,text)',true,false,'2ccda94a8f91c2f9718199ec8ab6a9fbd88d842210f30f199a17a31f4bb5e6e7'),
       ('wlt.record_settlement_intake(text,text,text,text,text,bigint)',true,false,'0cf14a215860a18e9b8b8735823cde2cfd471047e296df9be110d523fbbb02fe'),
       ('wlt.record_store_commission_receivable(text,text,text,text,bigint,bigint,integer)',false,false,'dc82dbc5d0d88bc3d9e5e33a70d2a00667c1ab63efd071aab96e9df9e81b830d'),
@@ -147,7 +154,8 @@ WITH
       ('wlt.reject_commercial_proposal_rewrite()',false,false,'aa3ea790fe618ca4c8a0152c91398f7467e0ff4c80dfdcea0b1c5b4a48f11ef6'),
       ('wlt.reject_funding_rewrite()',false,false,'abb731c10f9d005da7ffbd06b339acf89daef828aca4f4d6c4a8ebb55d6b9e3b'),
       ('wlt.release_captain_cod_hold(text,text,text,text)',false,false,'4d5aad012a3c29bb1024fa792503b940d4d3fb653d328cfd8a1a52eb3e2f1116'),
-      ('wlt.release_order_payment(text,text,text,text)',false,false,'9e647c17af0b0d9e95a031b1880ad25614aef2c7e19c3474a101ba03980d6913'),
+      ('wlt.release_held_customer_manual_withdrawal(text,text,text,text,text,text)',true,false,'0a2b37d78abe2fc119d9576f931cb32075fe37ba6af20636a3c78dedcad4ddbd'),
+      ('wlt.release_order_payment(text,text,text,text)',false,false,'04ea247375c194288fa3cc0495ac1f5adda1aace261965a2d0ddc345439d33db'),
       ('wlt.reserve_captain_cod_coverage(text,text,text,text,bigint,bigint)',false,false,'fbadb77868b9f63297e27c58b65d5af71d5e75aa415a4347d8d6d20aed666242'),
       ('wlt.valid_actor_id(text)',false,false,'ad02dac9c09234f2a54fb09e19d60a795cdf732516dacff6276b9fece038c763'),
       ('wlt.valid_agreement_reason(text)',false,false,'50f891895e95a1630d7b7d74a9def05193cc5c103cd2fdadb7349f4e5f530974'),
@@ -247,6 +255,9 @@ WITH
       ('wallet_funding_journal','wallet_funding_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
       ('wallet_funding_journal','wallet_funding_reversal_matches_original','wlt.verify_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
       ('wallet_funding_journal','wallet_funding_reservation_guard','wlt.guard_reserved_funding_reversal()',7,' WHEN ((new.reverses_funding_id IS NOT NULL)) EXECUTE FUNCTION '),
+      ('wallet_ledger_postings','wallet_ledger_postings_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('customer_wallet_holds','customer_wallet_holds_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
+      ('customer_wallet_hold_resolutions','customer_wallet_hold_resolutions_immutable','wlt.reject_funding_rewrite()',58,NULL::text),
       ('store_commercial_agreement_proposals','commercial_proposal_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('store_commercial_agreement_decisions','commercial_decision_immutable','wlt.reject_commercial_proposal_rewrite()',58,NULL),
       ('order_payment_allocations','order_payment_allocations_immutable','wlt.reject_funding_rewrite()',58,NULL),
@@ -259,6 +270,7 @@ WITH
       ('beneficiary_destinations','beneficiary_destinations_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('settlement_intakes','settlement_intakes_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('customer_manual_withdrawal_events','manual_withdrawal_events_immutable','wlt.reject_funding_rewrite()',58,NULL),
+      ('customer_manual_withdrawal_reconciliations','manual_withdrawal_reconciliations_immutable','wlt.reject_funding_rewrite()',58,NULL),
       ('order_refund_compensations','order_refund_compensations_immutable','wlt.reject_funding_rewrite()',58,NULL)
   )
 SELECT

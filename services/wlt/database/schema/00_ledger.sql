@@ -274,3 +274,75 @@ CREATE TRIGGER wallet_funding_matches_intent
 BEFORE INSERT ON wlt.wallet_funding_journal
 FOR EACH ROW WHEN (NEW.reverses_funding_id IS NULL)
 EXECUTE FUNCTION wlt.verify_funding_intent();
+
+-- All decisions that consume, release, settle or reverse customer wallet rights
+-- acquire the same transaction lock before reading current availability.
+CREATE FUNCTION wlt.lock_wallet_rights(p_actor text) RETURNS void
+LANGUAGE plpgsql SET search_path = pg_catalog AS $lock$
+BEGIN
+    IF current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'read committed required for wallet rights' USING ERRCODE = '42501';
+    END IF;
+    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_actor, 0));
+END;
+$lock$;
+REVOKE ALL ON FUNCTION wlt.lock_wallet_rights(text) FROM PUBLIC;
+
+-- Generalized immutable monetary effect postings beyond personal funding
+-- (e.g., reconciled manual withdrawals and verified order compensations).
+-- Each source identity may post at most once; legs balance to exact 0 YER.
+CREATE TABLE wlt.wallet_ledger_postings (
+    posting_id text PRIMARY KEY CHECK (posting_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    source_kind text NOT NULL CHECK (source_kind IN ('CUSTOMER_MANUAL_WITHDRAWAL', 'ORDER_REFUND_COMPENSATION')),
+    source_id text NOT NULL CHECK (source_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    operation_id text NOT NULL UNIQUE CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    actor_id text NOT NULL CONSTRAINT wallet_ledger_posting_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
+    beneficiary_role text NOT NULL CONSTRAINT wallet_ledger_posting_role_domain CHECK (beneficiary_role IN ('customer')),
+    amount_yer bigint NOT NULL CHECK (amount_yer > 0),
+    currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
+    posted_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+        CONSTRAINT wallet_ledger_posting_posted_at_domain
+        CHECK (posted_at > TIMESTAMPTZ '0001-01-01 00:00:00+00'
+           AND posted_at < TIMESTAMPTZ '10000-01-01 00:00:00+00'),
+    UNIQUE (source_kind, source_id)
+);
+CREATE INDEX wallet_ledger_postings_actor
+    ON wlt.wallet_ledger_postings (beneficiary_role, actor_id, posted_at DESC, posting_id DESC);
+REVOKE ALL ON wlt.wallet_ledger_postings FROM PUBLIC;
+CREATE TRIGGER wallet_ledger_postings_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.wallet_ledger_postings
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+
+-- Single authoritative store for active Customer wallet holds (checkout
+-- allocations and approved manual withdrawals) and their immutable resolutions.
+CREATE TABLE wlt.customer_wallet_holds (
+    hold_kind text NOT NULL CHECK (hold_kind IN ('ORDER_PAYMENT', 'MANUAL_WITHDRAWAL')),
+    hold_id text NOT NULL CHECK (hold_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    actor_id text NOT NULL CONSTRAINT customer_wallet_hold_actor_domain CHECK (wlt.valid_actor_id(actor_id)),
+    amount_yer bigint NOT NULL CHECK (amount_yer > 0),
+    currency text NOT NULL DEFAULT 'YER' CHECK (currency = 'YER'),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (hold_kind, hold_id)
+);
+CREATE INDEX customer_wallet_holds_actor ON wlt.customer_wallet_holds (actor_id);
+REVOKE ALL ON wlt.customer_wallet_holds FROM PUBLIC;
+CREATE TRIGGER customer_wallet_holds_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.customer_wallet_holds
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+
+CREATE TABLE wlt.customer_wallet_hold_resolutions (
+    hold_kind text NOT NULL,
+    hold_id text NOT NULL,
+    resolution text NOT NULL CHECK (resolution IN ('RELEASED', 'SETTLED')),
+    operation_id text NOT NULL UNIQUE CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    posting_id text UNIQUE REFERENCES wlt.wallet_ledger_postings(posting_id),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp(),
+    PRIMARY KEY (hold_kind, hold_id),
+    FOREIGN KEY (hold_kind, hold_id) REFERENCES wlt.customer_wallet_holds(hold_kind, hold_id),
+    CHECK ((resolution = 'SETTLED' AND posting_id IS NOT NULL)
+        OR (resolution = 'RELEASED' AND posting_id IS NULL))
+);
+REVOKE ALL ON wlt.customer_wallet_hold_resolutions FROM PUBLIC;
+CREATE TRIGGER customer_wallet_hold_resolutions_immutable
+BEFORE UPDATE OR DELETE OR TRUNCATE ON wlt.customer_wallet_hold_resolutions
+FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();

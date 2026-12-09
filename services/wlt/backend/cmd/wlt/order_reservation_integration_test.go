@@ -240,6 +240,39 @@ func verifySharedCustomerWalletHolds(t *testing.T, ctx context.Context, owner, r
 				assertSQLState(t, err, "23514")
 				_, err = runtime.ExecContext(ctx, record, held, "RECONCILED_COMPLETED", held+"-complete", actor, "other-operator", "unchecked-statement")
 				assertSQLState(t, err, "23514")
+
+				// Self-reconciliation by requester or approver must fail closed.
+				const reconcile = "SELECT wlt.reconcile_customer_manual_withdrawal($1,$2,$3,900,$4,'dest-verified-01','rcpt-tx-0001','stmt-row-0001','Matched statement')"
+				_, err = runtime.ExecContext(ctx, reconcile, held, held+"-self-req", actor, "request-operator")
+				assertSQLState(t, err, "23514")
+				_, err = runtime.ExecContext(ctx, reconcile, held, held+"-self-app", actor, "approve-operator")
+				assertSQLState(t, err, "23514")
+
+				// Independent reconciliation settles hold and posts balanced debit with zero spendable bounce.
+				var recState string
+				if err = runtime.QueryRowContext(ctx, reconcile, held, held+"-reconcile", actor, "reconcile-operator").Scan(&recState); err != nil || recState != "RECONCILED" {
+					t.Fatalf("reconcile held withdrawal: state=%q err=%v", recState, err)
+				}
+				if err = runtime.QueryRowContext(ctx, reconcile, held, held+"-reconcile", actor, "reconcile-operator").Scan(&recState); err != nil || recState != "REPLAYED" {
+					t.Fatalf("reconcile replay: state=%q err=%v", recState, err)
+				}
+				var afterPosted, afterAvailable, ledgerNet int64
+				if err = runtime.QueryRowContext(ctx, "SELECT balance_yer,available_yer FROM wlt.customer_wallet_availability WHERE actor_id=$1", actor).Scan(&afterPosted, &afterAvailable); err != nil || afterPosted != 100 || afterAvailable != 100 {
+					t.Fatalf("post-reconcile balance=%d available=%d err=%v", afterPosted, afterAvailable, err)
+				}
+				if err = owner.QueryRowContext(ctx, "SELECT sum(CASE side WHEN 'debit' THEN amount_yer ELSE -amount_yer END) FROM wlt.wallet_ledger_entries").Scan(&ledgerNet); err != nil || ledgerNet != 0 {
+					t.Fatalf("ledger conservation net=%d err=%v", ledgerNet, err)
+				}
+			} else if name == "hold-vs-checkout" {
+				// Independent release of a held withdrawal restores exact available balance.
+				var relState string
+				if err = runtime.QueryRowContext(ctx, "SELECT wlt.release_held_customer_manual_withdrawal($1,$2,$3,'release-operator','ev-not-sent-01','Transfer confirmed not executed')", first, first+"-release", actor).Scan(&relState); err != nil || relState != "RELEASED" {
+					t.Fatalf("release held withdrawal: state=%q err=%v", relState, err)
+				}
+				var afterPosted, afterAvailable int64
+				if err = runtime.QueryRowContext(ctx, "SELECT balance_yer,available_yer FROM wlt.customer_wallet_availability WHERE actor_id=$1", actor).Scan(&afterPosted, &afterAvailable); err != nil || afterPosted != 1000 || afterAvailable != 1000 {
+					t.Fatalf("post-release balance=%d available=%d err=%v", afterPosted, afterAvailable, err)
+				}
 			}
 		})
 	}

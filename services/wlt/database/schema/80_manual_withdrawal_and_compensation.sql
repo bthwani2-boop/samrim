@@ -1,5 +1,6 @@
 -- Isolated WLT owner baseline for exceptional Customer manual withdrawal
--- (with segregation of duties) and once-only Order line refund compensation
+-- (with segregation of duties, shared wallet holds, independent release and
+-- reconciled ledger debit) and once-only Order line refund compensation
 -- (governance/finance.md).
 DO $isolation$
 BEGIN
@@ -25,6 +26,20 @@ CREATE TABLE wlt.customer_manual_withdrawal_events (
 );
 CREATE INDEX manual_withdrawal_customer ON wlt.customer_manual_withdrawal_events(customer_actor_id);
 
+-- Independently verified transfer and official statement evidence bound to
+-- the settled ledger debit posting for a reconciled Customer manual withdrawal.
+CREATE TABLE wlt.customer_manual_withdrawal_reconciliations (
+    withdrawal_id text PRIMARY KEY CHECK (withdrawal_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    operation_id text NOT NULL UNIQUE CHECK (operation_id ~ '^[A-Za-z0-9._-]{8,128}$'),
+    posting_id text NOT NULL UNIQUE REFERENCES wlt.wallet_ledger_postings(posting_id),
+    destination_reference text NOT NULL CHECK (char_length(destination_reference) BETWEEN 4 AND 128 AND destination_reference = btrim(destination_reference) AND destination_reference !~ '[[:cntrl:]]'),
+    transfer_receipt text NOT NULL UNIQUE CHECK (char_length(transfer_receipt) BETWEEN 4 AND 128 AND transfer_receipt = btrim(transfer_receipt) AND transfer_receipt !~ '[[:cntrl:]]'),
+    statement_reference text NOT NULL UNIQUE CHECK (char_length(statement_reference) BETWEEN 4 AND 128 AND statement_reference = btrim(statement_reference) AND statement_reference !~ '[[:cntrl:]]'),
+    reconciled_by text NOT NULL CONSTRAINT manual_withdrawal_reconciler_domain CHECK (wlt.valid_actor_id(reconciled_by)),
+    recorded_at timestamptz NOT NULL DEFAULT transaction_timestamp()
+);
+REVOKE ALL ON wlt.customer_manual_withdrawal_reconciliations FROM PUBLIC;
+
 CREATE TABLE wlt.order_refund_compensations (
     adjustment_id text PRIMARY KEY CHECK (adjustment_id ~ '^[A-Za-z0-9._-]{8,128}$'),
     order_id text NOT NULL CHECK (order_id ~ '^[A-Za-z0-9._-]{8,128}$'),
@@ -42,38 +57,10 @@ CREATE INDEX order_refund_compensations_customer ON wlt.order_refund_compensatio
 
 CREATE TRIGGER manual_withdrawal_events_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON wlt.customer_manual_withdrawal_events FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
+CREATE TRIGGER manual_withdrawal_reconciliations_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
+ON wlt.customer_manual_withdrawal_reconciliations FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 CREATE TRIGGER order_refund_compensations_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON wlt.order_refund_compensations FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
-
--- Derive availability once from posted liability and every outstanding claim
--- on the Customer wallet. A withdrawal approval reserves funds until there is
--- an admitted release or a reconciled ledger debit.
-CREATE VIEW wlt.customer_wallet_availability WITH (security_barrier=true) AS
-SELECT b.actor_id,b.balance_yer,
-       b.balance_yer-COALESCE((
-           SELECT sum(hold.amount_yer)
-           FROM (
-               SELECT a.wallet_yer AS amount_yer
-               FROM wlt.order_payment_allocations a
-               WHERE a.actor_id=b.actor_id AND a.wallet_yer>0
-                 AND NOT EXISTS (SELECT 1 FROM wlt.order_payment_releases r WHERE r.checkout_id=a.checkout_id)
-               UNION ALL
-               SELECT e.amount_yer
-               FROM wlt.customer_manual_withdrawal_events e
-               WHERE e.customer_actor_id=b.actor_id AND e.stage='APPROVED_HELD'
-                 AND NOT EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events r
-                                 WHERE r.withdrawal_id=e.withdrawal_id AND r.stage='REJECTED')
-           ) hold
-       ),0) AS available_yer
-FROM wlt.customer_wallet_balances b;
-REVOKE ALL ON wlt.customer_wallet_availability FROM PUBLIC;
-GRANT SELECT ON wlt.customer_wallet_availability TO bthwani_wlt_runtime;
-
-CREATE FUNCTION wlt.available_order_wallet_yer(p_actor text) RETURNS numeric
-LANGUAGE sql STABLE SET search_path=pg_catalog AS $available$
-    SELECT COALESCE((SELECT available_yer FROM wlt.customer_wallet_availability WHERE actor_id=p_actor),0);
-$available$;
-REVOKE ALL ON FUNCTION wlt.available_order_wallet_yer(text) FROM PUBLIC;
 
 CREATE VIEW wlt.customer_manual_withdrawal_status WITH (security_barrier = true) AS
 SELECT DISTINCT ON (e.withdrawal_id)
@@ -98,7 +85,7 @@ REVOKE ALL ON wlt.order_refund_compensation_readback FROM PUBLIC;
 GRANT SELECT ON wlt.order_refund_compensation_readback TO bthwani_wlt_runtime;
 
 -- Owner-only transactional manual withdrawal stage transition with strict
--- segregation of duties (requester != approver != reconciler) and balance cap.
+-- segregation of duties (requester != approver) and unified wallet hold creation.
 CREATE FUNCTION wlt.record_customer_manual_withdrawal_event(
     p_withdrawal text, p_stage text, p_operation text, p_customer text,
     p_amount bigint, p_actor text, p_statement_ref text, p_reason text
@@ -144,9 +131,11 @@ BEGIN
         IF EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'REJECTED') THEN
             RAISE EXCEPTION 'rejected withdrawal cannot be approved' USING ERRCODE = '23514';
         END IF;
-        IF wlt.available_order_wallet_yer(p_customer) < p_amount THEN
+        IF wlt.available_customer_wallet_yer(p_customer) < p_amount THEN
             RAISE EXCEPTION 'insufficient available customer wallet balance' USING ERRCODE = '23514';
         END IF;
+        INSERT INTO wlt.customer_wallet_holds (hold_kind, hold_id, actor_id, amount_yer)
+        VALUES ('MANUAL_WITHDRAWAL', p_withdrawal, p_customer, p_amount);
     ELSIF p_stage = 'REJECTED' THEN
         SELECT * INTO req FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'REQUESTED';
         IF NOT FOUND OR req.customer_actor_id <> p_customer OR req.amount_yer <> p_amount THEN
@@ -164,6 +153,135 @@ BEGIN
     RETURN 'RECORDED';
 END;
 $withdraw$;
+
+-- Independently authorized release of a held manual withdrawal when the
+-- external transfer was confirmed not executed. Atomically releases the hold
+-- and records the terminal REJECTED event under the shared wallet lock.
+CREATE FUNCTION wlt.release_held_customer_manual_withdrawal(
+    p_withdrawal text, p_operation text, p_customer text, p_actor text,
+    p_release_evidence text, p_reason text
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $release_wd$
+DECLARE
+    prior wlt.customer_manual_withdrawal_events%ROWTYPE;
+    req wlt.customer_manual_withdrawal_events%ROWTYPE;
+    held wlt.customer_manual_withdrawal_events%ROWTYPE;
+BEGIN
+    IF current_database() <> 'bthwani_wlt_dev'
+        OR current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE = '42501';
+    END IF;
+    IF p_withdrawal IS NULL OR p_withdrawal !~ '^[A-Za-z0-9._-]{8,128}$'
+       OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
+       OR wlt.valid_actor_id(p_customer) IS NOT TRUE
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
+       OR p_release_evidence IS NULL OR char_length(p_release_evidence) NOT BETWEEN 4 AND 128 OR p_release_evidence <> btrim(p_release_evidence) OR p_release_evidence ~ '[[:cntrl:]]'
+       OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason <> btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
+        RAISE EXCEPTION 'invalid held manual withdrawal release' USING ERRCODE = '23514';
+    END IF;
+    PERFORM wlt.lock_wallet_rights(p_customer);
+    SELECT * INTO prior FROM wlt.customer_manual_withdrawal_events WHERE operation_id = p_operation;
+    IF FOUND THEN
+        IF prior.withdrawal_id = p_withdrawal AND prior.stage = 'REJECTED'
+           AND prior.customer_actor_id = p_customer AND prior.actor_id = p_actor
+           AND prior.reason = p_reason THEN
+            RETURN 'REPLAYED';
+        END IF;
+        RAISE EXCEPTION 'conflicting manual withdrawal release replay' USING ERRCODE = '23505';
+    END IF;
+    SELECT * INTO req FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'REQUESTED';
+    SELECT * INTO held FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'APPROVED_HELD';
+    IF req.withdrawal_id IS NULL OR held.withdrawal_id IS NULL
+       OR held.customer_actor_id <> p_customer
+       OR req.actor_id = p_actor OR held.actor_id = p_actor THEN
+        RAISE EXCEPTION 'held withdrawal release requires distinct independent authority' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage IN ('RECONCILED_COMPLETED', 'REJECTED')) THEN
+        RAISE EXCEPTION 'withdrawal already finalized' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO wlt.customer_wallet_hold_resolutions (hold_kind, hold_id, resolution, operation_id, posting_id)
+    VALUES ('MANUAL_WITHDRAWAL', p_withdrawal, 'RELEASED', p_operation, NULL);
+    INSERT INTO wlt.customer_manual_withdrawal_events (
+        withdrawal_id, stage, operation_id, customer_actor_id, amount_yer, actor_id, statement_reference, reason
+    ) VALUES (
+        p_withdrawal, 'REJECTED', p_operation, p_customer, held.amount_yer, p_actor, NULL, p_reason
+    );
+    RETURN 'RELEASED';
+END;
+$release_wd$;
+
+-- Independently authorized reconciliation of a held Customer manual withdrawal.
+-- Verifies 3-way segregation of duties (requester != approver != reconciler),
+-- destination, unique transfer receipt and unique official statement reference,
+-- then atomically posts the balanced ledger debit and settles the hold so
+-- spendable availability never bounces.
+CREATE FUNCTION wlt.reconcile_customer_manual_withdrawal(
+    p_withdrawal text, p_operation text, p_customer text, p_amount bigint,
+    p_actor text, p_destination_ref text, p_transfer_receipt text,
+    p_statement_ref text, p_reason text
+) RETURNS text LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog, pg_temp AS $reconcile_wd$
+DECLARE
+    prior wlt.customer_manual_withdrawal_reconciliations%ROWTYPE;
+    prior_ev wlt.customer_manual_withdrawal_events%ROWTYPE;
+    req wlt.customer_manual_withdrawal_events%ROWTYPE;
+    held wlt.customer_manual_withdrawal_events%ROWTYPE;
+BEGIN
+    IF current_database() <> 'bthwani_wlt_dev'
+        OR current_setting('transaction_isolation') <> 'read committed' THEN
+        RAISE EXCEPTION 'isolated owner/read committed required' USING ERRCODE = '42501';
+    END IF;
+    IF p_withdrawal IS NULL OR p_withdrawal !~ '^[A-Za-z0-9._-]{8,128}$'
+       OR p_operation IS NULL OR p_operation !~ '^[A-Za-z0-9._-]{8,128}$'
+       OR wlt.valid_actor_id(p_customer) IS NOT TRUE
+       OR p_amount IS NULL OR p_amount <= 0
+       OR wlt.valid_actor_id(p_actor) IS NOT TRUE
+       OR p_destination_ref IS NULL OR char_length(p_destination_ref) NOT BETWEEN 4 AND 128 OR p_destination_ref <> btrim(p_destination_ref) OR p_destination_ref ~ '[[:cntrl:]]'
+       OR p_transfer_receipt IS NULL OR char_length(p_transfer_receipt) NOT BETWEEN 4 AND 128 OR p_transfer_receipt <> btrim(p_transfer_receipt) OR p_transfer_receipt ~ '[[:cntrl:]]'
+       OR p_statement_ref IS NULL OR char_length(p_statement_ref) NOT BETWEEN 4 AND 128 OR p_statement_ref <> btrim(p_statement_ref) OR p_statement_ref ~ '[[:cntrl:]]'
+       OR p_reason IS NULL OR char_length(p_reason) NOT BETWEEN 1 AND 300 OR p_reason <> btrim(p_reason) OR p_reason ~ '[[:cntrl:]]' THEN
+        RAISE EXCEPTION 'invalid manual withdrawal reconciliation' USING ERRCODE = '23514';
+    END IF;
+    PERFORM wlt.lock_wallet_rights(p_customer);
+    SELECT * INTO prior FROM wlt.customer_manual_withdrawal_reconciliations WHERE operation_id = p_operation;
+    IF FOUND THEN
+        SELECT * INTO prior_ev FROM wlt.customer_manual_withdrawal_events WHERE operation_id = p_operation;
+        IF prior.withdrawal_id = p_withdrawal AND prior.destination_reference = p_destination_ref
+           AND prior.transfer_receipt = p_transfer_receipt AND prior.statement_reference = p_statement_ref
+           AND prior.reconciled_by = p_actor AND prior_ev.customer_actor_id = p_customer
+           AND prior_ev.amount_yer = p_amount AND prior_ev.reason = p_reason THEN
+            RETURN 'REPLAYED';
+        END IF;
+        RAISE EXCEPTION 'conflicting manual withdrawal reconciliation replay' USING ERRCODE = '23505';
+    END IF;
+    SELECT * INTO req FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'REQUESTED';
+    SELECT * INTO held FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage = 'APPROVED_HELD';
+    IF req.withdrawal_id IS NULL OR held.withdrawal_id IS NULL
+       OR held.customer_actor_id <> p_customer OR held.amount_yer <> p_amount
+       OR req.actor_id = p_actor OR held.actor_id = p_actor THEN
+        RAISE EXCEPTION 'manual withdrawal reconciliation requires distinct prior hold' USING ERRCODE = '23514';
+    END IF;
+    IF EXISTS (SELECT 1 FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id = p_withdrawal AND stage IN ('RECONCILED_COMPLETED', 'REJECTED')) THEN
+        RAISE EXCEPTION 'withdrawal already finalized' USING ERRCODE = '23514';
+    END IF;
+    INSERT INTO wlt.wallet_ledger_postings (
+        posting_id, source_kind, source_id, operation_id, actor_id, beneficiary_role, amount_yer
+    ) VALUES (
+        p_operation, 'CUSTOMER_MANUAL_WITHDRAWAL', p_withdrawal, p_operation, p_customer, 'customer', p_amount
+    );
+    INSERT INTO wlt.customer_wallet_hold_resolutions (hold_kind, hold_id, resolution, operation_id, posting_id)
+    VALUES ('MANUAL_WITHDRAWAL', p_withdrawal, 'SETTLED', p_operation, p_operation);
+    INSERT INTO wlt.customer_manual_withdrawal_reconciliations (
+        withdrawal_id, operation_id, posting_id, destination_reference, transfer_receipt, statement_reference, reconciled_by
+    ) VALUES (
+        p_withdrawal, p_operation, p_operation, p_destination_ref, p_transfer_receipt, p_statement_ref, p_actor
+    );
+    INSERT INTO wlt.customer_manual_withdrawal_events (
+        withdrawal_id, stage, operation_id, customer_actor_id, amount_yer, actor_id, statement_reference, reason
+    ) VALUES (
+        p_withdrawal, 'RECONCILED_COMPLETED', p_operation, p_customer, p_amount, p_actor, p_statement_ref, p_reason
+    );
+    RETURN 'RECONCILED';
+END;
+$reconcile_wd$;
 
 -- Keep the compensation command closed until both owners can prove a credit.
 CREATE FUNCTION wlt.record_order_refund_compensation(
@@ -193,5 +311,9 @@ $comp$;
 
 REVOKE ALL ON FUNCTION wlt.record_customer_manual_withdrawal_event(text, text, text, text, bigint, text, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wlt.record_customer_manual_withdrawal_event(text, text, text, text, bigint, text, text, text) TO bthwani_wlt_runtime;
+REVOKE ALL ON FUNCTION wlt.release_held_customer_manual_withdrawal(text, text, text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.release_held_customer_manual_withdrawal(text, text, text, text, text, text) TO bthwani_wlt_runtime;
+REVOKE ALL ON FUNCTION wlt.reconcile_customer_manual_withdrawal(text, text, text, bigint, text, text, text, text, text) FROM PUBLIC;
+GRANT EXECUTE ON FUNCTION wlt.reconcile_customer_manual_withdrawal(text, text, text, bigint, text, text, text, text, text) TO bthwani_wlt_runtime;
 REVOKE ALL ON FUNCTION wlt.record_order_refund_compensation(text, text, text, text, bigint, bigint, text, text) FROM PUBLIC;
 GRANT EXECUTE ON FUNCTION wlt.record_order_refund_compensation(text, text, text, text, bigint, bigint, text, text) TO bthwani_wlt_runtime;

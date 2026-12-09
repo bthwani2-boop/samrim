@@ -34,19 +34,6 @@ ON wlt.order_payment_allocations FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_
 CREATE TRIGGER order_payment_releases_immutable BEFORE UPDATE OR DELETE OR TRUNCATE
 ON wlt.order_payment_releases FOR EACH STATEMENT EXECUTE FUNCTION wlt.reject_funding_rewrite();
 
--- All decisions that consume, release or reverse wallet rights take the same
--- transaction lock before reading current availability.
-CREATE FUNCTION wlt.lock_wallet_rights(p_actor text) RETURNS void
-LANGUAGE plpgsql SET search_path=pg_catalog AS $lock$
-BEGIN
-    IF current_setting('transaction_isolation') <> 'read committed' THEN
-        RAISE EXCEPTION 'read committed required for wallet rights' USING ERRCODE='42501';
-    END IF;
-    PERFORM pg_advisory_xact_lock(hashtextextended('wlt:wallet:' || p_actor, 0));
-END;
-$lock$;
-REVOKE ALL ON FUNCTION wlt.lock_wallet_rights(text) FROM PUBLIC;
-
 -- Owner-only transaction boundary until DSH quote authenticity, current Identity
 -- authorization, effective terms and a dedicated least-privilege command are implemented.
 CREATE FUNCTION wlt.allocate_order_payment(p_checkout text,p_actor text,p_store text,p_digest text,p_method text,p_total bigint,p_wallet bigint)
@@ -77,18 +64,24 @@ BEGIN
         IF EXISTS(SELECT 1 FROM wlt.order_payment_releases WHERE checkout_id=p_checkout) THEN RETURN 'RELEASED'; END IF;
         RETURN 'REPLAYED';
     END IF;
-    IF p_wallet>0 AND wlt.available_order_wallet_yer(p_actor)<p_wallet THEN
+    IF p_wallet>0 AND wlt.available_customer_wallet_yer(p_actor)<p_wallet THEN
         RAISE EXCEPTION 'insufficient available wallet funding' USING ERRCODE='23514';
     END IF;
     INSERT INTO wlt.order_payment_allocations(checkout_id,actor_id,store_id,quote_digest,method,total_yer,wallet_yer)
         VALUES(p_checkout,p_actor,p_store,p_digest,p_method,p_total,p_wallet);
+    IF p_wallet>0 THEN
+        INSERT INTO wlt.customer_wallet_holds(hold_kind,hold_id,actor_id,amount_yer)
+            VALUES('ORDER_PAYMENT',p_checkout,p_actor,p_wallet);
+    END IF;
     RETURN 'ALLOCATED';
 END;
 $reserve$;
 
 CREATE FUNCTION wlt.release_order_payment(p_checkout text,p_actor text,p_operation text,p_reason text)
 RETURNS text LANGUAGE plpgsql SET search_path=pg_catalog AS $release$
-DECLARE prior wlt.order_payment_releases%ROWTYPE;
+DECLARE
+    alloc wlt.order_payment_allocations%ROWTYPE;
+    prior wlt.order_payment_releases%ROWTYPE;
 BEGIN
     IF current_database()<>'bthwani_wlt_dev' OR current_user<>'bthwani_wlt_owner'
         OR current_setting('transaction_isolation')<>'read committed' THEN
@@ -99,7 +92,8 @@ BEGIN
         RAISE EXCEPTION 'invalid release' USING ERRCODE='23514';
     END IF;
     PERFORM wlt.lock_wallet_rights(p_actor);
-    IF NOT EXISTS(SELECT 1 FROM wlt.order_payment_allocations WHERE checkout_id=p_checkout AND actor_id=p_actor) THEN
+    SELECT * INTO alloc FROM wlt.order_payment_allocations WHERE checkout_id=p_checkout AND actor_id=p_actor;
+    IF NOT FOUND THEN
         RAISE EXCEPTION 'allocation unavailable' USING ERRCODE='23514';
     END IF;
     SELECT * INTO prior FROM wlt.order_payment_releases WHERE checkout_id=p_checkout;
@@ -110,6 +104,10 @@ BEGIN
         RETURN 'REPLAYED';
     END IF;
     INSERT INTO wlt.order_payment_releases(checkout_id,operation_id,reason) VALUES(p_checkout,p_operation,p_reason);
+    IF alloc.wallet_yer>0 THEN
+        INSERT INTO wlt.customer_wallet_hold_resolutions(hold_kind,hold_id,resolution,operation_id,posting_id)
+            VALUES('ORDER_PAYMENT',p_checkout,'RELEASED',p_operation,NULL);
+    END IF;
     RETURN 'RELEASED';
 END;
 $release$;
