@@ -40,8 +40,9 @@
         "{workspaceRoot}/apps/control-panel/index.html",
         "{workspaceRoot}/apps/control-panel/app/main.tsx",
         "{workspaceRoot}/apps/control-panel/src/providers/operator-appearance-provider.tsx",
-        "{workspaceRoot}/packages/expo-experience/src/index.ts",
+        "{workspaceRoot}/packages/expo-experience/package.json",
         "{workspaceRoot}/packages/expo-experience/src/appearance.tsx",
+        "{workspaceRoot}/packages/expo-experience/src/appearance-controller.ts",
         "{workspaceRoot}/apps/customer/package.json",
         "{workspaceRoot}/apps/merchant/package.json",
         "{workspaceRoot}/apps/captain/package.json"

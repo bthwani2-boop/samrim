@@ -382,7 +382,11 @@ export function verifyApplicationBoundaries(checkout) {
         else report(file, "invalid explicit public export " + key);
       }
     }
-    if (!keys.has(".")) report(file, "missing root public export");
+    if (owner.kind === "services") {
+      if (!keys.has(".")) report(file, "missing root public export");
+    } else if (keys.size === 0) {
+      report(file, "missing explicit public export");
+    }
     // Native legacy entry fields may only project an already validated root
     // export. TypeScript's fallback follows the explicit types condition (if
     // present), while native directory loading follows the default condition.

@@ -198,10 +198,10 @@ function fixture(t) {
     pkg("services/" + service, service, { ".": "./clients/index.ts" });
     put("services/" + service + "/clients/index.ts", "export const client = 1;");
   }
-  for (const name of ["design-system", "expo-experience"]) {
-    pkg("packages/" + name, name, { ".": "./src/index.ts" });
-    put("packages/" + name + "/src/index.ts", "export const value = 1;");
-  }
+  pkg("packages/design-system", "design-system", { ".": "./src/index.ts" });
+  put("packages/design-system/src/index.ts", "export const value = 1;");
+  pkg("packages/expo-experience", "expo-experience", { "./appearance": "./src/appearance.ts" });
+  put("packages/expo-experience/src/appearance.ts", "export const value = 1;");
   put("tools/mobile/define-bthwani-expo-app.cjs", "module.exports = {};");
   return { root, put, pkg, git, check: () => verifyApplicationBoundaries(root) };
 }
@@ -211,9 +211,27 @@ test("admits exact public exports, native config and legal feature placement", t
   pkg("packages/design-system", "design-system", { ".": "./src/index.ts", "./theme.css": "./theme.css" });
   put("packages/design-system/theme.css", ":root {}");
   put("apps/customer/app.config.ts", 'import "../../tools/mobile/define-bthwani-expo-app.cjs"');
-  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/expo-experience"; import "react-native";');
+  put("apps/customer/src/features/cart/screens/cart.tsx", 'import "@bthwani/identity"; import "@bthwani/expo-experience/appearance"; import "react-native";');
   put("apps/control-panel/src/features/catalog/components/list.tsx", 'import "@bthwani/design-system/theme.css"; import "react-router";');
   assert.deepEqual(check().issues, []);
+});
+
+test("admits declared package subpaths without a root and rejects alternate or missing authority", t => {
+  const { put, pkg, check } = fixture(t);
+  put("apps/customer/app/index.tsx", 'import "@bthwani/expo-experience/appearance";');
+  assert.deepEqual(check().issues, []);
+  put("apps/customer/app/index.tsx", 'import "@bthwani/expo-experience";');
+  assert.ok(check().issues.some(issue => issue.includes("not a public owner export [@bthwani/expo-experience]")));
+  put("apps/customer/app/index.tsx", 'import "@bthwani/expo-experience/appearance";');
+  const manifest = { name: "@bthwani/expo-experience", private: true, exports: { "./appearance": "./src/appearance.ts" } };
+  put("packages/expo-experience/package.json", JSON.stringify({ ...manifest, main: "./src/appearance.ts", types: "./src/appearance.ts" }));
+  assert.ok(check().issues.some(issue => issue.includes("main must match")));
+  assert.ok(check().issues.some(issue => issue.includes("types must match")));
+  pkg("packages/expo-experience", "expo-experience", {});
+  assert.ok(check().issues.some(issue => issue.includes("missing explicit public export")));
+  pkg("packages/expo-experience", "expo-experience", manifest.exports);
+  pkg("services/identity", "identity", { "./other": "./clients/index.ts" });
+  assert.ok(check().issues.some(issue => issue.includes("services/identity/package.json: missing root public export")));
 });
 
 test("rejects all owner escapes, private subpaths, app aliases and renderer conflicts", t => {
@@ -225,7 +243,7 @@ test("rejects all owner escapes, private subpaths, app aliases and renderer conf
     'import "apps/merchant/app";', 'import "#private";', 'import "file:///tmp/a";',
     'import "C:/private";', 'import "/tmp/private";', 'import "antd";', 'import "next/navigation";',
   ].join("\n"));
-  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/expo-experience"; import "expo-router";');
+  put("apps/control-panel/app/index.tsx", 'import "react-native"; import "@bthwani/expo-experience/appearance"; import "expo-router";');
   put("packages/design-system/src/index.ts", 'import "@bthwani/wlt"; import "react-native"; import "antd";');
   put("services/dsh/clients/index.ts", 'import "@bthwani/identity/private"; import "react-native";');
   const { issues } = check();

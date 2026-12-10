@@ -116,11 +116,17 @@ test("Operator and mobile renderers consume the one semantic authority", () => {
   const operatorPkg = JSON.parse(read("apps/control-panel/package.json"));
   assert.equal(operatorPkg.dependencies.antd, undefined);
   assert.equal(operatorPkg.dependencies.next, undefined);
-  const renderer = read("packages/expo-experience/src/index.ts");
-  assert.match(renderer, /from "@bthwani\/design-system\/theme"/);
-  assert.doesNotMatch(renderer, /from "(?:@tamagui\/|tamagui)/);
+  const rendererManifest = JSON.parse(read("packages/expo-experience/package.json"));
+  assert.equal(rendererManifest.main, undefined);
+  assert.equal(rendererManifest.types, undefined);
+  assert.equal(rendererManifest.exports["."], undefined);
+  assert.equal(exists("packages/expo-experience/src/index.ts"), false, "Retired forwarding entrypoint must remain absent");
+  const appearanceController = read("packages/expo-experience/src/appearance-controller.ts");
+  assert.match(appearanceController, /from "@bthwani\/design-system\/theme"/);
+  assert.doesNotMatch(appearanceController, /from "(?:@tamagui\/|tamagui)/);
   assert.equal(exists("packages/tamagui-config/package.json"), false, "Retired Tamagui package must remain absent");
   const appearance = read("packages/expo-experience/src/appearance.tsx");
+  assert.match(appearance, /from "@bthwani\/design-system\/theme"/);
   assert.doesNotMatch(appearance, /if\s*\(\s*!ready\s*\)\s*return null/);
   assert.doesNotMatch(appearance, /from "(?:@tamagui\/|tamagui)/);
   for (const app of ["customer", "merchant", "captain"]) {
