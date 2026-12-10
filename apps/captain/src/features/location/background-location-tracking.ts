@@ -11,7 +11,7 @@ export type CaptainLocationSample = Readonly<{
   timestampMs: number;
 }>;
 
-export type ActiveCaptainMission = Readonly<{
+type ActiveCaptainMission = Readonly<{
   actorId: string;
   assignmentId: string;
 }>;
