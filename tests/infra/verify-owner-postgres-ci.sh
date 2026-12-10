@@ -656,18 +656,20 @@ verify_wlt_restoration() {
        AND NOT has_function_privilege('wlt.allocate_order_payment(text,text,text,text,text,bigint,bigint)','EXECUTE')
        AND NOT has_function_privilege('wlt.release_order_payment(text,text,text,text)','EXECUTE')
        AND NOT has_function_privilege('wlt.available_order_wallet_yer(text)','EXECUTE');"
-    wlt_expect bthwani_wlt_owner "$db" available-balance 'hold-vs-checkout-customer:100,hold-vs-hold-customer:100,wallet-one:9007199254741062,wallet-two:58' \
+    # The shared-holds fixture finishes by releasing hold-vs-checkout and
+    # reconciling hold-vs-hold. Restore readback must see the terminal balances.
+    wlt_expect bthwani_wlt_owner "$db" available-balance 'hold-vs-checkout-customer:1000,hold-vs-hold-customer:100,wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || wlt.available_order_wallet_yer(actor_id), ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_balances;"
     wlt_expect bthwani_wlt_runtime "$db" available-projection \
-      'hold-vs-checkout-customer:1000:100,hold-vs-hold-customer:1000:100,wallet-one:9007199254741062:9007199254741062,wallet-two:58:58' \
+      'hold-vs-checkout-customer:1000:1000,hold-vs-hold-customer:100:100,wallet-one:9007199254741062:9007199254741062,wallet-two:58:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer || ':' || available_yer, ',' ORDER BY actor_id)
        FROM wlt.customer_wallet_availability;"
     wlt_expect bthwani_wlt_runtime "$db" availability-reader-scope t \
       "SELECT has_table_privilege('wlt.customer_wallet_availability','SELECT')
        AND NOT has_any_column_privilege('wlt.customer_wallet_availability','UPDATE,INSERT')
        AND NOT has_any_column_privilege('wlt.order_payment_allocations','SELECT');"
-    wlt_expect bthwani_wlt_runtime "$db" balances 'hold-vs-checkout-customer:1000,hold-vs-hold-customer:1000,wallet-one:9007199254741062,wallet-two:58' \
+    wlt_expect bthwani_wlt_runtime "$db" balances 'hold-vs-checkout-customer:1000,hold-vs-hold-customer:100,wallet-one:9007199254741062,wallet-two:58' \
       "SELECT string_agg(actor_id || ':' || balance_yer, ',' ORDER BY actor_id) FROM wlt.customer_wallet_balances;"
     wlt_expect bthwani_wlt_runtime "$db" exact-funding-history 'funding-0001:9007199254740993,funding-0003:57' \
       "SELECT string_agg(funding_id || ':' || amount_yer, ',' ORDER BY funding_id)
