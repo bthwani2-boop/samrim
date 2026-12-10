@@ -15,7 +15,7 @@ Actual acceptance and remaining work belong to the environment/runtime work owne
 | Source, Git, native application runtimes | Surface, `D:\samrim`; Customer, Merchant, Captain and Control Panel |
 | Backend containers and persistent storage | Lenovo Linux Docker Engine through `bthwani-lenovo` |
 | Runtime composition | One Compose definition, one daily local-source project `bthwani-live`; disposable tests and retained data stay separate |
-| Database server | One upstream PostGIS 3.7 / PostgreSQL 18 candidate, pinned by digest in Compose; persistent runtime admission remains open |
+| Database server | One upstream PostgreSQL/PostGIS image, pinned by digest in [Compose](compose.yaml) |
 | Identity / DSH / WLT | Three Go services, separate images and databases |
 | Optional synthetic phone delivery | Mailpit, explicit `phone` profile |
 | Optional payment-provider verification | WireMock through Payment Mock, explicit `payment-test` profile, isolated network |
@@ -44,15 +44,10 @@ container recovery can occur.
 
 ### Unified database and geographic capability
 
-Human decision 2026-11-29: adopt a single PostgreSQL 18 server with PostGIS
-for DSH geographic operations, not separate PostgreSQL and PostGIS servers.
-The selected upstream image is
-`postgis/postgis:18-3.7-alpine@sha256:326600919729c6f894cd5ca224f6db1f82ed239a34f4c6b8849b5dadfc15347a`.
-The official Alpine variant passed an isolated PostgreSQL 18.7 / PostGIS
-3.7.0 bootstrap, `template0` extension-installation, locale and geographic
-distance smoke check. The exact scan and package reachability disposition
-are recorded at issue #9. Compose and the native owner-test image pins use
-this same candidate; this is not a claim of deployed PostGIS.
+Use the single PostgreSQL/PostGIS server defined by [Compose](compose.yaml).
+The same image is used for isolated owner-database verification. Image
+admission and its actual evidence belong to the engineering/safety owners
+and the existing image-security issue #9.
 
 All three owner databases use that same server and persistent database
 volume. Install the required `postgis` extension in DSH under an authorized
@@ -87,13 +82,9 @@ below still applies. Similarly, do not restore SeaweedFS or another storage
 service without a verified media consumer, retention and access contract.
 Preserve historical media/data.
 
-The archived branch is read-only provenance. It provided role provisioning,
-three migration jobs, first-operator bootstrap, persistent storage and
-application reachability. Preserve necessary responsibilities, not the
-retired shared-database model, five old one-shot definitions, launchers,
-remote source mirror, legacy Port Proxy or scheduled synchronizer. Do not
-restore the old stack, introduce a second engine, copy schema histories, or
-create a custom lifecycle coordinator to compensate for missing admission.
+Provisioning, storage, owner database admission and application reachability
+use the native procedures below. Preserve retained data, credentials and
+protected history under the safety owner.
 
 ## Connection boundaries
 
@@ -412,28 +403,19 @@ before its consumer starts:
    each admitted journey. Record missing features separately; a development
    baseline does not imply feature completeness or production readiness.
 
-The official PostgreSQL image supports first-initialization SQL under
-`/docker-entrypoint-initdb.d/` only when its data directory is empty.
-That mechanism is not a retained-data migration engine. The current
-Compose model does not install owner SQL through it. In a remote engine,
-bind sources are on the daemon host, not Surface; do not assume a local
-repository bind mount works through SSH or restore a source mirror to make
-it work. Use the native owner commands/SQL without a parallel schema source.
-A bounded one-shot using an existing image and native Compose completion
-condition is valid only if its responsibility is necessary and not already
-covered, and its authority, failure and cleanup behavior are proven.
-No five permanent bootstrap containers or new custom launcher is required.
-The complete persistent provisioning and grant transition remains open
-until the actual owner procedure and serving proof succeed.
+Owner SQL is applied explicitly from its canonical baseline. PostgreSQL
+entrypoint initialization runs only for an empty data directory, not for
+retained-data transitions. Bind sources on a remote Docker Engine are paths
+on the engine host. Use native owner commands or an authorized disposable
+one-shot with scoped resources and verified cleanup.
 
 ## Daily operation
 
 From Surface (`infra/`), use PowerShell 7 and native Docker Compose:
 
 ```powershell
-# Automatic Go backend rebuilds on source save (Compose Watch + BuildKit):
-# Use --no-up when containers are already running; --prune=false retains previous images.
-docker --context bthwani-lenovo compose --env-file .env.live watch --no-up --prune=false
+# Monitor the three admitted Go services after reconciling their current images:
+docker --context bthwani-lenovo compose --env-file .env.live watch --no-up --prune=false identity dsh wlt
 
 # Status and logs:
 docker --context bthwani-lenovo compose --env-file .env.live ps
@@ -443,7 +425,15 @@ docker --context bthwani-lenovo compose --env-file .env.live logs -f wlt
 docker --context bthwani-lenovo compose --env-file .env.live up -d --build --no-deps wlt
 ```
 
-Native OpenSSH, Expo/Metro, Vite, ADB, and Chrome operate independently of Docker backend builds. PostgreSQL and Mailpit retain their existing native restart policies. Optional profiles (`phone`, `payment-test`) remain opt-in. No Git, AI, graph or CI prerequisite for ordinary local development.
+Run one native watch process for the admitted synthetic backend only. The
+`--no-up` option avoids initial construction/startup; `--prune=false` retains
+previous images. Verify the current source/image correspondence first, and
+rebuild any changed service explicitly after a monitoring interruption before
+resuming watch. A successful save can replace the affected container; startup
+failure remains visible. Do not assume resuming watch catches missed changes.
+OpenSSH, Expo/Metro, Vite, ADB and Chrome have independent lifecycles. Optional
+Compose profiles are opt-in. No Git, AI, graph or CI prerequisite for ordinary
+local development.
 
 For verified empty, authorized initial provisioning only, verify the live project and external volume identities, explicitly provision storage, and preview and start PostgreSQL alone:
 
@@ -456,9 +446,13 @@ These commands do not provision owner databases or TLS. Follow the fresh owner l
 
 ### Explicit schema, configuration, and protected transitions
 
-Daily Go source changes use native `docker compose watch` (`action: rebuild` + BuildKit) directly; temporary interruption during a broken save in isolated synthetic development is expected and recovers on the next valid save.
-
-Reserve the explicit owner admission and scoped replacement commands below for deliberate schema/configuration transitions, acceptance checks, or protected shared serving updates:
+For deliberate schema/configuration transitions, acceptance checks and
+protected serving updates, verify the affected owner, authorization, exact
+image/configuration, dependencies and storage compatibility before replacement.
+Build the affected image explicitly if required. Run the native admission
+command first and proceed only after success and confirmation that the same
+candidate remains selected. Stop on rejection, preserve protected state and
+follow the owner recovery procedure.
 
 ```powershell
 # WLT (or `identity verify-development-db` / `dsh -mode verify-development-db`):
@@ -486,11 +480,9 @@ It refuses existing registration records and advances the public read revision i
 | Base image or shared inputs | Rebuild only actual consumers |
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-Use `docker compose watch` for daily Go source edits, and the scoped owner procedure for deliberate schema/configuration transitions; verify actual build inputs and image ID, then the authorized running
-container's image/configuration and behavior. A tag mismatch alone neither
-proves outdated code nor requires a build. Do not create separate SHA-tagged
-images for development or acceptance. Git delivery and CI remain exact-candidate
-source checks. Production release construction is a separate future decision.
+At acceptance, verify the actual build inputs, image ID, effective container
+configuration and owner behavior. A tag alone does not establish provenance.
+Git delivery, CI and production acceptance remain separate.
 
 ## Retained data, interruption and recovery
 

@@ -266,13 +266,31 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
   fi
   # Exercise the native local Compose model and its security boundaries.
   model="$(resolve_compose_model)"
-  # Retired revision inputs cannot alter the live model.
-  alternate="$(env BTHWANI_BUILD_SHA=invalid BTHWANI_IDENTITY_BUILD_SHA=invalid \
-    BTHWANI_DSH_BUILD_SHA=invalid BTHWANI_WLT_BUILD_SHA=invalid \
-    BTHWANI_PAYMENT_MOCK_BUILD_SHA=invalid bash -c \
-    'docker compose --project-name bthwani-live --env-file infra/.env.example -f infra/compose.yaml --profile "*" config --no-path-resolution --format json')"
-  printf '%s\n' "$model" "$alternate" | jq -es '.[0] == .[1]' >/dev/null
-  echo 'COMPOSE_NO_REVISION_ENV_PASS'
+  # Compose owns interpolation; the example owns the non-secret input shape.
+  # Include native environment-backed secrets, which are not interpolation variables.
+  expected="$(awk -F= '/^[A-Z_][A-Z0-9_]*=/ {print $1}' infra/.env.example | LC_ALL=C sort)"
+  secret_inputs="$(jq -r '.secrets[] | .environment // empty' <<< "$model")"
+  interpolation_inputs() {
+    command docker compose --project-name bthwani-live --project-directory infra \
+      --env-file infra/.env.example -f "$1" --profile '*' config --variables |
+      awk 'NR == 1 {if ($1 != "NAME" || $2 != "REQUIRED") exit 2; next}
+           NF {if ($1 !~ /^[A-Z_][A-Z0-9_]*$/) exit 2; print $1}'
+  }
+  inputs="$(interpolation_inputs infra/compose.yaml)"
+  [[ -n "$inputs" && -n "$secret_inputs" ]]
+  actual="$(printf '%s\n%s\n' "$inputs" "$secret_inputs" | LC_ALL=C sort)"
+  [[ "$actual" == "$expected" ]] || {
+    echo 'COMPOSE_INPUTS do not match the documented environment shape' >&2
+    exit 1
+  }
+  # Exercise native resolution with an undeclared input and an omitted input.
+  extra="$(sed 's|image: bthwani/identity:live|image: ${UNDECLARED_IMAGE:-bthwani/identity:live}|' infra/compose.yaml |
+    interpolation_inputs -)"
+  missing="$(sed 's|${IDENTITY_DB_SCHEMA:-identity_test_dev}|identity_test_dev|' infra/compose.yaml |
+    interpolation_inputs -)"
+  [[ "$(printf '%s\n%s\n' "$extra" "$secret_inputs" | LC_ALL=C sort)" != "$expected" ]]
+  [[ "$(printf '%s\n%s\n' "$missing" "$secret_inputs" | LC_ALL=C sort)" != "$expected" ]]
+  echo 'COMPOSE_INPUT_SHAPE_PASS positive=1 negative=2'
   validate_compose_model <<< "$model" || {
     echo 'COMPOSE_POLICY rejected the canonical native model' >&2; exit 1;
   }
