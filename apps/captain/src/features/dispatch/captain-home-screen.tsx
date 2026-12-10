@@ -4,14 +4,12 @@ import { useMobileAppearance } from "@bthwani/expo-experience/appearance";
 import { mobileRecoveryStorage as captainDispatchRecoveryStorage } from "@bthwani/expo-experience/recovery-storage";
 import { identitySessionClock } from "@bthwani/identity";
 import { useFocusEffect } from "expo-router";
-import { type ReactNode, useCallback, useEffect, useState, useSyncExternalStore } from "react";
+import { type ReactNode, useCallback, useState, useSyncExternalStore } from "react";
 import { AppState, Platform, Pressable, ScrollView, Text, View } from "react-native";
 import { SafeAreaView } from "react-native-safe-area-context";
 import type { CaptainSessionView } from "../access/captain-session";
 import { useCaptainWorkspace } from "../access/protected-route";
-import {
-  captainMissionLocation,
-} from "../location/background-location-tracking";
+
 import { createCaptainDispatchAccess } from "./dispatch-access";
 import { createCaptainDispatchClient } from "./dispatch-transport";
 
@@ -28,26 +26,6 @@ function CaptainDispatchOffers({
   const view = useSyncExternalStore(owner.subscribe, owner.getSnapshot, owner.getServerSnapshot);
   useFocusEffect(useCallback(() => bindRouteFocus(Platform.OS, AppState, owner), [owner]));
 
-  const activeAssignmentId = view.kind === "ready" ? (view.activeAssignment?.assignmentId ?? null) : null;
-  const locationSnapshot = useSyncExternalStore(
-    captainMissionLocation.subscribe,
-    captainMissionLocation.getSnapshot,
-    captainMissionLocation.getServerSnapshot,
-  );
-  const trackingOutcome = locationSnapshot.outcome;
-
-  useEffect(() => {
-    if (view.kind !== "ready") return;
-    if (activeAssignmentId) {
-      void captainMissionLocation.start({
-        platform: Platform.OS,
-        actorId: standing.actorId,
-        assignmentId: activeAssignmentId,
-      }).catch(() => {});
-    } else {
-      void captainMissionLocation.stop({ platform: Platform.OS }).catch(() => {});
-    }
-  }, [view.kind, activeAssignmentId, standing.actorId]);
 
   const button = { minHeight: 48, justifyContent: "center" as const, paddingHorizontal: 16, borderRadius: 10 };
   const outline = { ...button, borderWidth: 1, borderColor: theme.borderColor };
@@ -89,19 +67,9 @@ function CaptainDispatchOffers({
               <Text style={{ color: theme.successText, fontWeight: "700", fontSize: 16 }}>لديك مهمة توصيل نشطة</Text>
               <Text style={{ color: theme.color }}>رقم الإسناد: {view.activeAssignment.assignmentId}</Text>
               <Text style={{ color: theme.colorSecondary }}>رقم الطلب: {view.activeAssignment.orderId}</Text>
-              {trackingOutcome?.status === "started" || trackingOutcome?.status === "already-running" ? (
-                <Text testID="captain-mission-tracking-active" style={{ color: theme.successText }}>
-                  تتبع موقع المهمة النشطة مفعّل ويتوقف تلقائيًا عند انتهاء المهمة.
-                </Text>
-              ) : trackingOutcome?.status === "permission-required" ? (
-                <Text testID="captain-mission-tracking-permission" style={{ color: theme.warningText }}>
-                  يتطلب تتبع المهمة منح إذن الموقع ({trackingOutcome.scope === "foreground" ? "أثناء الاستخدام" : "في الخلفية"}).
-                </Text>
-              ) : trackingOutcome?.status === "services-disabled" ? (
-                <Text testID="captain-mission-tracking-disabled" style={{ color: theme.warningText }}>
-                  خدمات الموقع متوقفة على الجهاز؛ يرجى تفعيلها لتتبع المهمة.
-                </Text>
-              ) : null}
+              <Text testID="captain-mission-location-unavailable" style={{ color: theme.warningText }}>
+                مشاركة موقع المهمة غير متاحة حاليًا.
+              </Text>
             </View>
           ) : null}
           {view.pendingRecovery ? (
