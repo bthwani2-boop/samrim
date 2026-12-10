@@ -259,48 +259,22 @@ tests, protected evidence, credentials or peer work. See the existing
 
 ## Configuration and image admission
 
-Use PowerShell 7 on Surface and the approved Docker context. Verify the
-actual checkout, owner source, local engine and existing consumers before
-changing anything. `infra/.env.live` is the sole daily private runtime
-configuration. Preserve the existing restricted ACL and credentials.
-For explicitly authorized fresh provisioning only, use the blank
-`.env.example` shape and generate distinct synthetic credentials. Never
-copy credentials from retained environments or commit private files.
-Retained data stays separate. The example is deliberately blank.
-The administrator secret is sourced from
-`POSTGRES_ADMIN_PASSWORD` and mounted by native Compose, not passed as a
-container environment value. Go owners currently consume restricted database
-credentials through their environment contracts; a secret-file transition
-requires owner contract and test changes. Do not expose resolved secret
-values through config output or inspect/log dumps.
+Use PowerShell 7 on Surface and the approved Docker context. The sole daily
+private runtime configuration is infra/.env.live; preserve its restricted
+ACL and credentials. The blank infra/.env.example defines the input shape.
+For authorized fresh provisioning, generate distinct synthetic credentials.
+Compose mounts POSTGRES_ADMIN_PASSWORD as a secret; Go owners use their
+restricted environment contracts. Never expose resolved credentials.
 
-Before admitting a new image, verify the actual platform, immutable
-manifest/config, effective local build inputs, base image and native
-HIGH/CRITICAL vulnerability scan using current advisory data. An official
-image is not automatically safe; a scan finding is not proof of exploitability.
-Evaluate affected packages, vendor fixes, reachability and risk within the
-actual isolated runtime. Prefer a compatible maintained official digest;
-compare any alternative on the same platform and scan scope. Resolve
-material findings under the safety owner; do not silently waive them,
-switch database engines, add a customized base image without demonstrated
-necessity, or repeatedly replace images on raw counts alone. A scan that
-fails to produce a report is NOT_RUN or FAIL, not acceptance.
-
-The pinned PostGIS candidate and any retained previous PostgreSQL image remain
-subject to this admission. The live findings, report identity and decisions
-are recorded at issue #9 rather than repeated as a stale CVE list here.
-Update all active consumers of a changed digest together: Compose, the native
-owner integration pin, isolated fixture image-reference admission, and
-negative model tests.
-Prove owner baselines, extension scope, PostgreSQL authentication, DSH
-spatial behavior, native restore and cross-owner denial on the exact image.
-Do not loosen the image-reference checks to accept arbitrary tags or claim
-an old plain-PostgreSQL proof establishes PostGIS compatibility. Keep any
-temporary test/runtime difference explicit and justified until cutover.
-For an authorized replacement, prove data compatibility, native isolated
-bootstrap and restore before changing the persistent owner. Remove the
-superseded image only after verifying rollback/retention needs and absence of
-all consumers; preserve named volumes. No global prune or force removal.
+Image security, exact source/image proof and protected replacement belong to
+[engineering](../governance/engineering.md#exact-candidate-delivery-and-independent-ci)
+and [safety](../governance/safety.md). These are not per-save development
+gates. The Compose definition alone pins PostgreSQL/PostGIS; the local and
+hosted owner proofs resolve that image natively. Image-security findings and
+decisions belong to issue #9. Verify PostgreSQL authentication, owner
+baselines, extension scope, DSH spatial behavior, restore and cross-owner
+denial on a changed image before admission. Preserve rollback resources and
+named volumes; no global prune.
 
 ## Explicit fresh provisioning
 
@@ -341,7 +315,13 @@ before its consumer starts:
    owner image references. For a verified fresh project, explicitly create
    its `<project>_postgres-data` volume with `docker volume create` on the
    approved engine. A retained project uses its verified existing volume.
-   Preview and start only PostgreSQL using the native Compose commands below.
+   From `infra/`, preview and start only PostgreSQL:
+
+   ```powershell
+   docker --context bthwani-lenovo compose --env-file .env.live --dry-run up -d --no-build --no-deps --pull never postgres
+   docker --context bthwani-lenovo compose --env-file .env.live up -d --no-build --no-deps --pull never --wait postgres
+   ```
+
 2. Use the native PostgreSQL owner procedure to create the three databases
    and restricted principals, apply each canonical baseline in its declared
    order under the appropriate non-serving owner, and admit the exact
@@ -435,14 +415,7 @@ OpenSSH, Expo/Metro, Vite, ADB and Chrome have independent lifecycles. Optional
 Compose profiles are opt-in. No Git, AI, graph or CI prerequisite for ordinary
 local development.
 
-For verified empty, authorized initial provisioning only, verify the live project and external volume identities, explicitly provision storage, and preview and start PostgreSQL alone:
-
-```powershell
-docker --context bthwani-lenovo compose --env-file .env.live --dry-run up -d --no-build --no-deps --pull never postgres
-docker --context bthwani-lenovo compose --env-file .env.live up -d --no-build --no-deps --pull never --wait postgres
-```
-
-These commands do not provision owner databases or TLS. Follow the fresh owner lifecycle above. Use peer-authenticated PostgreSQL administration as OS user postgres; SCRAM-SHA-256 protects TCP. Never change storage or replay a baseline to recover an existing service.
+For initial setup, follow [explicit fresh provisioning](#explicit-fresh-provisioning).
 
 ### Explicit schema, configuration, and protected transitions
 
@@ -486,29 +459,16 @@ Git delivery, CI and production acceptance remain separate.
 
 ## Retained data, interruption and recovery
 
-Use [SQL-01 and local lifecycle](../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades)
-and [safety](../governance/safety.md). Fresh baseline changes are tested
-against a separate empty owner namespace. For an explicitly authorized,
-verified synthetic owner refoundation, stop only the affected incompatible
-writers, establish actual owner/data and dependency inventory, preserve or
-transfer required retained records, and rehearse native recovery under SQL-01.
-For verified replaceable synthetic data use clean bootstrap and regenerate
-current suitable owner seed scenarios; do not export or restore old examples
-merely to retain them. Recreate only the
-affected owner database from pristine template0, with its verified locale,
-owner and restricted CONNECT grants; apply its canonical baseline in order
-as the non-serving owner in a transaction and apply any dedicated access SQL
-required by that owner. Retire obsolete privileges/roles only after proving
-absence of consumers and cluster-wide dependencies. Verify complete owner
-admission and unaffected database/container identities before resuming the
-service. No migration files for disposable synthetic data. Protected
-continuity obligations follow the separately authorized SQL-01 transition,
-with verified restorable backup and rollback proof. Never replay a baseline
-over an existing schema, run a general reset, prune resources, use `down -v`,
-or replace credentials or volumes merely to recover startup. No blind retries, shared source-triggered
-restart or hidden fallback environment. Use the same canonical owner for
-recovery; verify health, grants, persisted data and affected journeys after
-interruption. Do not confuse a VHDX or a backup file with a tested restore.
+Follow [SQL-01](../governance/engineering.md#sql-01--safe-one-baseline-per-owner-fresh-bootstrap-protected-upgrades)
+and [safety](../governance/safety.md) for data classification, authorization,
+retention and recovery. Reuse the explicit fresh owner procedure above only
+for a verified disposable owner: pristine template0, canonical schema,
+owner-specific grants and synthetic seeds. Retained state requires the
+separately authorized transition and tested restore. Stop only affected
+incompatible writers; verify unaffected resource identities, owner behavior
+and durable readback before resuming. Never replay a baseline over an
+existing schema, replace credentials or volumes to fix startup, or run a
+global reset or prune.
 
 ## Local external provider simulation
 
@@ -597,77 +557,28 @@ PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
-This verifies the resolved model and its isolated PostgreSQL-only projection,
-automatic container recovery, refusal of missing storage, authentication,
-no host DB port, data survival across recreation, volume retention after
-Compose teardown and cleanup by the disposable volume's owner.
 For isolated fresh baselines, DSH restore and restricted fixture roles:
 
 ```powershell
 pwsh -NoProfile -File tests/infra/verify-isolated-postgres.ps1 -DockerContext bthwani-lenovo
 ```
 
-The disposable Compose proof derives only PostgreSQL from the canonical
-model, with unique test network and external volume names; project-name
-override alone is not safe. The proofs establish only their own synthetic model, database, isolation
-and restore scope, not acceptance of the persistent serving project.
-The fresh baseline, restricted ACL, restore and connection matrix use the
-same PowerShell proof in both local development and hosted CI. The local
-proof also runs the native Cart test; hosted CI executes it once in the
-measured owner integration runner. The fresh PostgreSQL fixture has a native
-30-minute lifetime (the hosted proof job's execution envelope) and Docker
-auto-removal, even if the initiating process is forcibly terminated. Normal
-cleanup verifies the exact nonce, identity and isolation and confirms absence;
-it never deletes by a shared name prefix or touches retained storage.
+The disposable Compose proof uses the canonical PostgreSQL definition with
+unique external storage and network identities. It checks refusal without
+storage, authentication, automatic recovery, data survival across
+recreation, native teardown and owned volume cleanup. The fresh owner proof
+checks baselines, ACLs, connection isolation and DSH restore; its native
+fixture has a bounded 30-minute lifetime and automatic removal. Neither
+touches retained storage.
 
-Follow the [repository CI operating guide](../README.md) for current
-automatic and manual check scopes. A development push validates source
-only; it does not run PostgreSQL integration. Use the existing
-[CI workflow](../.github/workflows/ci.yml) with manual `backend` or
-`full` on the admitted ref to exercise the hosted database proof without
-opening a pull request. Full integration also runs on main pushes and
-integration pull requests, under the applicable acceptance rules.
-
-The hosted Go job executes the existing fresh baseline, restricted ACL,
-restore and connection matrix through
-[`verify-isolated-postgres.ps1`](../tests/infra/verify-isolated-postgres.ps1)
-and the measured PostgreSQL owner tests and WLT restore through
-[`verify-owner-postgres-ci.sh`](../tests/infra/verify-owner-postgres-ci.sh),
-using the same pinned PostGIS image. Its exact-candidate coverage artifact
-includes owner integration profiles for applicable Sonar analysis; the quick
-Go check alone still reports `database_integration=NOT_RUN`. Preserve this
-coverage producer unless an evidenced equivalent replaces it. See
-[GitHub Actions workflow syntax](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax).
-
-Keep deployment and development image builds, image/source provenance,
-HIGH/CRITICAL image vulnerability scans, the standalone WireMock provider
-probe and persistent-runtime admission in the authorized local environment,
-under [engineering policy](../governance/engineering.md). Do not add those
-image-admission jobs, duplicate owner tests or Graphify to CI. Hosted
-isolated database integration does not certify local images, authenticated
-application journeys or financial-rail activation. Reuse verified unaffected
-evidence, run changed and mandatory direct checks, and keep blocked evidence
-scoped.
-
-## Acceptance boundary
-
-| Claim | Required actual evidence |
-| --- | --- |
-| Image matches source | Verified effective local build inputs, platform, actual image ID and source correspondence |
-| Container matches image/configuration | Native inspect/readback, effective settings, unchanged unaffected owners |
-| Fresh database ready | Exact owner schema/grants, restricted operations and denials, restore proof |
-| Serving owner ready | Actual startup, current health and owner-backed behavior |
-| Application integration | Real Web/Android API paths, authorization, durable effects and recovery |
-| Environment baseline accepted | All applicable environment obligations on the exact candidate |
-| Journey or production accepted | Separate capability/operational gates in governance |
-
-Do not infer any claim from a document, scan, build, passing source CI,
-healthy container or isolated fixture alone. Record actual acceptance,
-remaining work, and evidence in the environment/runtime work owner in the [authorized tracker](../governance/engineering.md#autonomous-lean-work-management), not this guide or a second
-tracker. A missing necessary implementation is an open defect, not a reason
-to reinstate obsolete components. The goal is a continuously usable
-development environment, with service-scoped updates and no unnecessary
-intermediaries, not a promise that all product capabilities are complete.
+For the hosted database integration and measured owner coverage, use the
+[CI operating guide](../README.md) and the existing workflow's backend or
+full scope. The workflow uses the fresh and measured owner runners with the
+same Compose-pinned image; a development push does not run that integration.
+Keep local image admission and persistent runtime evidence independent.
+See [engineering acceptance](../governance/engineering.md#testability-observability-and-release-proof)
+for the evidence requirements and record remaining work at the existing
+environment issue #32.
 
 See the [engineering reference catalog](../docs/reference/engineering-references.md)
 and [repository placement owner](../REPOSITORY-STRUCTURE.md). Applicable
