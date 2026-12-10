@@ -330,8 +330,8 @@ test("CI runs the canonical fresh owner matrix and measured integrations exactly
   assert.equal(gate.env, undefined, "The Compose model owns the PostgreSQL image");
   const measured = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
   const fresh = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
-  assert.match(measured, /image="\$\(docker compose --project-name bthwani-live --env-file infra\/\.env\.example \\\s+-f infra\/compose\.yaml --profile '\*' config --images postgres\)"/);
-  assert.match(fresh, /\$image = Invoke-Docker @\('compose','--project-name','bthwani-live','--env-file','infra\/\.env\.example',\s+'-f','infra\/compose\.yaml','--profile','\*','config','--images','postgres'\)/);
+  assert.match(measured, /image="\$\(docker compose --project-name bthwani-live --env-file infra\/\.env\.example \\\s+-f infra\/compose\.yaml config --images postgres\)"/);
+  assert.match(fresh, /\$image = Invoke-Docker @\('compose','--project-name','bthwani-live','--env-file','infra\/\.env\.example',\s+'-f','infra\/compose\.yaml','config','--images','postgres'\)/);
   // Test orchestration failure propagation only, not PostgreSQL behavior.
   const fixture = (fail = "") => run(
     'bash() { printf "bash %s\\n" "$*"; [[ "$*" != "$FAIL_CALL" ]]; }\n' +

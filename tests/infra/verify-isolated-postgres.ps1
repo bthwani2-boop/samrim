@@ -367,7 +367,7 @@ try {
         '.go-version','tools/dev/check-go.mjs','infra/compose.yaml','infra/.env.example')
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
     $image = Invoke-Docker @('compose','--project-name','bthwani-live','--env-file','infra/.env.example',
-        '-f','infra/compose.yaml','--profile','*','config','--images','postgres')
+        '-f','infra/compose.yaml','config','--images','postgres')
     if ($image -cnotmatch '^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL / PostGIS image is not pinned' }
     if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
 

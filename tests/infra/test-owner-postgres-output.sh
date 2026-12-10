@@ -267,7 +267,7 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
   # Exercise the native local Compose model and its security boundaries.
   model="$(resolve_compose_model)"
   postgres_image="$(docker compose --project-name bthwani-live --env-file infra/.env.example \
-    -f infra/compose.yaml --profile '*' config --images postgres)"
+    -f infra/compose.yaml config --images postgres)"
   [[ "$postgres_image" == "$(jq -er '.services.postgres.image' <<< "$model")" ]]
   # Compose owns interpolation; the example owns the non-secret input shape.
   # Include native environment-backed secrets, which are not interpolation variables.
