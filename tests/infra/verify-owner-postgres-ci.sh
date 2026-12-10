@@ -790,7 +790,8 @@ fi
 for program in go docker jq git; do
   command -v "$program" >/dev/null || { echo "Missing $program" >&2; exit 2; }
 done
-image="${BTHWANI_CI_POSTGRES_IMAGE:-}"
+image="$(docker compose --project-name bthwani-live --env-file infra/.env.example \
+  -f infra/compose.yaml --profile '*' config --images postgres)"
 if [[ ! "$image" =~ ^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$ ]]; then
   echo "Owner PostgreSQL integration requires its pinned PostgreSQL 18 / PostGIS 3.7 image" >&2
   exit 2

@@ -364,15 +364,10 @@ try {
     $inputs = @('services/identity/database/schema','services/identity/database/access','services/identity/backend',
         'services/dsh/database/schema','services/dsh/database/access','services/wlt/database/schema','services/wlt/database/sandbox',
         'services/dsh/backend','services/wlt/backend','tests/infra/verify-owner-postgres-ci.sh','tests/infra/verify-isolated-postgres.ps1',
-        '.go-version','tools/dev/check-go.mjs')
-    if ($DockerContext -ne 'default') { $inputs += @('infra/compose.yaml','infra/.env.example') }
+        '.go-version','tools/dev/check-go.mjs','infra/compose.yaml','infra/.env.example')
     if (git status --porcelain -- $inputs) { throw 'Fresh proof inputs are not committed' }
-    $image = $env:BTHWANI_CI_POSTGRES_IMAGE
-    if ($DockerContext -ne 'default') {
-        $model = (Invoke-Docker @('compose','--project-name','bthwani-live','--env-file','infra/.env.example',
-            '-f','infra/compose.yaml','--profile','*','config','--format','json')) | ConvertFrom-Json
-        $image = $model.services.postgres.image
-    }
+    $image = Invoke-Docker @('compose','--project-name','bthwani-live','--env-file','infra/.env.example',
+        '-f','infra/compose.yaml','--profile','*','config','--images','postgres')
     if ($image -cnotmatch '^postgis/postgis:18-3[.]7-alpine@sha256:[a-f0-9]{64}$') { throw 'Canonical PostgreSQL / PostGIS image is not pinned' }
     if (Invoke-Docker @('ps','-aq','--filter',"label=$label")) { throw 'Fixture label already exists' }
 
