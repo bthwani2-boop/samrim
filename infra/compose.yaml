@@ -51,9 +51,7 @@ services:
     develop:
       watch:
         - action: rebuild
-          path: ../services/identity/backend
-          ignore:
-            - "**/*_test.go"
+          path: ../services/identity
     depends_on:
       postgres:
         condition: service_healthy
@@ -110,9 +108,7 @@ services:
     develop:
       watch:
         - action: rebuild
-          path: ../services/dsh/backend
-          ignore:
-            - "**/*_test.go"
+          path: ../services/dsh
     depends_on:
       postgres:
         condition: service_healthy
@@ -166,9 +162,7 @@ services:
     develop:
       watch:
         - action: rebuild
-          path: ../services/wlt/backend
-          ignore:
-            - "**/*_test.go"
+          path: ../services/wlt
     depends_on:
       postgres:
         condition: service_healthy

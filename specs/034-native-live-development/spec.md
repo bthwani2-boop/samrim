@@ -9,7 +9,7 @@ Native `docker compose watch` (`action: rebuild`) with BuildKit updates affected
 ## Acceptance scenarios
 
 1. Saving a Go backend source file triggers Compose Watch + BuildKit to rebuild and recreate only the affected service, reusing BuildKit cache and leaving unaffected services untouched.
-2. Saving an excluded file (`*_test.go`) or non-backend file does not trigger a container rebuild.
+2. Watch uses each owner build context as its root and relies on the owner .dockerignore as its sole input exclusion. Saving an excluded test, SQL, UI, SDK or documentation file does not trigger a container rebuild.
 3. A broken Go save fails the build cleanly without affecting other services; fixing the code and saving recovers the affected service to `healthy` automatically.
 4. Stopping watch and editing a service recovers through the native scoped rebuild procedure before monitoring resumes; verify the missed change reaches the affected service.
 5. Container replacement preserves persistent PostgreSQL data (`bthwani-live_postgres-data`) and owner database admission (`verify-development-db`).

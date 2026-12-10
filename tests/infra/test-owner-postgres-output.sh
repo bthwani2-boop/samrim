@@ -27,7 +27,7 @@ validate_compose_model() {
       .image == ("bthwani/"+$name+":live") and .pull_policy == "never" and
       .build == {"context":("../services/"+$name),"dockerfile":"backend/Dockerfile","target":"live"} and
       .restart == "no" and
-      .develop == {"watch":[{"action":"rebuild","exec":{"command":null},"ignore":["**/*_test.go"],"path":("../services/"+$name+"/backend")}]} and
+      .develop == {"watch":[{"action":"rebuild","exec":{"command":null},"path":("../services/"+$name)}]} and
       .user == "65532:65532" and .read_only == true and
       .cap_drop == ["ALL"] and .security_opt == ["no-new-privileges:true"] and
       (.networks | exact_keys(["api","database"])) and
@@ -373,7 +373,8 @@ if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model
     '.services.dsh.build.args = {"UNEXPECTED":"enabled"}'
     '.services.dsh.develop.watch[0].path = "../services/wlt"'
     '.services.identity.develop.watch[0].action = "sync+restart"'
-    'del(.services.identity.develop.watch[0].ignore)'
+    '.services.identity.develop.watch[0].ignore = ["**/*_test.go"]'
+    '.services.identity.develop.watch[0].path = "../services/identity/backend"'
     '.services.mailpit.ports[0].protocol = "udp"'
     '.secrets.postgres_admin.name = "retained_postgres_admin"'
   )
