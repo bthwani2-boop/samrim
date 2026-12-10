@@ -459,8 +459,13 @@ It refuses existing registration records and advances the public read revision i
 | Base image or shared inputs | Rebuild only actual consumers |
 | PostgreSQL image | Separate compatibility, security, restore and replacement proof |
 
-At acceptance, verify the actual build inputs, image ID, effective container
-configuration and owner behavior. A tag alone does not establish provenance.
+At acceptance, compare the running platform manifest (`docker inspect`,
+`ImageManifestDescriptor.digest`) with the selected image's same-platform
+manifest (`docker image inspect --platform linux/amd64`, `Descriptor.digest`
+for the current Lenovo platform). Do not equate container image IDs and tag/index
+IDs without checking identifier type. Verify actual build inputs, layers,
+effective settings and owner behavior separately. Use `docker compose config --hash`
+to identify definition drift; inspect effective settings before replacement.
 Git delivery, CI and production acceptance remain separate.
 
 ## Retained data, interruption and recovery
