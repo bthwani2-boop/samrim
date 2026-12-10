@@ -113,33 +113,11 @@ func readBeneficiaryDestination(ctx context.Context, tx *sql.Tx, actor, role str
 	return result, nil
 }
 
-func verifyFinanceDestinationOperator(ctx context.Context, identity identityReader, auth, operation string) (principal, int) {
-	if !validOwnerGrant(auth) {
-		return identity.finance(ctx, auth)
-	}
-	var finance struct {
-		identityPrincipalReceipt
-		Permission string `json:"permission"`
-	}
-	status, err := identity.readGrant(ctx, auth, operation, &finance, identityFinanceDocument)
-	if err != nil {
-		return principal{}, http.StatusServiceUnavailable
-	}
-	if status != http.StatusOK {
-		return principal{}, status
-	}
-	actor, valid := finance.admit(ctx)
-	if !valid || actor.Role != "operator" || finance.Permission != "finance" {
-		return principal{}, http.StatusServiceUnavailable
-	}
-	return actor, http.StatusOK
-}
-
 func recordBeneficiaryDestination(ctx context.Context, db *sql.DB, identity identityReader, auth string, cmd beneficiaryDestinationCommand) (beneficiaryDestinationReceipt, time.Time, error) {
 	if !cmd.valid() {
 		return beneficiaryDestinationReceipt{}, time.Time{}, errDestinationInvalid
 	}
-	actor, status := verifyFinanceDestinationOperator(ctx, identity, auth, "recordOperatorBeneficiaryDestination")
+	actor, status := identity.readOperation(ctx, auth, "operator", "recordOperatorBeneficiaryDestination")
 	if status != http.StatusOK {
 		switch status {
 		case http.StatusUnauthorized:
@@ -173,7 +151,7 @@ func recordBeneficiaryDestination(ctx context.Context, db *sql.DB, identity iden
 	}
 	expires := actor.Expires
 	err = commitFinancialTransaction(ctx, actor, func(checkCtx context.Context) error {
-		afterActor, afterStatus := verifyFinanceDestinationOperator(checkCtx, identity, auth, "recordOperatorBeneficiaryDestination")
+		afterActor, afterStatus := identity.readOperation(checkCtx, auth, "operator", "recordOperatorBeneficiaryDestination")
 		if afterStatus == http.StatusUnauthorized {
 			return errDestinationUnauthorized
 		}
@@ -220,7 +198,7 @@ func mountBeneficiarySettlementRoutes(mux *walletRoutes, identity identityReader
 		role := r.PathValue("beneficiaryRole")
 		targetActor := r.PathValue("actorId")
 		serveAuthorizedRead(w, r, func(ctx context.Context, auth string) (principal, int) {
-			return verifyFinanceDestinationOperator(ctx, identity, auth, "getOperatorBeneficiaryDestination")
+			return identity.readOperation(ctx, auth, "operator", "getOperatorBeneficiaryDestination")
 		}, func(ctx context.Context, _ string) (any, error) {
 			if reader == nil {
 				return nil, errors.New("destination reader unavailable")

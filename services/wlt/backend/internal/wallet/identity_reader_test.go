@@ -79,7 +79,7 @@ func TestFinanceRejectsAmbiguousGrantBeforeRead(t *testing.T) {
 				t.Fatal(err)
 			}
 			token := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
-			if _, status := reader.finance(t.Context(), token); status != 503 {
+			if _, status := reader.readOperation(t.Context(), token, "operator", ""); status != 503 {
 				t.Fatalf("malformed grant status=%d", status)
 			}
 		})
@@ -129,7 +129,7 @@ func TestFinanceOwnerDecisionAndRecovery(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			actor, status := reader.finance(t.Context(), token)
+			actor, status := reader.readOperation(t.Context(), token, "operator", "")
 			if status != tc.want || (status == 200 && actor.ActorID != "operator-a") || (status != 200 && actor.ActorID != "") {
 				t.Fatalf("incorrect finance decision: status=%d actor=%+v", status, actor)
 			}
@@ -177,7 +177,7 @@ func TestFinanceObservationRejectsSessionChangeDuringGrant(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			actor, status := reader.finance(t.Context(), token)
+			actor, status := reader.readOperation(t.Context(), token, "operator", "")
 			if status != tc.want || actor.ActorID != "" {
 				t.Errorf("stale finance proof admitted: status=%d actor=%q", status, actor.ActorID)
 			}
@@ -221,7 +221,7 @@ func TestFinancialActorRepresentationMatchesIdentity(t *testing.T) {
 			if tc.admitted {
 				want = http.StatusOK
 			}
-			actor, status := reader.readOperation(t.Context(), token, "operator", "")
+			actor, status := reader.readNativePrincipal(t.Context(), token, "operator")
 			if status != want || (tc.admitted && actor.ActorID != tc.actor) || (!tc.admitted && actor.ActorID != "") {
 				t.Errorf("Identity admission status=%d want=%d", status, want)
 			}
@@ -273,7 +273,7 @@ func TestIdentityDenialChallenge(t *testing.T) {
 			if err != nil {
 				t.Fatal(err)
 			}
-			actor, got := reader.readOperation(t.Context(), token, "operator", "")
+			actor, got := reader.readNativePrincipal(t.Context(), token, "operator")
 			if got != tc.want || actor != (principal{}) {
 				t.Fatalf("classification=%d want=%d actor=%v", got, tc.want, actor)
 			}
@@ -399,6 +399,71 @@ func TestIdentitySessionPrecisionMatchesOwnerReceipt(t *testing.T) {
 					}
 				} else if expected, parseErr := time.Parse(time.RFC3339Nano, tc.stamp); parseErr != nil || status != 200 || actor.ActorID != "actor-a" || standing == "" || !actor.Expires.Equal(expected) {
 					t.Fatalf("valid agreement evidence rejected: %+v %d", actor, status)
+				}
+			})
+		}
+	}
+}
+
+func TestWLTFinanceOperationAuthority(t *testing.T) {
+	native := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{4}, 32))
+	browser := "Bearer " + base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{5}, 68))
+	standing := base64.RawURLEncoding.EncodeToString(bytes.Repeat([]byte{6}, 68))
+	const session = `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z"}`
+	for _, op := range []string{
+		"getOperatorCustomerManualWithdrawal", "recordOperatorCustomerManualWithdrawalEvent",
+		"listOperatorOrderRefundCompensations", "recordOperatorOrderRefundCompensation",
+		"getOperatorBeneficiaryDestination", "recordOperatorBeneficiaryDestination",
+	} {
+		for _, tc := range []struct {
+			name, auth, receipt    string
+			permissionStatus, want int
+		}{
+			{"native-without-finance", native, "", 403, 403},
+			{"native-finance", native, "", 200, 200},
+			{"browser-finance", browser, fmt.Sprintf(`{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z","permission":"finance","standingGrant":%q}`, standing), 200, 200},
+			{"browser-without-finance", browser, session, 200, 503},
+			{"browser-wrong-permission", browser, fmt.Sprintf(`{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z","permission":"operations","standingGrant":%q}`, standing), 200, 503},
+			{"browser-missing-standing", browser, `{"actorId":"operator-a","role":"operator","sessionExpiresAt":"2099-01-01T00:00:00Z","permission":"finance"}`, 200, 503},
+		} {
+			t.Run(op+"/"+tc.name, func(t *testing.T) {
+				owner := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+					w.Header().Set("Content-Type", "application/json")
+					w.Header().Set("Cache-Control", "no-store")
+					if r.Header.Get("Authorization") != tc.auth {
+						t.Error("unexpected credential")
+					}
+					switch r.URL.Path {
+					case sessionPath:
+						if tc.auth != native {
+							t.Error("browser credential used on native endpoint")
+						}
+						_, _ = io.WriteString(w, session)
+					case financePermissionPath:
+						if tc.auth != native {
+							t.Error("browser credential used on native permission endpoint")
+						}
+						if !writeIdentityRejectionFixture(w, tc.permissionStatus) {
+							_, _ = io.WriteString(w, `{"actorId":"operator-a","permission":"finance"}`)
+						}
+					case "/v1/internal/browser/owner-session":
+						if tc.auth != browser || r.Header.Get("X-Bthwani-Owner-Operation") != op {
+							t.Error("wrong grant operation or credential")
+						}
+						_, _ = io.WriteString(w, tc.receipt)
+					default:
+						t.Error("unexpected Identity endpoint")
+						w.WriteHeader(404)
+					}
+				}))
+				defer owner.Close()
+				reader, err := newIdentityReader(owner.URL, false)
+				if err != nil {
+					t.Fatal(err)
+				}
+				actor, status := reader.readOperation(t.Context(), tc.auth, "operator", op)
+				if status != tc.want || (status == 200 && actor.ActorID != "operator-a") || (status != 200 && actor != (principal{})) {
+					t.Fatalf("status=%d want=%d actor=%+v", status, tc.want, actor)
 				}
 			})
 		}

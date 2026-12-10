@@ -268,10 +268,53 @@ func verifyBrowserFinanceAuthority(t *testing.T, ctx context.Context, owner, run
 		}
 	}
 	read()
+	// Exercise every non-Store Finance operation with real operation-bound
+	// Identity grants. Readback is an actual WLT database read, not a mock.
+	type financeRequest struct {
+		method, path, operation string
+		input                   any
+	}
+	readOperations := []financeRequest{
+		{"GET", "/v1/operators/withdrawals/browser-authz-withdrawal", "getOperatorCustomerManualWithdrawal", nil},
+		{"GET", "/v1/operators/orders/browser-authz-order/refund-compensations", "listOperatorOrderRefundCompensations", nil},
+		{"GET", "/v1/operators/beneficiaries/captain/browser-authz-captain/destination", "getOperatorBeneficiaryDestination", nil},
+	}
+	writeOperations := []financeRequest{
+		{"POST", "/v1/operators/withdrawals/browser-authz-withdrawal/events", "recordOperatorCustomerManualWithdrawalEvent",
+			map[string]any{"operationId": "browser-authz-wd-event", "stage": "REQUESTED", "customerActorId": "wallet-one", "amountYer": "100", "statementReference": nil, "reason": "synthetic rejection"}},
+		{"POST", "/v1/operators/orders/browser-authz-order/refund-compensations", "recordOperatorOrderRefundCompensation",
+			map[string]any{"adjustmentId": "browser-authz-adjustment", "orderLineId": "browser-authz-line", "customerActorId": "wallet-one", "originalLineAmountYer": "100", "compensatedAmountYer": "50", "reason": "synthetic rejection"}},
+		{"POST", "/v1/operators/beneficiaries/captain/browser-authz-captain/destination", "recordOperatorBeneficiaryDestination",
+			map[string]any{"operationId": "browser-authz-destination", "providerId": "synthetic-provider", "identifierType": "ACCOUNT", "receivingIdentifier": "synthetic-account", "officialName": "Synthetic Captain", "status": "VERIFIED", "reason": "synthetic rejection"}},
+	}
+	for _, op := range readOperations {
+		request(op.method, op.path, issue(reviewer, op.operation, 200), nil, 200)
+		request(op.method, op.path, issue(reviewer, reviewOp, 200), nil, 401)
+	}
+	allOperations := append(readOperations, writeOperations...)
+	grants := make([]string, len(allOperations))
+	for i, op := range allOperations {
+		grants[i] = issue(reviewer, op.operation, 200)
+	}
+
 	revoked := issue(reviewer, decideOp, 200)
 	executeFixture(t, ctx, identity, "UPDATE identity_test_wlt.operator_permissions SET state='REVOKED' WHERE actor_id=$1 AND permission='finance'", reviewer.actor)
 	issue(reviewer, decideOp, 403)
 	request("POST", base+"/decisions", revoked, decision, 403)
+	for i, op := range allOperations {
+		request(op.method, op.path, grants[i], op.input, 403)
+	}
+	for _, query := range []string{
+		"SELECT count(*) FROM wlt.customer_manual_withdrawal_events WHERE withdrawal_id='browser-authz-withdrawal'",
+		"SELECT count(*) FROM wlt.order_refund_compensations WHERE adjustment_id='browser-authz-adjustment'",
+		"SELECT count(*) FROM wlt.beneficiary_destinations WHERE beneficiary_actor_id='browser-authz-captain'",
+	} {
+		var count int
+		if err := owner.QueryRowContext(ctx, query).Scan(&count); err != nil || count != 0 {
+			t.Fatalf("revoked Finance command changed durable state: count=%d err=%v", count, err)
+		}
+	}
+
 	var count, allocations int
 	var actors string
 	if err = owner.QueryRowContext(ctx, `SELECT count(*),string_agg(actor_id,',' ORDER BY stage) FROM wlt.store_commercial_agreement_decisions WHERE store_id='browser-finance'`).Scan(&count, &actors); err != nil || count != 2 || actors != "browser-finance-reviewer,wallet-one" {

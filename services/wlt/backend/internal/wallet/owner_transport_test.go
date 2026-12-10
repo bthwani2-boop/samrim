@@ -346,12 +346,12 @@ func TestOwnerRepresentationTrailers(t *testing.T) {
 					}
 					switch target {
 					case sessionPath:
-						actor, status := reader.readOperation(t.Context(), token, "operator", "")
+						actor, status := reader.readNativePrincipal(t.Context(), token, "operator")
 						if status != wantStatus || (tc.reject && actor.ActorID != "") || (!tc.reject && actor.ActorID != "wallet-one") {
 							t.Fatalf("session status=%d actor=%+v", status, actor)
 						}
 					case financePermissionPath:
-						actor, status := reader.finance(t.Context(), token)
+						actor, status := reader.readOperation(t.Context(), token, "operator", "")
 						if status != wantStatus || (tc.reject && actor.ActorID != "") || (!tc.reject && actor.ActorID != "wallet-one") {
 							t.Fatalf("grant status=%d actor=%+v", status, actor)
 						}
@@ -478,13 +478,13 @@ func TestOwnerDenialRepresentation(t *testing.T) {
 					var got int
 					switch boundary.name {
 					case "session":
-						actor, result := reader.readOperation(t.Context(), token, "operator", "")
+						actor, result := reader.readNativePrincipal(t.Context(), token, "operator")
 						got = result
 						if actor != (principal{}) {
 							t.Fatal("rejection disclosed principal")
 						}
 					case "permission":
-						actor, result := reader.finance(t.Context(), token)
+						actor, result := reader.readOperation(t.Context(), token, "operator", "")
 						got = result
 						if actor != (principal{}) {
 							t.Fatal("rejection disclosed grant")

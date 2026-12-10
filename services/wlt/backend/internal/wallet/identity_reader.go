@@ -182,21 +182,89 @@ func validActorID(id string) bool {
 		strings.TrimSpace(id) == id && !strings.ContainsFunc(id, unicode.IsControl)
 }
 
-func (identity identityReader) readOperation(ctx context.Context, auth, role, operation string) (principal, int) {
-	var receipt identityPrincipalReceipt
-	var status int
-	if validOwnerGrant(auth) {
-		if operation == "" {
-			return principal{}, http.StatusUnauthorized
-		}
-		code, err := identity.readGrant(ctx, auth, operation, &receipt, identitySessionDocument)
-		if err != nil {
-			return principal{}, http.StatusServiceUnavailable
-		}
-		status = code
-	} else {
-		status = identity.readNative(ctx, auth, &receipt, identitySessionDocument)
+// resolveOperation admits the Identity evidence required by the WLT role.
+// Browser resolution is bound to the exact owner operation. Native Finance
+// requires a current explicit permission, not merely an Operator session.
+// Only Store-scoped consumers use the returned standing credential.
+func (identity identityReader) resolveOperation(ctx context.Context, auth, role, operation string) (principal, string, int) {
+	switch role {
+	case "customer", "captain", "merchant", "operator":
+	default:
+		return principal{}, "", http.StatusForbidden
 	}
+	if !validOwnerGrant(auth) {
+		var actor principal
+		var status int
+		if role == "operator" {
+			actor, status = identity.readNativeFinance(ctx, auth)
+		} else {
+			actor, status = identity.readNativePrincipal(ctx, auth, role)
+		}
+		if status != http.StatusOK {
+			return principal{}, "", status
+		}
+		return actor, auth, http.StatusOK
+	}
+	if operation == "" {
+		return principal{}, "", http.StatusUnauthorized
+	}
+	type standingReceipt struct {
+		identityPrincipalReceipt
+		StandingGrant string `json:"standingGrant"`
+	}
+	var receipt identityPrincipalReceipt
+	var standing, permission string
+	var status int
+	var err error
+	switch role {
+	case "operator":
+		var finance struct {
+			standingReceipt
+			Permission string `json:"permission"`
+		}
+		status, err = identity.readGrant(ctx, auth, operation, &finance, identityFinanceDocument)
+		receipt, standing, permission = finance.identityPrincipalReceipt, finance.StandingGrant, finance.Permission
+	case "merchant":
+		var merchant standingReceipt
+		status, err = identity.readGrant(ctx, auth, operation, &merchant, identitySessionDocument)
+		receipt, standing = merchant.identityPrincipalReceipt, merchant.StandingGrant
+	default:
+		status, err = identity.readGrant(ctx, auth, operation, &receipt, identitySessionDocument)
+	}
+	if err != nil {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	if status != http.StatusOK {
+		return principal{}, "", status
+	}
+	actor, valid := receipt.admit(ctx)
+	if !valid {
+		return principal{}, "", http.StatusServiceUnavailable
+	}
+	if role == "operator" || role == "merchant" {
+		standingAuth := "Bearer " + standing
+		if actor.Role != role || (role == "operator" && permission != "finance") ||
+			!validOwnerGrant(standingAuth) || standingAuth == auth {
+			return principal{}, "", http.StatusServiceUnavailable
+		}
+		return actor, standingAuth, http.StatusOK
+	}
+	if actor.Role != role {
+		return principal{}, "", http.StatusForbidden
+	}
+	return actor, "", http.StatusOK
+}
+
+// Non-Store-scoped operations consume only the admitted principal; they
+// cannot forward the delegated Store credential.
+func (identity identityReader) readOperation(ctx context.Context, auth, role, operation string) (principal, int) {
+	actor, _, status := identity.resolveOperation(ctx, auth, role, operation)
+	return actor, status
+}
+
+func (identity identityReader) readNativePrincipal(ctx context.Context, auth, role string) (principal, int) {
+	var receipt identityPrincipalReceipt
+	status := identity.readNative(ctx, auth, &receipt, identitySessionDocument)
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -212,8 +280,8 @@ func (identity identityReader) readOperation(ctx context.Context, auth, role, op
 
 // The explicit Finance grant is bracketed by current Identity sessions.
 // A delayed grant cannot revive a revoked, expired or replaced session.
-func (identity identityReader) finance(ctx context.Context, auth string) (principal, int) {
-	before, status := identity.readOperation(ctx, auth, "operator", "")
+func (identity identityReader) readNativeFinance(ctx context.Context, auth string) (principal, int) {
+	before, status := identity.readNativePrincipal(ctx, auth, "operator")
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -239,7 +307,7 @@ func (identity identityReader) finance(ctx context.Context, auth string) (princi
 	if grant.ActorID != before.ActorID || grant.Permission != "finance" {
 		return principal{}, http.StatusForbidden
 	}
-	after, status := identity.readOperation(ctx, auth, "operator", "")
+	after, status := identity.readNativePrincipal(ctx, auth, "operator")
 	if status != http.StatusOK {
 		return principal{}, status
 	}
@@ -298,9 +366,8 @@ func (identity identityReader) checkHealth(ctx context.Context) error {
 	return nil
 }
 
-// Resolve exactly one admitted agreement operation. Native and browser
-// credentials share the operation boundary, but the two Identity receipt
-// schemas remain distinct: Merchant must not carry Finance permission.
+// Agreement domain admission supplies the role and exact operation. Identity
+// evidence is resolved by the same WLT authority used for other operations.
 func (identity identityReader) agreementPrincipal(ctx context.Context, auth string, operation agreementOperation) (principal, string, int) {
 	stage, valid := operation.stage()
 	if !valid {
@@ -310,49 +377,5 @@ func (identity identityReader) agreementPrincipal(ctx context.Context, auth stri
 	if stage == financeStage {
 		role = "operator"
 	}
-	if !validOwnerGrant(auth) {
-		var actor principal
-		var status int
-		if stage == financeStage {
-			actor, status = identity.finance(ctx, auth)
-		} else {
-			actor, status = identity.readOperation(ctx, auth, role, "")
-		}
-		if status != http.StatusOK {
-			return principal{}, "", status
-		}
-		return actor, auth, http.StatusOK
-	}
-	type standingPrincipal struct {
-		identityPrincipalReceipt
-		StandingGrant string `json:"standingGrant"`
-	}
-	var receipt standingPrincipal
-	var status int
-	var err error
-	if stage == financeStage {
-		var finance struct {
-			standingPrincipal
-			Permission string `json:"permission"`
-		}
-		status, err = identity.readGrant(ctx, auth, string(operation), &finance, identityFinanceDocument)
-		if err == nil && status == http.StatusOK && finance.Permission != "finance" {
-			return principal{}, "", http.StatusServiceUnavailable
-		}
-		receipt = finance.standingPrincipal
-	} else {
-		status, err = identity.readGrant(ctx, auth, string(operation), &receipt, identitySessionDocument)
-	}
-	if err != nil {
-		return principal{}, "", http.StatusServiceUnavailable
-	}
-	if status != http.StatusOK {
-		return principal{}, "", status
-	}
-	standingAuth := "Bearer " + receipt.StandingGrant
-	actor, valid := receipt.admit(ctx)
-	if !valid || actor.Role != role || !validOwnerGrant(standingAuth) || standingAuth == auth {
-		return principal{}, "", http.StatusServiceUnavailable
-	}
-	return actor, standingAuth, http.StatusOK
+	return identity.resolveOperation(ctx, auth, role, string(operation))
 }

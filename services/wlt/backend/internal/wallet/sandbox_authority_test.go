@@ -163,7 +163,7 @@ func TestFinancialAuthorityObservationsUseAdmittedDeadline(t *testing.T) {
 				switch mode {
 				case "finance":
 					var status int
-					got, status = reader.finance(t.Context(), auth)
+					got, status = reader.readOperation(t.Context(), auth, "operator", "")
 					if status != 200 {
 						t.Fatalf("status %d", status)
 					}

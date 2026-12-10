@@ -18,6 +18,10 @@ func TestManualWithdrawalAndRefundCompensationRoutes(t *testing.T) {
 	identitySrv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		w.Header().Set("Cache-Control", "no-store")
 		w.Header().Set("Content-Type", "application/json")
+		if r.Header.Get("Authorization") == bearer && r.URL.Path == financePermissionPath {
+			_, _ = w.Write([]byte(`{"actorId":"operator-01","permission":"finance"}`))
+			return
+		}
 		if r.Header.Get("Authorization") == bearer && r.URL.Path == "/v1/sessions/current" {
 			_, _ = w.Write([]byte(`{"actorId":"operator-01","role":"operator","sessionExpiresAt":"2030-01-01T00:00:00Z"}`))
 			return
