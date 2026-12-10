@@ -395,7 +395,7 @@ From Surface (`infra/`), use PowerShell 7 and native Docker Compose:
 
 ```powershell
 # Monitor the three admitted Go services after reconciling their current images:
-docker --context bthwani-lenovo compose --env-file .env.live watch --no-up --prune=false identity dsh wlt
+docker --context bthwani-lenovo compose --env-file .env.live watch --no-up identity dsh wlt
 
 # Status and logs:
 docker --context bthwani-lenovo compose --env-file .env.live ps
@@ -406,8 +406,9 @@ docker --context bthwani-lenovo compose --env-file .env.live up -d --build --no-
 ```
 
 Run one native watch process for the admitted synthetic backend only. The
-`--no-up` option avoids initial construction/startup; `--prune=false` retains
-previous images. Verify the current source/image correspondence first, and
+`--no-up` option avoids initial construction/startup. Compose prunes dangling images
+on rebuild by default. Preserve any specifically required recovery image under
+an explicit tag before watching. Verify current source/image correspondence and
 rebuild any changed service explicitly after a monitoring interruption before
 resuming watch. A successful save can replace the affected container; startup
 failure remains visible. Do not assume resuming watch catches missed changes.
