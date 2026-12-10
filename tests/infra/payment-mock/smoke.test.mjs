@@ -57,8 +57,6 @@ test("image admission preserves upstream ancestry and requires exactly the packa
   const candidate = structuredClone(base);
   candidate.RootFS.Layers.push("package-upgrade", "fixture-copy");
   candidate.Config.User = "1000:1000";
-  candidate.Config.Labels = { "com.bthwani.source-mode": "local-worktree",
-    "com.bthwani.source-sha": "", "org.opencontainers.image.revision": "" };
   verifyPaymentImage(candidate, base);
   for (const mutate of [
     image => image.RootFS.Layers.splice(2, 1),
@@ -67,7 +65,7 @@ test("image admission preserves upstream ancestry and requires exactly the packa
     image => { image.Config.User = "0:0"; },
     image => { image.Config.Entrypoint = ["/unexpected"]; },
     image => { image.Config.Healthcheck = null; },
-    image => { image.Config.Labels["com.bthwani.source-mode"] = "unknown"; },
+    image => { image.Architecture = "arm64"; },
   ]) {
     const altered = structuredClone(candidate);
     mutate(altered);

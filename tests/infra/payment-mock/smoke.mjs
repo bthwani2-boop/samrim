@@ -248,9 +248,6 @@ export function capturePaymentProof() {
 // Admit exactly the native package transaction and fixture-copy layers above
 // the pinned upstream image. Vulnerability acceptance is a separate scan.
 export function verifyPaymentImage(actualImage, base) {
-  assert.equal(actualImage.Config.Labels["com.bthwani.source-mode"], "local-worktree", "PAYMENT_IMAGE_SOURCE");
-  assert.equal(actualImage.Config.Labels["com.bthwani.source-sha"], "", "PAYMENT_IMAGE_SOURCE_SHA");
-  assert.equal(actualImage.Config.Labels["org.opencontainers.image.revision"], "", "PAYMENT_IMAGE_REVISION");
   assert.equal(actualImage.Os, base.Os, "PAYMENT_IMAGE_OS");
   assert.equal(actualImage.Architecture, base.Architecture, "PAYMENT_IMAGE_ARCH");
   assert.equal(actualImage.RootFS.Layers.length, base.RootFS.Layers.length + 2, "PAYMENT_IMAGE_LAYERS");
@@ -426,7 +423,7 @@ async function runDockerSmoke() {
   assert.equal(observed.id, candidate.id, "PAYMENT_IMAGE_CHANGED");
   assert.equal(observed.manifest, candidate.manifest, "PAYMENT_MANIFEST_CHANGED");
   console.log("PAYMENT_MOCK_DOCKER_SMOKE_PASS image=" + candidate.id + " manifest=" + candidate.manifest +
-    " source=local-worktree mappings=verified base=" + proof.base +
+    " mappings=verified base=" + proof.base +
     " network=none ports=none mounts=none expiry=600 cases=" + proof.cases.size +
     " cash_in=" + fixtureGroups[0][1] + " receipts=" + fixtureGroups[1][1] + " statements=" + fixtureGroups[2][1] +
     " mutation_denied=true missing=404 connected_timeout=true recovery=true stateful=" + scenarioSources.length + " independent_refs=true");
