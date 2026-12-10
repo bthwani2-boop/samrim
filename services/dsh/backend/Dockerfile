@@ -17,6 +17,3 @@ ENV ZONEINFO=/usr/share/zoneinfo.zip
 USER 65532:65532
 EXPOSE 8080 3344
 ENTRYPOINT ["/usr/local/bin/dsh"]
-
-# Local development source; no committed revision claim.
-LABEL org.opencontainers.image.revision="" com.bthwani.source-sha="" com.bthwani.source-mode="local-worktree"

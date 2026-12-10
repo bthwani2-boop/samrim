@@ -17,6 +17,3 @@ ENV ZONEINFO=/usr/share/zoneinfo.zip
 USER 65532:65532
 EXPOSE 3302 3343
 ENTRYPOINT ["/usr/local/bin/identity"]
-
-# Local development source; no committed revision claim.
-LABEL org.opencontainers.image.revision="" com.bthwani.source-sha="" com.bthwani.source-mode="local-worktree"
