@@ -44,6 +44,17 @@ test("native workspace admission verifies current repository and frozen lock", (
   assert.equal(result.localGoVerified, false);
 });
 
+test("workspace admission rejects a root development launcher, even if empty", t => {
+  const base = fixture(t);
+  for (const name of [".node-version", ".go-version"]) {
+    copyFileSync(join(root, name), join(base, name));
+  }
+  const manifest = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
+  for (const dev of ["", "node launcher.mjs"]) {
+    put(base, "package.json", JSON.stringify({ ...manifest, scripts: { ...manifest.scripts, dev } }));
+    assert.throws(() => verifyWorkspace(base), /Root development launcher is not admitted/);
+  }
+});
 test("native workspace CLI admits exact toolchain and rejects unsupported options", () => {
   const cli = join(root, "tools/dev/verify-workspace.mjs");
   const strict = spawnSync(process.execPath, [cli, "--require-exact-toolchain"], { cwd: root, encoding: "utf8" });

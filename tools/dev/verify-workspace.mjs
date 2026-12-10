@@ -220,6 +220,7 @@ export function verifyWorkspace(base = root, { strict = false } = {}) {
   assert.match(manifest.devDependencies.typescript, /^npm:@typescript\/typescript6@6\.\d+\.\d+$/, "Root compiler API boundary");
   for (const [name, version] of Object.entries(manifest.devDependencies))
     assert.ok(name === "typescript" || stable.test(version), "Unpinned root tool: " + name);
+  assert.ok(!Object.hasOwn(manifest.scripts, "dev"), "Root development launcher is not admitted");
   assert.equal(manifest.scripts["knip:report"], "knip --no-progress", "Full native Knip inventory required");
   assert.ok(!manifest.dependencies?.nx, "Nx is a development tool");
   for (const name of ["knip.jsonc", ".editorconfig", ".gitattributes", "tools/mobile/define-bthwani-expo-app.cjs",
