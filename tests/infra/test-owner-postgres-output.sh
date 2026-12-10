@@ -155,27 +155,17 @@ verify_compose_postgres() (
   [[ -z "$inventory" ]] || exit 2
 
   clean_owned_project() {
-    local resources item owner running
-    resources="$(docker ps -aq --filter "label=$label")" || return 1
-    for item in $resources; do
-      owner="$(docker inspect --format '{{index .Config.Labels "com.docker.compose.project"}}' "$item")" || return 1
+    local resources owner
+    # Compose owns its containers and network. The disposable external volume
+    # alone belongs to this fixture and must survive native teardown.
+    compose_fixture down --timeout 30 || return 1
+    resources="$(docker volume ls -q --filter "name=^$volume$")" || return 1
+    if [[ -n "$resources" ]]; then
+      [[ "$resources" == "$volume" ]] || return 1
+      owner="$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$volume")" || return 1
       [[ "$owner" == "$project" ]] || return 1
-      running="$(docker inspect --format '{{.State.Running}}' "$item")" || return 1
-      if [[ "$running" == true ]]; then docker stop --time 30 "$item" >/dev/null || return 1; fi
-      docker rm "$item" >/dev/null || return 1
-    done
-    resources="$(docker volume ls -q --filter "label=$label")" || return 1
-    for item in $resources; do
-      owner="$(docker volume inspect --format '{{index .Labels "com.docker.compose.project"}}' "$item")" || return 1
-      [[ "$owner" == "$project" ]] || return 1
-      docker volume rm "$item" >/dev/null || return 1
-    done
-    resources="$(docker network ls -q --filter "label=$label")" || return 1
-    for item in $resources; do
-      owner="$(docker network inspect --format '{{index .Labels "com.docker.compose.project"}}' "$item")" || return 1
-      [[ "$owner" == "$project" ]] || return 1
-      docker network rm "$item" >/dev/null || return 1
-    done
+      docker volume rm "$volume" >/dev/null || return 1
+    fi
     resources="$(project_inventory)" || return 1
     [[ -z "$resources" ]]
   }
@@ -259,6 +249,16 @@ verify_compose_postgres() (
 )
 
 if [[ $# -eq 1 && ( "$1" == --development-compose || "$1" == --development-model ) ]]; then
+  # Surface uses Windows OpenSSH and its native agent, not the bundled Git SSH.
+  # Select it at the Windows-only test boundary, regardless of the caller's PATH.
+  case "$(uname -s)" in
+    MINGW*|MSYS*)
+      native_ssh="$(cygpath -u "$SYSTEMROOT")/System32/OpenSSH"
+      [[ -x "$native_ssh/ssh.exe" ]] || { echo 'Windows OpenSSH is unavailable' >&2; exit 2; }
+      export PATH="$native_ssh:$PATH"
+      hash -r
+      ;;
+  esac
   if [[ "$(docker context show)" != bthwani-lenovo ||
         "$(docker context inspect bthwani-lenovo --format '{{.Endpoints.docker.Host}}')" != ssh://bthwani-docker ]]; then
     echo 'Local Compose proof requires the approved Lenovo Docker context' >&2

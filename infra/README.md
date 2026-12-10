@@ -149,11 +149,16 @@ or a mounted POST route is not proof of browser admission. Follow the
 protected serving transition and writer coordination rules before changing
 shared runtime configuration; the blank example remains deny-by-default.
 
-Reuse the existing verified OpenSSH forwarding session. If all three
-loopback forwards are absent, start one native session from Surface:
+Use Windows OpenSSH on Surface with the existing Windows SSH Agent service
+(startup Automatic). The host-specific bthwani-docker entry in the native
+user SSH config owns the destination, authorized identity, strict host-key
+verification, public-key-only noninteractive authentication, forwarding
+failure and keepalive settings. Do not duplicate these options in consumers.
+Reuse the existing verified forwarding session. If all three loopback
+forwards are absent, start one native session from PowerShell:
 
 ```powershell
-ssh -NT -o BatchMode=yes -o StrictHostKeyChecking=yes -o ExitOnForwardFailure=yes -o ConnectTimeout=8 -o ServerAliveInterval=20 -o ServerAliveCountMax=3 -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
+ssh -NT -L 127.0.0.1:3211:127.0.0.1:3211 -L 127.0.0.1:3212:127.0.0.1:3212 -L 127.0.0.1:3213:127.0.0.1:3213 bthwani-docker
 ```
 
 OpenSSH detects forwarding failures and lost connections; it does not reconnect
@@ -543,10 +548,10 @@ not build or admit the local Payment Mock image.
 Use the existing native checks, not duplicate validators. To verify just
 the resolved live model and rejection cases without creating
 runtime resources, use the existing `--development-model` mode on Surface
-in Git Bash with Windows OpenSSH:
+in Git Bash. The existing local test selects Windows OpenSSH explicitly:
 
 ```bash
-PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
+DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-model
 ```
 
@@ -554,7 +559,7 @@ For the disposable PostgreSQL lifecycle proof, use the full development
 Compose mode:
 
 ```bash
-PATH="/c/Windows/System32/OpenSSH:$PATH" DOCKER_CONTEXT=bthwani-lenovo \
+DOCKER_CONTEXT=bthwani-lenovo \
   bash tests/infra/test-owner-postgres-output.sh --development-compose
 ```
 
