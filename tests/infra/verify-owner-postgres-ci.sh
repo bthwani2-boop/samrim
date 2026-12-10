@@ -2,54 +2,28 @@
 # Disposable owner-backed PostgreSQL acceptance on an isolated CI runner only.
 # No host ports, Docker networks, named volumes, retained schemas or real accounts.
 # Sourcing defines the same native gates without initiating Docker, SQL or Go.
-# The discovery stage runs every native top-level test in the discovery and ownerbootstrap packages. The
-# reviewed inventory is reconciled with an independent unfiltered Go listing
-# by the existing CI gate, and the runtime requires every name to pass.
-readonly discovery_pattern='^Test'
-# Both gates admit the reviewed ASCII subset of native Go test identifiers.
+# Go owns the inventory of packages executed in full; selected fixtures name
+# their exact cases once. Reject malformed, empty or duplicate native listings.
 readonly owner_test_name_pattern='^Test([A-Z0-9_][A-Za-z0-9_]*)?$'
-readonly discovery_expected='TestCityDirectoryRejectsOutOfContractQueriesBeforeOwnerRead,TestDiscoveryHealthFailsClosedWithoutOwner,TestDiscoveryOwnerSchemaAdmission,TestDiscoveryQueriesRejectTemporaryRelationsOnPooledConnection,TestDiscoveryReadRejectsRepresentationMetadata,TestOwnerBackedActiveCityDirectory,TestOwnerBackedConcurrentReadsAndSafeFailures,TestOwnerBackedDedicatedRuntimeHealth,TestOwnerBackedDiscoveryDemoSeed,TestOwnerBackedDiscoveryHealthRequiresInitializedSchema,TestOwnerBackedMarketplaceVisibility,TestOwnerBackedOfferEstimate,TestOwnerBackedOfferSearch,TestOwnerBackedOfferVisibilityAndCursorRecovery,TestOwnerBackedPublicStoreOperationalStatus,TestOwnerBackedPublicVerticalDirectory,TestOwnerBackedStoreSearch,TestOwnerBackedUnpublishedStoreRejectsOfferContinuation,TestOwnerBackedVerticalFilter,TestPublicBrowserPreflightEnvelope,TestPublicCursorCanonicalAdmission,TestPublicCursorOwnerHTTP,TestPublicCursorParameterAdmission,TestPublicDirectorySearchAdmission,TestPublicListingSingleAdmission,TestPublicSearchScopeAndCompatibility'
-readonly ownerbootstrap_expected='TestFreshBaselineDeniedWithoutIsolatedOwnerOrCanonicalDirectory,TestFreshBaselineRejectsModifiedSourceBeforeDatabase,TestOwnerBackedCaptainStandingFreshBaseline,TestOwnerBackedPersistentSyntheticRegistrationSeed,TestOwnerBackedSyntheticImportDeniesAlternateDatabase,TestOwnerBootstrapFreshInstallsRealDSHAndRefusesReapply,TestOwnerBootstrapFreshRollsBackIncompleteSchema,TestRegressionFixtureDatabaseAdmission'
-
-
-
-# Reconcile the reviewed set with the complete native test listing.
-# Accept the optional go test package summary, not arbitrary output.
-accept_owner_inventory() {
-  LC_ALL=C awk -v expected="$1" -v test_name="$owner_test_name_pattern" '
-    function reject(reason) {
-      print "OWNER_TEST_INVENTORY: " reason > "/dev/stderr"
-      bad=1
-    }
-    BEGIN {
-      total=split(expected,names,",")
-      if (total<1) reject("empty reviewed inventory")
-      for (i=1; i<=total; i++) {
-        if (names[i] !~ test_name) {
-          reject("invalid reviewed test name")
-          continue
-        }
-        if (names[i] in wanted) reject("duplicate reviewed test: " names[i])
-        wanted[names[i]]=1
-      }
-    }
+native_owner_inventory() {
+  LC_ALL=C awk -v test_name="$owner_test_name_pattern" '
     {sub(/\r$/, "")}
     $0 ~ test_name {
-      if (summary) reject("test after package summary: " $0)
-      if (!($0 in wanted)) reject("unexpected native test: " $0)
-      if ($0 in seen) reject("duplicate native test: " $0)
-      seen[$0]=1
+      if (summary || seen[$0]++) bad=1
+      names=names (count++ ? "," : "") $0
       next
     }
     /^ok[[:space:]]+[^[:space:]]+[[:space:]]+([0-9]+(\.[0-9]+)?s|\(cached\))$/ {
-      if (summary) reject("duplicate package summary")
-      summary=1
+      if (summary++) bad=1
       next
     }
-    {reject("invalid native listing line " NR)}
+    {bad=1}
     END {
-      for (name in wanted) if (!(name in seen)) reject("missing native test: " name)
-      exit bad ? 1 : 0
+      if (bad || !count) {
+        print "Invalid or empty native Go test listing" > "/dev/stderr"
+        exit 1
+      }
+      print names
     }'
 }
 
@@ -494,8 +468,18 @@ compile_owner_test() {
 }
 
 run_test() {
-  local name="$1" dir="$2" binary="$3" pattern="$4" expected="$5" output passed package test
-  shift 5
+  local name="$1" dir="$2" binary="$3" expected="$4" pattern output passed package test listing validated
+  shift 4
+  if [[ "$expected" == all ]]; then
+    listing="$(docker exec -w "$dir" "$@" "$name" "$binary" -test.list '^Test')" || return 1
+    expected="$(native_owner_inventory <<< "$listing")" || return 1
+    pattern='^Test'
+  else
+    # The exact test names select execution and verify its completion.
+    validated="$(native_owner_inventory <<< "${expected//,/$'\n'}")" || return 1
+    [[ "$expected" == "$validated" ]] || return 1
+    pattern="^(${expected//,/|})$"
+  fi
   local profile=""
   local -a profile_flags=()
   if [[ "${coverage_enabled:-no}" == yes ]]; then
@@ -851,12 +835,12 @@ done
 start_stage bthwani-ci-identity-pg bthwani_identity_test_owner bthwani_identity_test identity
 create_fixture_database bthwani_identity_restore_test bthwani_identity_test_owner
 run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestPostgresIdentitySessionReadback$' 'TestPostgresIdentitySessionReadback' \
+  /agent02/bin/identity-session.test 'TestPostgresIdentitySessionReadback' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e IDENTITY_RESTORE_CI_TEST=true \
   -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password" \
   -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_identity_test_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_test?sslmode=disable"
 run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestPersistentIdentityPostgres$' 'TestPersistentIdentityPostgres' \
+  /agent02/bin/identity-session.test 'TestPersistentIdentityPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e IDENTITY_TEST_DATABASE_URL="postgres://bthwani_identity_test_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_test?sslmode=disable"
 restored_identity="$(docker exec "$current" psql -X -At -v ON_ERROR_STOP=1 -U bthwani_identity_test_owner \
@@ -888,50 +872,49 @@ for boundary_db in bthwani_dsh_boundary_fixture bthwani_dsh_dev; do
     "set -e; for f in /agent02/services/dsh/database/schema/*.sql; do sed 's/__SCHEMA__/dsh_test_seed_boundary/g' \"\$f\" | psql -X -q -v ON_ERROR_STOP=1 -U $boundary_owner -d $boundary_db; done"
 done
 run_test "$current" /agent02/services/dsh/backend/internal/discovery \
-  /agent02/bin/dsh-discovery.test "$discovery_pattern" "$discovery_expected" \
+  /agent02/bin/dsh-discovery.test all \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test \
   -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
 run_test "$current" /agent02/services/dsh/backend/internal/ownerbootstrap \
-  /agent02/bin/dsh-ownerbootstrap.test "$discovery_pattern" "$ownerbootstrap_expected" \
+  /agent02/bin/dsh-ownerbootstrap.test all \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_TEST_SEED_BOUNDARY=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test \
   -e DSH_DB_HOST=127.0.0.1 -e DSH_DB_SCHEMA=dsh_test_ci
-run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test \
-  '^TestRealCustomerCartPostgres$' 'TestRealCustomerCartPostgres' \
+run_test "$current" /agent02/bin /agent02/bin/dsh-customercart.test 'TestRealCustomerCartPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_CART_CI_TEST=true \
   -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password"
 run_test "$current" /agent02/services/dsh/backend/internal/employees \
-  /agent02/bin/dsh-employees.test '^TestCompanyEmployeeDirectoryPostgres$' 'TestCompanyEmployeeDirectoryPostgres' \
+  /agent02/bin/dsh-employees.test 'TestCompanyEmployeeDirectoryPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
 run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
-  /agent02/bin/dsh-employee-mount.test '^(TestEmployeeDirectoryExplicitIsolatedTransport|TestEmployeeDirectoryMountPostgres)$' 'TestEmployeeDirectoryExplicitIsolatedTransport,TestEmployeeDirectoryMountPostgres' \
+  /agent02/bin/dsh-employee-mount.test 'TestEmployeeDirectoryExplicitIsolatedTransport,TestEmployeeDirectoryMountPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e DSH_EMPLOYEES_TEST=true \
   -e REF_POSTGRES_USER=bthwani_dsh_regression_owner -e REF_POSTGRES_PASSWORD="$ci_password" \
   -e REF_POSTGRES_DB=bthwani_dsh_regression_test -e DSH_DB_HOST=127.0.0.1
 # These DSH owner-backed tests call BootstrapFresh and admit only the isolated
 # regression owner/database pair, so run them in this disposable owner stage.
 run_test "$current" /agent02/services/dsh/backend/internal/dispatch \
-  /agent02/bin/dsh-dispatch.test '^TestCaptainDispatchRealPostgres$' 'TestCaptainDispatchRealPostgres' \
+  /agent02/bin/dsh-dispatch.test 'TestCaptainDispatchRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
   -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/fulfillment \
-  /agent02/bin/dsh-fulfillment.test '^TestFulfillmentCustodyAndCompletionRealPostgres$' 'TestFulfillmentCustodyAndCompletionRealPostgres' \
+  /agent02/bin/dsh-fulfillment.test 'TestFulfillmentCustodyAndCompletionRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_FULFILLMENT_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
   -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 run_test "$current" /agent02/services/dsh/backend/cmd/dsh \
-  /agent02/bin/dsh-employee-mount.test '^TestFulfillmentRoutesJoinedPostgresHTTP$' 'TestFulfillmentRoutesJoinedPostgresHTTP' \
+  /agent02/bin/dsh-employee-mount.test 'TestFulfillmentRoutesJoinedPostgresHTTP' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DISPATCH_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
   -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/storecaptain \
-  /agent02/bin/dsh-storecaptain.test '^TestStoreCaptainMembershipRealPostgres$' 'TestStoreCaptainMembershipRealPostgres' \
+  /agent02/bin/dsh-storecaptain.test 'TestStoreCaptainMembershipRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_STORECAPTAIN_TEST_DATABASE_URL="postgres://bthwani_dsh_regression_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_regression_test?sslmode=disable" \
   -e BTHWANI_DSH_BASELINE_DIR=/agent02/services/dsh/database/schema
@@ -940,8 +923,7 @@ finish_stage
 start_stage bthwani-ci-dsh-orderability-pg bthwani_dsh_orderability_owner bthwani_dsh_orderability_test orderability
 provision_joined_identity bthwani_dsh_orderability_test bthwani_dsh_orderability_owner
 run_test "$current" /agent02/services/dsh/backend/internal/stores \
-  /agent02/bin/dsh-stores.test \
-  '^(TestRealPostgresVersionIdempotencyAuditAndReadback|TestIsolatedRealIdentityAndDshAvailability)$' 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestIsolatedRealIdentityAndDshAvailability' \
+  /agent02/bin/dsh-stores.test 'TestRealPostgresVersionIdempotencyAuditAndReadback,TestIsolatedRealIdentityAndDshAvailability' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -949,8 +931,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/stores \
   -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/policies \
-  /agent02/bin/dsh-policies.test \
-  '^(TestRealPostgresVersionedCityPolicyWriterAndConcurrency|TestCityPolicyHistoryRealPostgres)$' 'TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestCityPolicyHistoryRealPostgres' \
+  /agent02/bin/dsh-policies.test 'TestRealPostgresVersionedCityPolicyWriterAndConcurrency,TestCityPolicyHistoryRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -958,8 +939,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/policies \
   -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/catalog \
-  /agent02/bin/dsh-catalog.test \
-  '^(TestMerchantCatalogRealPostgresOwnerReadback|TestMerchantCatalogImportRealPostgresOwnerReadback|TestMerchantCatalogRenameSerializesWithImportCreate)$' 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestMerchantCatalogRenameSerializesWithImportCreate' \
+  /agent02/bin/dsh-catalog.test 'TestMerchantCatalogRealPostgresOwnerReadback,TestMerchantCatalogImportRealPostgresOwnerReadback,TestMerchantCatalogRenameSerializesWithImportCreate' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -967,7 +947,7 @@ run_test "$current" /agent02/services/dsh/backend/internal/catalog \
   -e BTHWANI_IDENTITY_TEST_BINARY=/agent02/bin/identity \
   -e BTHWANI_IDENTITY_TEST_SQL_DIR=/agent02/services/identity/database/schema
 run_test "$current" /agent02/services/dsh/backend/internal/customercart \
-  /agent02/bin/dsh-customercart.test '^TestIsolatedRealIdentityAndCheckoutIntent$' 'TestIsolatedRealIdentityAndCheckoutIntent' \
+  /agent02/bin/dsh-customercart.test 'TestIsolatedRealIdentityAndCheckoutIntent' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_DSH_TEST_CONTAINER=bthwani-ci-dsh-orderability-pg \
   -e BTHWANI_DSH_TEST_DATABASE_URL="postgres://bthwani_dsh_orderability_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_orderability_test?sslmode=disable" \
@@ -979,13 +959,12 @@ finish_stage
 start_stage bthwani-ci-dsh-captain-pg bthwani_dsh_captain_owner bthwani_dsh_captain_test captain
 provision_joined_identity bthwani_dsh_captain_test bthwani_dsh_captain_owner
 run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestCaptainIdentityVerifiedAdmissionRealPostgres$' 'TestCaptainIdentityVerifiedAdmissionRealPostgres' \
+  /agent02/bin/identity-session.test 'TestCaptainIdentityVerifiedAdmissionRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable"
 run_test "$current" /agent02/services/dsh/backend/internal/captainstanding \
-  /agent02/bin/dsh-captainstanding.test \
-  '^(TestCaptainStandingRealPostgresOwnerLifecycle|TestCaptainJoinedRealHTTPAndPostgres|TestCaptainInterestIsolatedPostgresDurability)$' 'TestCaptainStandingRealPostgresOwnerLifecycle,TestCaptainJoinedRealHTTPAndPostgres,TestCaptainInterestIsolatedPostgresDurability' \
+  /agent02/bin/dsh-captainstanding.test 'TestCaptainStandingRealPostgresOwnerLifecycle,TestCaptainJoinedRealHTTPAndPostgres,TestCaptainInterestIsolatedPostgresDurability' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_CAPTAIN_JOINED_HTTP_TEST=true \
   -e BTHWANI_CAPTAIN_TEST_CONTAINER=bthwani-ci-dsh-captain-pg \
   -e BTHWANI_JOINED_IDENTITY_DATABASE_URL="postgres://bthwani_identity_joined_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_joined_test?sslmode=disable" \
@@ -994,7 +973,7 @@ finish_stage
 
 start_stage bthwani-ci-identity-operator-pg bthwani_identity_operator_owner bthwani_identity_operator_test identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test '^TestOperatorPermissionManagementRealPostgresAndHTTP$' 'TestOperatorPermissionManagementRealPostgresAndHTTP' \
+  /agent02/bin/identity-session.test 'TestOperatorPermissionManagementRealPostgresAndHTTP' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_OPERATOR_ADMIN_TEST=true \
   -e BTHWANI_OPERATOR_TEST_CONTAINER=bthwani-ci-identity-operator-pg \
   -e BTHWANI_OPERATOR_TEST_DATABASE_URL="postgres://bthwani_identity_operator_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_operator_test?sslmode=disable"
@@ -1002,9 +981,7 @@ finish_stage
 
 start_stage bthwani-ci-identity-webauthn-pg bthwani_identity_webauthn_owner bthwani_identity_webauthn_test identity
 run_test "$current" /agent02/services/identity/backend/internal/session \
-  /agent02/bin/identity-session.test \
-  '^(TestOperatorPasskeyRealWebAuthnSignatureSQL|TestInitialOperatorBootstrapRealPostgresAndWebAuthn)$' \
-  'TestOperatorPasskeyRealWebAuthnSignatureSQL,TestInitialOperatorBootstrapRealPostgresAndWebAuthn' \
+  /agent02/bin/identity-session.test 'TestOperatorPasskeyRealWebAuthnSignatureSQL,TestInitialOperatorBootstrapRealPostgresAndWebAuthn' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e BTHWANI_OPERATOR_PASSKEY_INTEGRATION=true \
   -e BTHWANI_OPERATOR_PASSKEY_CONTAINER=bthwani-ci-identity-webauthn-pg \
   -e BTHWANI_OPERATOR_PASSKEY_DATABASE_URL="postgres://bthwani_identity_webauthn_owner:${ci_password}@127.0.0.1:5432/bthwani_identity_webauthn_test?sslmode=disable"
@@ -1012,12 +989,12 @@ finish_stage
 
 start_stage bthwani-ci-dsh-merchant-pg bthwani_dsh_merchant_owner bthwani_dsh_merchant_test merchant
 run_test "$current" /agent02/services/dsh/backend/internal/stores \
-  /agent02/bin/dsh-stores.test '^(TestMerchantOwnedStoresRealPostgresAndHTTPReadback|TestMerchantStoreRegistrationIsolatedPostgresDurability|TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation|TestMerchantStoreProfileRealPostgres|TestOperatorPublicationReviewRealPostgres)$' 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorPublicationReviewRealPostgres' \
+  /agent02/bin/dsh-stores.test 'TestMerchantOwnedStoresRealPostgresAndHTTPReadback,TestMerchantStoreRegistrationIsolatedPostgresDurability,TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation,TestMerchantStoreProfileRealPostgres,TestOperatorPublicationReviewRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"
 run_test "$current" /agent02/services/dsh/backend/internal/catalog \
-  /agent02/bin/dsh-catalog.test '^(TestOperatorCatalogCategoriesRealPostgres|TestOperatorVerticalLifecycleRealPostgres)$' 'TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
+  /agent02/bin/dsh-catalog.test 'TestOperatorCatalogCategoriesRealPostgres,TestOperatorVerticalLifecycleRealPostgres' \
   -e BTHWANI_ISOLATED_TEST_MODE=true \
   -e BTHWANI_MERCHANT_TEST_CONTAINER=bthwani-ci-dsh-merchant-pg \
   -e BTHWANI_MERCHANT_TEST_DATABASE_URL="postgres://bthwani_dsh_merchant_owner:${ci_password}@127.0.0.1:5432/bthwani_dsh_merchant_test?sslmode=disable"
@@ -1034,8 +1011,7 @@ docker exec "$current" psql -X -q -v ON_ERROR_STOP=1 -U postgres -d bthwani_wlt_
   -c "CREATE ROLE bthwani_wlt_sandbox LOGIN NOINHERIT PASSWORD '$ci_password';" \
   -c "GRANT CONNECT ON DATABASE bthwani_wlt_dev TO bthwani_wlt_runtime,bthwani_wlt_sandbox;"
 start_wlt_provider
-run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test \
-  '^TestWalletOwnerPostgresAndIdentity$' 'TestWalletOwnerPostgresAndIdentity' \
+run_test "$current" /agent02/bin /agent02/bin/wlt-wallet.test 'TestWalletOwnerPostgresAndIdentity' \
   -e BTHWANI_ISOLATED_TEST_MODE=true -e WLT_OWNER_CI_TEST=true \
   -e BTHWANI_CI_DISPOSABLE_PASSWORD="$ci_password" \
   -e WLT_OWNER_TEST_PROVIDER_ORIGIN=http://127.0.0.1:8080

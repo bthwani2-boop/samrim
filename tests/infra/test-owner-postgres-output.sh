@@ -417,6 +417,12 @@ declare -f run_test >/dev/null
 
 
 docker() {
+  if [[ " $* " == *" -test.list ^Test "* ]]; then
+    printf '%s\n' "$FAKE_LIST"
+    return "$FAKE_LIST_EXIT"
+  fi
+  [[ " $* " == *" -test.run ^(TestFirst|TestSecond)$ "* ||
+     " $* " == *" -test.run ^Test "* || "$1" == cp ]] || return 1
   if [[ "$1" == cp ]]; then
     [[ "${FAKE_COPY_EXIT:-0}" == 0 ]] || return "$FAKE_COPY_EXIT"
     printf '%s\n' "${FAKE_PROFILE:-}" > "$3"
@@ -434,7 +440,7 @@ case_output() {
   local fake_exit="${4:-0}" actual=0
   FAKE_OWNER_OUTPUT="$fake_output"
   FAKE_OWNER_EXIT="$fake_exit"
-  if run_test fake-pg /tmp /tmp/dummy.test '^(TestFirst|TestSecond)$' 'TestFirst,TestSecond' > /dev/null 2>&1; then
+  if run_test fake-pg /tmp /tmp/dummy.test 'TestFirst,TestSecond' > /dev/null 2>&1; then
     actual=0
   else
     actual=$?
@@ -531,55 +537,43 @@ coverage_enabled=no
 echo 'OWNER_COVERAGE_ADMISSION_GATE_PASS positive=1 negative=9'
 echo 'OWNER_COVERAGE_SEAL_PASS positive=1 negative=6'
 
-# Both disposable proof runners must reconcile the same strict inventory
-# admission with the complete native package (not a self-filtered list).
-declare -f accept_owner_inventory >/dev/null || {
-  echo 'Missing shared complete owner inventory admission' >&2; exit 1;
-}
-accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestSecond\nTestFirst'
-accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestFirst\nTestSecond\nok\tgithub.com/example/owner\t0.01s'
-reject_inventory() {
-  if accept_owner_inventory "$1" <<< "$2" >/dev/null 2>&1; then
-    echo "OWNER_TEST_INVENTORY admitted $3" >&2; exit 1
+# Native discovery replaces manually maintained full-package inventories.
+[[ "$(native_owner_inventory <<< $'TestSecond\nTestFirst')" == 'TestSecond,TestFirst' ]]
+[[ "$(native_owner_inventory <<< $'TestFirst\nTestSecond\nok\tgithub.com/example/owner\t0.01s')" == 'TestFirst,TestSecond' ]]
+for invalid in '' $'TestFirst\nTestFirst' $'TestFirst\nFAIL' $'TestFirst\nTestThird extra' \
+  $'TestFirst\nTestFixture=synthetic-marker' $'ok\tgithub.com/example/owner\t0.01s\nTestFirst'; do
+  if diagnostic="$(native_owner_inventory <<< "$invalid" 2>&1)"; then
+    echo 'Native inventory admitted malformed listing' >&2; exit 1
   fi
-}
-reject_inventory 'TestFirst,TestSecond' 'TestFirst' missing
-reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestThird' unexpected
-reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestSecond' duplicate
-reject_inventory 'TestFirst,TestFirst' 'TestFirst' duplicate_declaration
-reject_inventory 'TestFirst,TestSecond' '' empty
-reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nFAIL' failed_listing
-reject_inventory 'TestFirst,TestSecond' $'TestFirst\nTestSecond\nTestThird extra' malformed_listing
-# Refusal must identify the exact missing or unexpected native test without
-# publishing arbitrary malformed listing content.
-if diagnostic="$(accept_owner_inventory 'TestFirst,TestSecond' <<< $'TestFirst\nTestThird' 2>&1)"; then
-  echo 'OWNER_TEST_INVENTORY admitted drift' >&2; exit 1
+  [[ "$diagnostic" == 'Invalid or empty native Go test listing' ]]
+done
+FAKE_LIST=$'TestFirst\nTestSecond'
+FAKE_LIST_EXIT=0
+FAKE_OWNER_OUTPUT="$complete"
+FAKE_OWNER_EXIT=0
+run_test fake-pg /tmp /tmp/dummy.test all >/dev/null
+FAKE_LIST=$'TestFirst\nTestSecond\nTestThird'
+if run_test fake-pg /tmp /tmp/dummy.test all >/dev/null 2>&1; then
+  echo 'New native test missing from execution was admitted' >&2; exit 1
 fi
-[[ "$diagnostic" == *"unexpected native test: TestThird"* &&
-   "$diagnostic" == *"missing native test: TestSecond"* ]]
-if diagnostic="$(accept_owner_inventory 'TestFirst' <<< $'TestFirst\ninvalid fixture content' 2>&1)"; then
-  echo 'OWNER_TEST_INVENTORY admitted malformed listing' >&2; exit 1
+FAKE_OWNER_OUTPUT=$'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\n=== RUN   TestThird\n--- PASS: TestThird (0.01s)\nPASS'
+run_test fake-pg /tmp /tmp/dummy.test all >/dev/null
+FAKE_LIST_EXIT=1
+if run_test fake-pg /tmp /tmp/dummy.test all >/dev/null 2>&1; then
+  echo 'Failed native listing was admitted' >&2; exit 1
 fi
-[[ "$diagnostic" == *"invalid native listing line 2"* && "$diagnostic" != *"invalid fixture content"* ]]
-# A Test-prefixed assignment is not a Go test identifier. Its value must
-# never appear in refusal diagnostics.
-if diagnostic="$(accept_owner_inventory 'TestFirst' <<< $'TestFirst\nTestFixture=synthetic-marker' 2>&1)"; then
-  echo 'OWNER_TEST_INVENTORY admitted malformed test-prefixed listing' >&2; exit 1
-fi
-[[ "$diagnostic" == *"invalid native listing line 2"* &&
-   "$diagnostic" != *"synthetic-marker"* && "$diagnostic" != *"TestFixture="* ]]
-if diagnostic="$(accept_owner_inventory 'TestFirst,TestFixture=synthetic-marker' <<< 'TestFirst' 2>&1)"; then
-  echo 'OWNER_TEST_INVENTORY admitted malformed reviewed name' >&2; exit 1
-fi
-[[ "$diagnostic" == *"invalid reviewed test name"* &&
-   "$diagnostic" != *"synthetic-marker"* && "$diagnostic" != *"TestFixture="* ]]
-echo 'OWNER_TEST_INVENTORY_GATE_PASS positive=2 negative=11'
-listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/discovery -list '^Test')"
-accept_owner_inventory "$discovery_expected" <<< "$listed"
-[[ "$discovery_pattern" == '^Test' ]]
-listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test ./internal/ownerbootstrap -list '^Test')"
-accept_owner_inventory "$ownerbootstrap_expected" <<< "$listed"
-echo 'DISCOVERY_OWNER_TEST_INVENTORY_PASS'
+for invalid in 'TestFirst,.*' 'TestFirst,TestFirst'; do
+  if run_test fake-pg /tmp /tmp/dummy.test "$invalid" >/dev/null 2>&1; then
+    echo 'Invalid selected test was admitted' >&2; exit 1
+  fi
+done
+for pkg in discovery ownerbootstrap; do
+  listed="$(cd services/dsh/backend && GOTOOLCHAIN=local GOWORK=off go test "./internal/$pkg" -count=1 -list '^Test')"
+  inventory="$(native_owner_inventory <<< "$listed")"
+  [[ -n "$inventory" ]]
+  printf 'NATIVE_OWNER_INVENTORY_PASS package=%s\n' "$pkg"
+done
+
 case_output unexpected_after_complete fail $'=== RUN   TestFirst\n--- PASS: TestFirst (0.01s)\n=== RUN   TestSecond\n--- PASS: TestSecond (0.01s)\n=== RUN   TestThird\n--- PASS: TestThird (0.01s)\nPASS'
 
 

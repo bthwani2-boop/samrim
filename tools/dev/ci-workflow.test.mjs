@@ -435,10 +435,10 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
     assert.ok(runner.includes(`compile_owner_test dsh ./${pkg} ${binary}`), `${pkg} integration binary`);
     const lines = runner.split(/\r?\n/);
     const start = lines.findIndex((line, index) => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/${pkg} `)
-      && lines[index + 1]?.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`));
+      && lines[index + 1]?.includes(`/agent02/bin/${binary} '${testName}'`));
     const end = lines.findIndex((line, index) => index > start && (line.startsWith("run_test ") || line === "finish_stage"));
     const invocation = start >= 0 ? lines.slice(start, end < 0 ? undefined : end).join("\n") : "";
-    assert.ok(invocation.includes(`/agent02/bin/${binary} '^${testName}$' '${testName}'`), `${pkg} exact PostgreSQL test`);
+    assert.ok(invocation.includes(`/agent02/bin/${binary} '${testName}'`), `${pkg} exact PostgreSQL test`);
     assert.ok(invocation.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
     assert.ok(invocation.includes("postgres://bthwani_dsh_regression_owner:"), `${pkg} admitted regression owner`);
     assert.ok(invocation.includes("/bthwani_dsh_regression_test?sslmode=disable"), `${pkg} admitted regression database`);
@@ -460,7 +460,7 @@ test("isolated catalog owner proof follows the native package after structural c
     const containing = invocations.filter(call => call.includes(name));
     assert.equal(containing.length, 1, name);
     assert.match(containing[0], /\/agent02\/bin\/dsh-catalog\.test/);
-    assert.equal(runner.split(name).length - 1, 2, "only its native filter and required result inventory: " + name);
+    assert.equal(runner.split(name).length - 1, 1, "one exact selection: " + name);
   }
 });
 
@@ -479,7 +479,7 @@ test("split DSH owner packages retain exact PostgreSQL test routing", () => {
       const matched = invocations.filter(call => call.includes(name));
       assert.equal(matched.length, 1, name);
       assert.ok(matched[0].includes("/agent02/bin/dsh-"+pkg+".test"));
-      assert.equal(runner.split(name).length-1,2,name);
+      assert.equal(runner.split(name).length-1,1,name);
     }
   }
   assert.match(restore,/test -mod=readonly -c -o \$binary \.\/internal\/ownerschema/);
