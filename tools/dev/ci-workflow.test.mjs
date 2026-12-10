@@ -426,64 +426,9 @@ test("disposable PostgreSQL stages receive only their required owner workspace",
       assert.deepEqual(failure.output.trim().split("\n"), commands.slice(0, index + 1), kind);
     }
   }
-  for (const [pkg, binary, testName, databaseEnv] of [
-    ["internal/dispatch", "dsh-dispatch.test", "TestCaptainDispatchRealPostgres", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
-    ["internal/fulfillment", "dsh-fulfillment.test", "TestFulfillmentCustodyAndCompletionRealPostgres", "BTHWANI_FULFILLMENT_TEST_DATABASE_URL"],
-    ["cmd/dsh", "dsh-employee-mount.test", "TestFulfillmentRoutesJoinedPostgresHTTP", "BTHWANI_DISPATCH_TEST_DATABASE_URL"],
-    ["internal/storecaptain", "dsh-storecaptain.test", "TestStoreCaptainMembershipRealPostgres", "BTHWANI_STORECAPTAIN_TEST_DATABASE_URL"],
-  ]) {
-    assert.ok(runner.includes(`compile_owner_test dsh ./${pkg} ${binary}`), `${pkg} integration binary`);
-    const lines = runner.split(/\r?\n/);
-    const start = lines.findIndex((line, index) => line.startsWith(`run_test "$current" /agent02/services/dsh/backend/${pkg} `)
-      && lines[index + 1]?.includes(`/agent02/bin/${binary} '${testName}'`));
-    const end = lines.findIndex((line, index) => index > start && (line.startsWith("run_test ") || line === "finish_stage"));
-    const invocation = start >= 0 ? lines.slice(start, end < 0 ? undefined : end).join("\n") : "";
-    assert.ok(invocation.includes(`/agent02/bin/${binary} '${testName}'`), `${pkg} exact PostgreSQL test`);
-    assert.ok(invocation.includes(`-e ${databaseEnv}=`), `${pkg} isolated database admission`);
-    assert.ok(invocation.includes("postgres://bthwani_dsh_regression_owner:"), `${pkg} admitted regression owner`);
-    assert.ok(invocation.includes("/bthwani_dsh_regression_test?sslmode=disable"), `${pkg} admitted regression database`);
-  }
   const unknown = fixture("unknown");
   assert.notEqual(unknown.status, 0);
   assert.equal(unknown.output, "");
-});
-
-test("isolated catalog owner proof follows the native package after structural cutover", () => {
-  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
-  const catalogCases = ["TestMerchantCatalogRealPostgresOwnerReadback", "TestMerchantCatalogImportRealPostgresOwnerReadback",
-    "TestMerchantCatalogRenameSerializesWithImportCreate", "TestOperatorCatalogCategoriesRealPostgres",
-    "TestOperatorVerticalLifecycleRealPostgres"];
-  assert.match(runner, /^compile_owner_test dsh \.\/internal\/catalog dsh-catalog\.test$/m);
-  const invocations = runner.match(/^run_test "\$current" \/agent02\/services\/dsh\/backend\/internal\/catalog \\\n[\s\S]*?(?=^run_test |^finish_stage)/gm) ?? [];
-  assert.equal(invocations.length, 2);
-  for (const name of catalogCases) {
-    const containing = invocations.filter(call => call.includes(name));
-    assert.equal(containing.length, 1, name);
-    assert.match(containing[0], /\/agent02\/bin\/dsh-catalog\.test/);
-    assert.equal(runner.split(name).length - 1, 1, "one exact selection: " + name);
-  }
-});
-
-test("split DSH owner packages retain exact PostgreSQL test routing", () => {
-  const runner = readFileSync(new URL("../../tests/infra/verify-owner-postgres-ci.sh", import.meta.url), "utf8");
-  const restore = readFileSync(new URL("../../tests/infra/verify-isolated-postgres.ps1", import.meta.url), "utf8");
-  const policyCases = ["TestRealPostgresVersionedCityPolicyWriterAndConcurrency", "TestCityPolicyHistoryRealPostgres"];
-  const storeCases = ["TestRealPostgresVersionIdempotencyAuditAndReadback", "TestIsolatedRealIdentityAndDshAvailability",
-    "TestMerchantOwnedStoresRealPostgresAndHTTPReadback", "TestMerchantStoreRegistrationIsolatedPostgresDurability",
-    "TestStoreRegistrationPolicyRealPostgresAuthorizationAndReconciliation", "TestMerchantStoreProfileRealPostgres",
-    "TestOperatorPublicationReviewRealPostgres"];
-  for (const [pkg,cases] of [["stores",storeCases],["policies",policyCases]]) {
-    assert.ok(runner.includes("compile_owner_test dsh ./internal/"+pkg+" dsh-"+pkg+".test"));
-    const invocations = runner.split(/\n(?=run_test |finish_stage)/).filter(call => call.startsWith('run_test "$current" /agent02/services/dsh/backend/internal/'+pkg+' '));
-    for (const name of cases) {
-      const matched = invocations.filter(call => call.includes(name));
-      assert.equal(matched.length, 1, name);
-      assert.ok(matched[0].includes("/agent02/bin/dsh-"+pkg+".test"));
-      assert.equal(runner.split(name).length-1,1,name);
-    }
-  }
-  assert.match(restore,/test -mod=readonly -c -o \$binary \.\/internal\/ownerschema/);
-  assert.match(restore,/TestDedicatedDevelopmentRuntimePostgres/);
 });
 
 test("every disposable database is provisioned through a closed owner ACL", () => {

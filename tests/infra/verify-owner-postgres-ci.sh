@@ -464,6 +464,7 @@ compile_owner_test() {
   imported="$(cd "services/$owner/backend" && CGO_ENABLED=0 GOTOOLCHAIN=local go list -f '{{.ImportPath}}' "$package")" || return 1
   [[ -n "$imported" && "$imported" != *[[:space:]]* ]] || return 1
   (cd "services/$owner/backend" && CGO_ENABLED=0 GOTOOLCHAIN=local go test -c "$@" "${cover_flags[@]}" -o "$scratch/$binary" "$package") || return 1
+  [[ -s "$scratch/$binary" ]] || { echo "Missing compiled owner test: $binary" >&2; return 1; }
   owner_test_packages["$binary"]="$imported"
 }
 
@@ -825,10 +826,7 @@ compile_owner_test dsh ./cmd/dsh dsh-employee-mount.test -cover
 compile_owner_test wlt ./cmd/wlt wlt-wallet.test
 (cd services/identity/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/identity" ./cmd/identity)
 (cd services/dsh/backend && CGO_ENABLED=0 GOTOOLCHAIN=local go build -o "$scratch/dsh" ./cmd/dsh)
-[[ -s "$scratch/wlt-wallet.test" ]] || { echo "Missing compiled WLT owner test" >&2; exit 1; }
-for executable in identity-session.test identity dsh-discovery.test dsh-ownerbootstrap.test dsh-stores.test dsh-policies.test dsh-catalog.test dsh-captainstanding.test dsh-dispatch.test dsh-fulfillment.test dsh-storecaptain.test dsh-customercart.test dsh-employees.test dsh-employee-mount.test dsh; do
-  [[ -s "$scratch/$executable" ]] || { echo "Missing compiled owner: $executable" >&2; exit 1; }
-done
+[[ -s "$scratch/identity" && -s "$scratch/dsh" ]] || { echo "Missing compiled owner binary" >&2; exit 1; }
 
 # Identity persistence and restore share only the Identity fixture owner.
 # No DSH or WLT database is provisioned in this disposable stage.
